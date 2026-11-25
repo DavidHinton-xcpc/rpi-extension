@@ -17,6 +17,10 @@
 隔离，不能借用 `OPENAI_API_KEY` 或其他供应商的 key。已有 models.json、auth.json 的
 provider ID 不变，无需合并凭据。匿名目录就绪不代表本地服务已经启动，使用时指定 provider。
 
+与上游 `@earendil-works/pi-ai` 1.6.0 的 provider 覆盖差距（纯目录缺口、待移植协议、
+认证与宿主 ABI 限制、建议搬运顺序）记录在
+[docs/provider-gap.md](../../docs/provider-gap.md)；该文只做分析，不改变运行时行为。
+
 ## 安装、升级与迁移
 
 本包将 `rpi-ai`、`rpi-plugin-sdk` 和测试使用的 `rpi-extensions` 精确固定到
