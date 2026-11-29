@@ -563,6 +563,26 @@ impl McpServer {
         ))
     }
 
+    async fn wait_for_host_close(&self) {
+        // Subscribe first so closure between the snapshot and the wait is visible.
+        let mut events = self.session.subscribe();
+        if self.session.snapshot().await.status == "closed" {
+            return;
+        }
+        loop {
+            match events.recv().await {
+                Ok(event) if event.value["type"] == "host_closed" => return,
+                Err(broadcast::error::RecvError::Closed) => return,
+                Err(broadcast::error::RecvError::Lagged(_))
+                    if self.session.snapshot().await.status == "closed" =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
     async fn operation(
         &self,
         message: Option<String>,
@@ -606,7 +626,7 @@ impl McpServer {
                             continue;
                         }
                         // Drop the client wait and let the tracker read native closure.
-                        _ = self.session.wait_closed() => continue,
+                        _ = self.wait_for_host_close() => continue,
                         answer = self.answer_dialog(request_id, &event, out) => answer,
                     };
                     let response = answer.unwrap_or_else(|| {

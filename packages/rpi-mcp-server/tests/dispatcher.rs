@@ -677,7 +677,9 @@ async fn host_close_finishes_a_prompt_waiting_on_elicitation() {
             },
             move |_| {
                 let host = host.clone();
-                tokio::spawn(async move { host.close().await });
+                tokio::spawn(async move {
+                    host.send_projected(json!({"type":"host_closed"})).await;
+                });
                 None
             },
         )
