@@ -18791,6 +18791,12 @@ test("startup auto-archives stale sessions by last completed turn", async ({
     },
     {
       ...session,
+      sessionId: "legacy-stale-chat",
+      title: "Legacy stale chat",
+      updatedAt: now - 20 * 86_400_000,
+    },
+    {
+      ...session,
       sessionId: "recent-chat",
       title: "Recent chat",
       lastTurnEndedAt: now - 2 * 86_400_000,
@@ -18824,7 +18830,9 @@ test("startup auto-archives stale sessions by last completed turn", async ({
     return route.fallback();
   });
   await page.goto("/?session=recent-chat");
-  await expect.poll(() => archived).toEqual(["stale-chat"]);
+  await expect
+    .poll(() => archived)
+    .toEqual(["stale-chat", "legacy-stale-chat"]);
   await expect(page.locator(".toolbar .breadcrumb h1")).toHaveText(
     "Recent chat",
   );
