@@ -17330,6 +17330,97 @@ test.describe("delegation tool card", () => {
       }),
     ).toHaveCount(0);
   }
+  test("shows and retains delegate text during a held transcript refresh", async ({
+    page,
+  }) => {
+    await setup(page, "en");
+    const progress = "Checking the resource directory";
+    const id = "live-delegate|native-call";
+    const tool = { toolCallId: id, toolName: "delegate_task", args };
+    const assistant = { role: "assistant", content: [call(id)] };
+    let releaseSnapshot!: () => void;
+    let finishDelegation!: () => void;
+    const held = new Promise<void>((resolve) => (releaseSnapshot = resolve));
+    const terminal = new Promise<void>((resolve) => (finishDelegation = resolve));
+    let snapshots = 0;
+    await page.route(snapshotRoute, async (route) => {
+      if (++snapshots === 1) {
+        return route.fulfill({
+          json: {
+            sessionId,
+            status: "ready",
+            messages: [],
+            events: [],
+            lastSeq: 4,
+          },
+        });
+      }
+      await held;
+      return route.fulfill({
+        json: {
+          sessionId,
+          status: "running",
+          messages: [
+            { role: "user", content: "Prompt restored from snapshot" },
+            assistant,
+          ],
+          events: [],
+          lastSeq: 7,
+        },
+      });
+    });
+    let streams = 0;
+    const frame = (seq: number, type: string, data: Record<string, unknown>) =>
+      `id: ${seq}\nevent: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+    await page.route(
+      `**/api/v1/sessions/${sessionId}/events?*`,
+      async (route) => {
+        if (++streams === 1) {
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body:
+              "retry: 10\n\n" +
+              frame(5, "agent_start", {}) +
+              frame(6, "tool_execution_start", tool) +
+              frame(7, "tool_execution_update", {
+                ...tool,
+                partialResult: { content: text(progress) },
+              }),
+          });
+        }
+        await terminal;
+        return route.fulfill({
+          contentType: "text/event-stream",
+          body:
+            "retry: 60000\n\n" +
+            frame(8, "tool_execution_end", {
+              ...tool,
+              result: { content: text(JSON.stringify(native())) },
+            }),
+        });
+      },
+    );
+    const card = page.locator(".delegation-card");
+    try {
+      await page.goto("/");
+      await expect.poll(() => snapshots).toBe(2);
+      await expect(card).toHaveClass(/tool-running/);
+      await card.locator(":scope > summary").click();
+      await expect(card.locator(".delegation-report")).toContainText(progress);
+
+      releaseSnapshot();
+      await expect(page.getByText("Prompt restored from snapshot")).toBeVisible();
+      await expect(card.locator(".delegation-report")).toContainText(progress);
+
+      finishDelegation();
+      await expect(card).toHaveClass(/tool-done/);
+      await expect(card.locator(".delegation-report h1")).toHaveText("Report");
+    } finally {
+      releaseSnapshot();
+      finishDelegation();
+    }
+  });
+
   for (const language of ["en", "zh"] as const) {
     const done =
       language === "zh" ? "委派调用已完成" : "Delegation call completed";

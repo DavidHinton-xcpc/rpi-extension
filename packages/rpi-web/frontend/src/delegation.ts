@@ -1,8 +1,38 @@
+import type { Row } from "./transcript";
+
 export const isDelegationTool = (name: string) =>
   name
     .trim()
     .toLowerCase()
     .replace(/^functions\./, "") === "delegate_task";
+
+/** A pending snapshot row carries no live result, even past the replay cursor. */
+export function retainDelegationProgress(
+  restored: Row[],
+  previous: Row[],
+): Row[] {
+  const live = new Map(
+    previous.flatMap((row) =>
+      row.kind === "tool" &&
+      row.status !== "pending" &&
+      isDelegationTool(row.name)
+        ? [[row.id, row] as const]
+        : [],
+    ),
+  );
+  return restored.map((row) => {
+    if (row.kind !== "tool" || row.status !== "pending") return row;
+    const progress = live.get(row.id);
+    if (!progress) return row;
+    return {
+      ...row,
+      result: progress.result,
+      images: progress.images,
+      status: progress.status,
+      timing: progress.timing ?? row.timing,
+    };
+  });
+}
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value)
