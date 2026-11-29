@@ -6,7 +6,7 @@ export const isDelegationTool = (name: string) =>
     .toLowerCase()
     .replace(/^functions\./, "") === "delegate_task";
 
-/** A pending snapshot row carries no live result, even past the replay cursor. */
+/** An unfinished snapshot row carries no live result, even past the replay cursor. */
 export function retainDelegationProgress(
   restored: Row[],
   previous: Row[],
@@ -21,7 +21,8 @@ export function retainDelegationProgress(
     ),
   );
   return restored.map((row) => {
-    if (row.kind !== "tool" || row.status !== "pending") return row;
+    if (row.kind !== "tool" || row.status === "done" || row.status === "error")
+      return row;
     const progress = live.get(row.id);
     if (!progress) return row;
     return {

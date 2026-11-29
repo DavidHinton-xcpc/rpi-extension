@@ -17337,7 +17337,10 @@ test.describe("delegation tool card", () => {
     const progress = "Checking the resource directory";
     const id = "live-delegate|native-call";
     const tool = { toolCallId: id, toolName: "delegate_task", args };
-    const assistant = { role: "assistant", content: [call(id)] };
+    const assistant = {
+      role: "assistant",
+      content: [{ ...call(id), webTiming: { elapsedMs: 200, running: true } }],
+    };
     let releaseSnapshot!: () => void;
     let sendText!: () => void;
     let finishDelegation!: () => void;
