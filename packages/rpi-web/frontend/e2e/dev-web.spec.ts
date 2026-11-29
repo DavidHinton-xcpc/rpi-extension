@@ -9304,9 +9304,13 @@ test("automatic compaction resets footer CH and context without a new prompt", a
     metrics.getByLabel("Context: 12k / 1.0M", { exact: true }),
   ).toBeVisible();
   await openRuntimePanel(page);
-  const inspector = page.locator("aside.inspector");
+  const inspector = page
+    .locator("aside.inspector")
+    .filter({ has: page.getByRole("heading", { name: "Session details" }) });
   await expect(
-    inspector.locator(".stat-row").filter({ hasText: "Context" }),
+    inspector
+      .locator(".stat-row")
+      .filter({ has: page.getByText("Context", { exact: true }) }),
   ).toContainText("1.2% / 1.0M");
   await expect(inspector).toContainText("Input tokens");
   await expect(inspector).toContainText("\u2014");

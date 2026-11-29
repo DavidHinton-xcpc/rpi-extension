@@ -6935,7 +6935,7 @@ export default function App() {
               onClick={() => {
                 setWorkbenchOpen(false);
                 setTraceHidden(false);
-                setPanel(panel === "settings" ? false : "settings");
+                setPanel("settings");
               }}
             >
               <SlidersHorizontal size={17} aria-hidden="true" />
