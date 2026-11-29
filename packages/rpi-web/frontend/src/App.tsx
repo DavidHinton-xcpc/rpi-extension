@@ -6928,7 +6928,6 @@ export default function App() {
             <button
               type="button"
               className={`icon-button ${panel === "settings" ? "selected" : ""}`}
-              disabled={!sessionId}
               aria-label={t("runtimeSettings")}
               title={t("runtimeSettings")}
               aria-pressed={panel === "settings"}

@@ -566,6 +566,18 @@ test("message search pages older user messages", async ({ page }) => {
   await expect(page.locator(".history-window-status")).toBeVisible();
 });
 
+test("runtime settings opens without a selected session", async ({ page }) => {
+  await mockHost(page);
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "New session", exact: false })
+    .first()
+    .click();
+  await expect(page.locator(".toolbar h1")).toHaveText("New session");
+  await openRuntimeSettings(page);
+  await expect(page.locator(".inspector")).toContainText("Active tools");
+});
+
 test("capabilities gate the history and queue inspector", async ({ page }) => {
   await mockHost(page);
   await page.goto("/");
