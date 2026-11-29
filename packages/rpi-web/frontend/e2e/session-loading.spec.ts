@@ -522,6 +522,23 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
       await expect(page.locator(".toolbar")).toBeVisible();
       await expect(page.locator(".immersive-exit")).toHaveCount(0);
 
+      // Element Fullscreen zeroes `env(safe-area-inset-top)` while the display
+      // cutout remains, so the sticky toolbar must keep a floor or its controls
+      // land under the Dynamic Island (#141). The dev browser reports no
+      // cutout, which is exactly the failing case: the floor is what keeps the
+      // toolbar controls tappable.
+      expect(
+        await page.locator(".toolbar").evaluate((element) => ({
+          paddingTop: parseFloat(getComputedStyle(element).paddingTop),
+          top: element.getBoundingClientRect().top,
+        })),
+      ).toMatchObject({ top: 0 });
+      expect(
+        await page
+          .locator(".toolbar")
+          .evaluate((element) => parseFloat(getComputedStyle(element).paddingTop)),
+      ).toBeGreaterThanOrEqual(32);
+
       const sidebarToggle = page.getByRole("button", {
         name: "Toggle sidebar",
         exact: true,
