@@ -233,7 +233,7 @@ test("a stream that keeps failing stops retrying and reports the session", async
 
 const missingProject = "session project is no longer configured";
 
-test("retries show each connection error once until the stream recovers", async ({
+test("each connection error is shown once across retries, recovery, and reload", async ({
   page,
   host,
 }) => {
@@ -282,6 +282,13 @@ test("retries show each connection error once until the stream recovers", async 
   retired = true;
   failure = missingProject;
   host.streamClosers[0]();
-  await expect(detail).toHaveText(missingProject);
   await expect.poll(() => failedOpens).toBe(5);
+  await expect(banner).toContainText("Connection failed");
+  await expect(detail).toHaveCount(0);
+
+  await page.reload();
+  await expect.poll(() => failedOpens).toBe(6);
+  await expect(banner).toContainText("Connection failed");
+  await expect(detail).toHaveCount(0);
+  await expect(retry).toBeVisible();
 });

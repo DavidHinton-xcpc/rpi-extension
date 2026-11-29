@@ -1305,7 +1305,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [connectionFailed, setConnectionFailed] = useState(false);
   const [connectionError, setConnectionError] = useState("");
-  const reportedConnectionErrors = useRef(new Map<string, Set<string>>());
+  const reportedConnectionErrors = useRef(new Set<string>());
   const [sidebar, setSidebar] = useState(() => window.innerWidth >= 768);
   // The right-hand slot owns three mutually exclusive sheets: the runtime
   // settings panel (adjustable options only), the read-only session details
@@ -2780,7 +2780,6 @@ export default function App() {
     notifiedSettlements.current.clear();
     setSessionNotifications([]);
     initialSelectionError.current = "";
-    reportedConnectionErrors.current.clear();
     setConnectionError("");
     activeSessionRef.current = "";
     sessionReadsAbort.current?.abort();
@@ -3365,6 +3364,39 @@ export default function App() {
     let stream: EventSource | null = null;
     let refreshingTranscript = false;
     let bufferedEvents: MessageEvent[] = [];
+    const reportConnectionError = async (message: string) => {
+      const identity = JSON.stringify([sessionId, message]);
+      // Persist only the fingerprint. Backend errors can contain local details.
+      const digest = await crypto.subtle
+        ?.digest("SHA-256", new TextEncoder().encode(identity))
+        .catch(() => null);
+      const storageKey = digest
+        ? `rpi-web-connection-error:${btoa(String.fromCharCode(...new Uint8Array(digest)))}`
+        : undefined;
+      const show = () => {
+        if (!isCurrent()) return;
+        setStatus("error");
+        setLoadingSession(false);
+        setConnectionFailed(true);
+        if (reportedConnectionErrors.current.has(identity)) return;
+        reportedConnectionErrors.current.add(identity);
+        if (storageKey) {
+          try {
+            if (localStorage.getItem(storageKey)) return;
+            localStorage.setItem(storageKey, "1");
+          } catch {
+            // The in-memory record still covers retries in this page.
+          }
+        }
+        setConnectionError(message);
+      };
+      if (storageKey && navigator.locks) {
+        // Two tabs can observe the same failure before either has recorded it.
+        await navigator.locks.request(storageKey, show).catch(show);
+      } else {
+        show();
+      }
+    };
     const failConnection = (cause: unknown) => {
       if (!isCurrent()) return;
       liveConnection.current = null;
@@ -3375,16 +3407,7 @@ export default function App() {
         return;
       }
       stream?.close();
-      setStatus("error");
-      setLoadingSession(false);
-      setConnectionFailed(true);
-      const message = errorText(cause);
-      const reported =
-        reportedConnectionErrors.current.get(sessionId) ?? new Set<string>();
-      if (reported.has(message)) return;
-      reported.add(message);
-      reportedConnectionErrors.current.set(sessionId, reported);
-      setConnectionError(message);
+      void reportConnectionError(errorText(cause));
     };
     const restoreSnapshotStatus = (
       snapshot: Awaited<ReturnType<typeof snapshotOf>>,
@@ -3536,7 +3559,6 @@ export default function App() {
         // A stream that opens proves the host is healthy again; refill the budget
         // so a later genuine retirement still gets its own recovery attempt.
         rearmBudget.current = 0;
-        reportedConnectionErrors.current.delete(sessionId);
         setStatus((previous) =>
           previous === "reconnecting" ? priorStatus : previous,
         );
