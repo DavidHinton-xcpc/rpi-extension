@@ -1690,6 +1690,45 @@ test("the install entry can be dismissed and stays hidden", async ({
   ).toHaveCount(0);
 });
 
+test("narrow desktop sidebar keeps version badges inside the brand row", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        version: "0.1.101-preview",
+        hostVersion: "0.31.0",
+      },
+    }),
+  );
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-sidebar-width", "200");
+  });
+  await page.goto("/");
+  const sidebar = page.locator(".sidebar");
+  const brand = page.locator(".sidebar-brand");
+  await expect(page.locator(".brand-version").first()).toHaveText(
+    "v0.1.101-preview",
+  );
+  await expect(page.locator(".brand-host-version")).toBeHidden();
+  const brandBounds = await brand.evaluate((element) => {
+    const right = element.getBoundingClientRect().right;
+    const overflow = [...element.querySelectorAll(".brand-version")]
+      .filter((node) => node.getBoundingClientRect().width > 0)
+      .filter((node) => node.getBoundingClientRect().right > right + 1)
+      .map((node) => node.textContent ?? "");
+    return { right, overflow };
+  });
+  expect(brandBounds.overflow).toEqual([]);
+  expect(
+    await sidebar.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true);
+});
+
 test("the sidebar reports the native host version beside the build", async ({
   page,
 }) => {

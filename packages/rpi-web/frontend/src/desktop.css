@@ -51,6 +51,24 @@
 .sidebar-brand .brand-caption {
   display: none;
 }
+.sidebar-brand-versions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+.sidebar-brand-versions .brand-host-version {
+  flex: 0 0 auto;
+}
+/* The sidebar can be narrowed independently of the viewport. Once the build
+   pill and host pill cannot both fit the header, drop the secondary host pill
+   instead of letting it overflow; its title still carries the full version. */
+@container sidebar (max-width: 248px) {
+  .sidebar-brand-versions .brand-host-version {
+    display: none;
+  }
+}
 .workspace .brand-mark {
   width: 25px;
   height: 25px;
