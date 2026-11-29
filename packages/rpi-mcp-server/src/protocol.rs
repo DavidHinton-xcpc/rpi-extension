@@ -605,6 +605,8 @@ impl McpServer {
                             cancelled = true;
                             continue;
                         }
+                        // Drop the client wait and let the tracker read native closure.
+                        _ = self.session.wait_closed() => continue,
                         answer = self.answer_dialog(request_id, &event, out) => answer,
                     };
                     let response = answer.unwrap_or_else(|| {

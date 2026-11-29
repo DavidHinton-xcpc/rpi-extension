@@ -524,6 +524,12 @@ impl HostSession {
         self.runtime.closed_signal.subscribe()
     }
 
+    /// Wait for native command admission to close. Child exit and reaping keep
+    /// their own lifecycle and may still be in progress.
+    pub async fn wait_closed(&self) {
+        let _ = self.closed_receiver().wait_for(|closed| *closed).await;
+    }
+
     /// Compatibility wrapper for explicit stdio configuration.
     pub async fn configure_stdio_tools(
         &self,
@@ -2083,6 +2089,11 @@ impl Drop for HostSession {
 pub struct TestEvents(Arc<HostSession>);
 #[cfg(any(test, feature = "test-support"))]
 impl TestEvents {
+    /// Finish the host as the native reader does on EOF.
+    pub async fn close(&self) {
+        self.0.runtime.finish().await;
+    }
+
     /// Fixture equivalent of a non-response frame passing through native projection.
     pub async fn send_projected(&self, value: Value) {
         assert_ne!(value["type"], "response");

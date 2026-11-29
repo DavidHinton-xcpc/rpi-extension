@@ -182,8 +182,9 @@ capability during `initialize`:
 - over HTTP the request is delivered on the prompt's SSE stream, so a client that
   asked for JSON responses (or a dialog raised outside a streaming call) is
   denied instead.
-- cancelling the prompt stops waiting for the elicitation reply. The bridge
-  still waits for native settlement before completing the call.
+- cancelling the prompt or closing the native host releases the pending
+  elicitation. The bridge completes the call upon native settlement or
+  termination.
 
 Use `--bypass` only for a trusted client and workspace when a run must be allowed
 to use gated tools.

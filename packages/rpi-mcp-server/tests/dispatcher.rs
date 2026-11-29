@@ -71,11 +71,11 @@ impl Harness {
         S: Fn(&Value) -> Option<Value> + Send + 'static,
     {
         self.run_with_elicitation(reply, |frame| {
-            json!({
+            Some(json!({
                 "jsonrpc": "2.0",
                 "id": frame["id"],
                 "result": {"action": "accept", "content": {"choice": "Allow"}},
-            })
+            }))
         })
         .await
     }
@@ -83,7 +83,7 @@ impl Harness {
     async fn run_with_elicitation<S>(
         mut self,
         reply: S,
-        mut on_elicitation: impl FnMut(&Value) -> Value,
+        mut on_elicitation: impl FnMut(&Value) -> Option<Value>,
     ) -> (Vec<Value>, Vec<Value>)
     where
         S: Fn(&Value) -> Option<Value> + Send + 'static,
@@ -136,10 +136,9 @@ impl Harness {
             let frame = serde_json::from_str::<Value>(&line).expect("server wrote valid JSON");
             // Answer agent-to-client requests the way a capable client would.
             if frame["method"] == "elicitation/create" {
-                replies
-                    .lock()
-                    .unwrap()
-                    .push_back(on_elicitation(&frame).to_string());
+                if let Some(reply) = on_elicitation(&frame) {
+                    replies.lock().unwrap().push_back(reply.to_string());
+                }
             }
             frames.push(frame);
         }
@@ -597,8 +596,7 @@ async fn answers_approval_dialogs_through_elicitation() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelled_prompt_settles_without_an_elicitation_reply() {
+fn pending_elicitation_prompt() -> Harness {
     let mut harness = Harness::new();
     harness.push(request(
         1,
@@ -610,33 +608,41 @@ async fn cancelled_prompt_settles_without_an_elicitation_reply() {
         "tools/call",
         json!({"name":"rpi_prompt","arguments":{"message":"fixture"}}),
     ));
+    harness
+}
+
+fn accept_prompt_with_dialog(events: &TestEvents, command: &Value) -> Option<Value> {
+    events
+        .send(json!({
+            "type":"ui_dialog_request",
+            "requestId":"pending-dialog",
+            "title":"Choose a fixture value",
+            "ui":{"kind":"input","timeout":300},
+        }))
+        .unwrap();
+    Some(json!({
+        "type":"response","id":command["id"],"success":true,
+        "data":{"accepted":true},
+    }))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_prompt_settles_without_an_elicitation_reply() {
+    let harness = pending_elicitation_prompt();
     let events = harness.events.clone();
     let (frames, commands) = harness
         .run_with_elicitation(
             move |command| match command["type"].as_str() {
-                Some("prompt") => {
-                    events
-                        .send(json!({
-                            "type":"ui_dialog_request",
-                            "requestId":"pending-dialog",
-                            "title":"Choose a fixture value",
-                            "ui":{"kind":"input","timeout":300},
-                        }))
-                        .unwrap();
-                    Some(json!({
-                        "type":"response","id":command["id"],"success":true,
-                        "data":{"accepted":true},
-                    }))
-                }
+                Some("prompt") => accept_prompt_with_dialog(&events, command),
                 Some("abort") => Some(json!({"type":"agent_settled","outcome":"aborted"})),
                 _ => None,
             },
             |_| {
-                json!({
+                Some(json!({
                     "jsonrpc":"2.0",
                     "method":"notifications/cancelled",
                     "params":{"requestId":2},
-                })
+                }))
             },
         )
         .await;
@@ -652,6 +658,41 @@ async fn cancelled_prompt_settles_without_an_elicitation_reply() {
     assert_eq!(
         response["result"]["structuredContent"]["error"],
         "prompt cancelled"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_close_finishes_a_prompt_waiting_on_elicitation() {
+    let harness = pending_elicitation_prompt();
+    let events = harness.events.clone();
+    let host = harness.events.clone();
+    let (frames, commands) = harness
+        .run_with_elicitation(
+            move |command| {
+                if command["type"] == "prompt" {
+                    accept_prompt_with_dialog(&events, command)
+                } else {
+                    None
+                }
+            },
+            move |_| {
+                let host = host.clone();
+                tokio::spawn(async move { host.close().await });
+                None
+            },
+        )
+        .await;
+
+    assert!(!commands
+        .iter()
+        .any(|frame| frame["type"] == "ui_dialog_response"));
+    let response = frames
+        .iter()
+        .find(|frame| frame["id"] == 2)
+        .expect("native closure must complete the call while elicitation is unanswered");
+    assert_eq!(
+        response["result"]["structuredContent"]["error"],
+        "rpi session ended before the prompt completed"
     );
 }
 

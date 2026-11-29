@@ -83,9 +83,10 @@ is not part of `rpi-mcp-core` and must not add server policy there:
 - The adapter maps answerable native `ui_dialog_request` events to
   `elicitation/create` for clients that advertise elicitation. Core validates
   the answer against the native dialog. Unsupported, declined or expired
-  requests are denied and recorded in the tool result. Cancelling the run
-  releases the pending client request and waits for native settlement. MCP
-  prompt templates and sampling are outside the supported surface.
+  requests are denied and recorded in the tool result. Cancellation or native
+  closure releases the pending client request. The native run tracker still
+  determines when the call completes. MCP prompt templates and sampling are
+  outside the supported surface.
 - Resource updates are settlement-driven: the adapter subscribes to the native
   event stream and emits `notifications/resources/updated` for subscribed URIs
   when a run settles. It does not poll the transcript.
