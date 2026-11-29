@@ -104,7 +104,6 @@ import {
   ApiError,
   commandData,
   hostIsRetired,
-  reopenHost,
   roleOf,
   type AbortResult,
   type StopRunResult,
@@ -1305,6 +1304,8 @@ export default function App() {
   const [runActive, setRunActive] = useState(false);
   const [error, setError] = useState("");
   const [connectionFailed, setConnectionFailed] = useState(false);
+  const [connectionError, setConnectionError] = useState("");
+  const reportedConnectionErrors = useRef(new Map<string, Set<string>>());
   const [sidebar, setSidebar] = useState(() => window.innerWidth >= 768);
   // The right-hand slot owns three mutually exclusive sheets: the runtime
   // settings panel (adjustable options only), the read-only session details
@@ -2779,6 +2780,8 @@ export default function App() {
     notifiedSettlements.current.clear();
     setSessionNotifications([]);
     initialSelectionError.current = "";
+    reportedConnectionErrors.current.clear();
+    setConnectionError("");
     activeSessionRef.current = "";
     sessionReadsAbort.current?.abort();
     diagnosticsAbort.current?.abort();
@@ -3314,6 +3317,7 @@ export default function App() {
     setError(initialSelectionError.current);
     initialSelectionError.current = "";
     setConnectionFailed(false);
+    setConnectionError("");
     patchCompacting(false);
     hostClosedRef.current = false;
     setStatus("connecting");
@@ -3370,10 +3374,17 @@ export default function App() {
         clearAccess();
         return;
       }
+      stream?.close();
       setStatus("error");
       setLoadingSession(false);
       setConnectionFailed(true);
-      setError(errorText(cause));
+      const message = errorText(cause);
+      const reported =
+        reportedConnectionErrors.current.get(sessionId) ?? new Set<string>();
+      if (reported.has(message)) return;
+      reported.add(message);
+      reportedConnectionErrors.current.set(sessionId, reported);
+      setConnectionError(message);
     };
     const restoreSnapshotStatus = (
       snapshot: Awaited<ReturnType<typeof snapshotOf>>,
@@ -3525,6 +3536,7 @@ export default function App() {
         // A stream that opens proves the host is healthy again; refill the budget
         // so a later genuine retirement still gets its own recovery attempt.
         rearmBudget.current = 0;
+        reportedConnectionErrors.current.delete(sessionId);
         setStatus((previous) =>
           previous === "reconnecting" ? priorStatus : previous,
         );
@@ -3586,21 +3598,24 @@ export default function App() {
         if (rearmPending) return;
         rearmPending = true;
         void (async () => {
-          const retired = await hostIsRetired(sessionId, requests.signal);
-          if (!isCurrent()) return;
-          // A live host only lost this stream. EventSource reconnects on its own,
-          // so rebuilding the whole session view here would discard its state.
-          if (retired !== true) return;
-          if (rearmBudget.current >= MAX_REARMS) {
-            failConnection(new Error(t("sessionUnavailable")));
-            return;
+          try {
+            const retired = await hostIsRetired(sessionId, requests.signal);
+            if (!isCurrent()) return;
+            // A live host only lost this stream. Let EventSource reconnect.
+            if (retired !== true) {
+              rearmPending = false;
+              return;
+            }
+            if (rearmBudget.current >= MAX_REARMS) {
+              failConnection(new Error(t("sessionUnavailable")));
+              return;
+            }
+            rearmBudget.current += 1;
+            await api.openSession(sessionId, requests.signal);
+            if (isCurrent()) setConnectionRevision((value) => value + 1);
+          } catch (cause) {
+            failConnection(cause);
           }
-          rearmBudget.current += 1;
-          if (!(await reopenHost(sessionId, requests.signal))) {
-            if (isCurrent()) failConnection(new Error(t("sessionUnavailable")));
-            return;
-          }
-          if (isCurrent()) setConnectionRevision((value) => value + 1);
         })();
       };
     };
@@ -7195,18 +7210,33 @@ export default function App() {
             </button>
           </div>
         )}
-        {error && (
+        {connectionFailed && (
           <div className="error-banner">
-            <X size={14} />
-            <span>{error}</span>
-            {connectionFailed && (
+            <AlertTriangle size={14} aria-hidden="true" />
+            <span role={connectionError ? "alert" : undefined}>
+              {connectionError || t("connectionFailed")}
+            </span>
+            <button
+              className="banner-action"
+              onClick={() => setConnectionRevision((value) => value + 1)}
+            >
+              {t("retryConnection")}
+            </button>
+            {connectionError && (
               <button
-                className="banner-action"
-                onClick={() => setConnectionRevision((value) => value + 1)}
+                className="icon-button"
+                aria-label={t("dismiss")}
+                onClick={() => setConnectionError("")}
               >
-                {language === "zh" ? "重试连接" : "Retry connection"}
+                <X size={14} />
               </button>
             )}
+          </div>
+        )}
+        {error && (
+          <div className="error-banner" role="alert">
+            <X size={14} aria-hidden="true" />
+            <span>{error}</span>
             <button
               className="icon-button"
               aria-label={t("dismiss")}
