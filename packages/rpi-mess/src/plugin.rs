@@ -575,18 +575,6 @@ fn schema(name: &str, description: &str, required: Value, properties: Value) -> 
     }
 }
 
-fn register_schema(
-    schema: StableToolSchema,
-    register: impl FnOnce(&StableToolSchema) -> i32,
-) -> i32 {
-    // The registrar borrows and copies the schema. The plugin keeps the allocations.
-    let status = register(&schema);
-    for field in [schema.name, schema.description, schema.parameters] {
-        let _ = rpi_plugin_sdk::stb_take!(field, Some(free_string));
-    }
-    status
-}
-
 fn register(api: &PluginApi) -> i32 {
     let Some(register_command) = api.register_command else {
         return 1;
@@ -607,9 +595,8 @@ fn register(api: &PluginApi) -> i32 {
         json!(["room"]),
         json!({"room":{"type":"string"}, "after":{"type":"integer","minimum":0}, "limit":{"type":"integer","minimum":1,"maximum":50}}),
     );
-    let status = register_schema(read, |schema| {
-        register_tool(schema, execute_read, poll, cancel, destroy, free_string)
-    });
+    // The host owns the three ABI strings once the registrar is called.
+    let status = register_tool(&read, execute_read, poll, cancel, destroy, free_string);
     if status != 0 {
         return status;
     }
@@ -618,9 +605,7 @@ fn register(api: &PluginApi) -> i32 {
         json!(["room", "messageId", "text"]),
         json!({"room":{"type":"string"}, "messageId":{"type":"string"}, "text":{"type":"string","maxLength":4096}}),
     );
-    let status = register_schema(send, |schema| {
-        register_tool(schema, execute_send, poll, cancel, destroy, free_string)
-    });
+    let status = register_tool(&send, execute_send, poll, cancel, destroy, free_string);
     if status != 0 {
         return status;
     }

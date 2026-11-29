@@ -247,16 +247,25 @@ def run(binary, rpi, plugin):
         cleanup.callback(stop, shell)
         cleanup.callback(shell.stdin.close)
 
-        def slash(request_id, args):
-            shell.stdin.write(json.dumps({"type": "execute_command", "command": "mess",
-                                          "id": request_id, "args": args}) + "\n")
+        def native_request(request_id, kind, **payload):
+            shell.stdin.write(json.dumps({"type": kind, "id": request_id, **payload}) + "\n")
             shell.stdin.flush()
             while True:
-                frame = json.loads(line_from(shell.stdout))
+                try:
+                    frame = json.loads(line_from(shell.stdout))
+                except AssertionError as error:
+                    if shell.poll() is None:
+                        raise
+                    raise AssertionError(f"native rpi exited with {shell.returncode}: {shell.stderr.read()}") from error
                 if frame.get("id") == request_id:
                     assert frame["success"], frame
                     return frame["data"]
 
+        def slash(request_id, args):
+            return native_request(request_id, "execute_command", command="mess", args=args)
+
+        state = native_request("tool-inventory", "get_state")
+        assert {"mess_read", "mess_send"} <= set(state["activeTools"])
         assert agent in json.dumps(slash("list-agents", f"agents {room}"))
 
         call("human", "send", room, "Old mention", "--mention", agent)
