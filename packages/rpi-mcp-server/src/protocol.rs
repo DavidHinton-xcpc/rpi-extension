@@ -210,8 +210,11 @@ impl McpServer {
         method: &str,
         params: Value,
         deadline: Duration,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
     ) -> Option<Value> {
+        if !out.supports_messages() {
+            return None;
+        }
         let id = Value::String(uuid::Uuid::new_v4().to_string());
         let key = request_id_key(&id)?;
         let (sender, receiver) = oneshot::channel();
@@ -226,7 +229,7 @@ impl McpServer {
         };
         let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         tokio::time::timeout(deadline, async {
-            send(out, frame).await.ok()?;
+            out.send(frame).await.ok()?;
             receiver.await.ok()
         })
         .await
@@ -294,7 +297,7 @@ impl McpServer {
         self: &Arc<Self>,
         method: &str,
         params: Option<Value>,
-        out: &mpsc::Sender<Value>,
+        notifications: &ReplySink,
     ) -> Result<Value, RpcError> {
         if (method.starts_with("tools/") || method.starts_with("resources/")) && !self.initialized()
         {
@@ -316,7 +319,7 @@ impl McpServer {
             }
             "resources/list" => Ok(json!({"resources": resource_definitions()})),
             "resources/read" => self.read_resource(params).await,
-            "resources/subscribe" => self.subscribe_resource(params, out),
+            "resources/subscribe" => self.subscribe_resource(params, notifications),
             "resources/unsubscribe" => self.unsubscribe_resource(params),
             other => Err(RpcError::method_not_found(other)),
         }
@@ -372,7 +375,7 @@ impl McpServer {
     fn subscribe_resource(
         self: &Arc<Self>,
         params: Option<Value>,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
     ) -> Result<Value, RpcError> {
         let uri = resource_uri(params)?;
         if !resource_definitions()
@@ -412,7 +415,7 @@ impl McpServer {
     async fn watch_settlements(
         self: Arc<Self>,
         mut events: broadcast::Receiver<rpi_extcore::host::BufferedEvent>,
-        out: mpsc::Sender<Value>,
+        out: ReplySink,
     ) {
         loop {
             match events.recv().await {
@@ -443,12 +446,7 @@ impl McpServer {
         }
     }
 
-    async fn call_tool(
-        self: &Arc<Self>,
-        id: &Value,
-        params: Option<Value>,
-        out: &mpsc::Sender<Value>,
-    ) {
+    async fn call_tool(self: &Arc<Self>, id: &Value, params: Option<Value>, out: &ReplySink) {
         let call = match self.initialized() {
             true => parse_tool_call(params),
             false => Err(RpcError::invalid_request("initialize must complete first")),
@@ -483,11 +481,7 @@ impl McpServer {
         let _ = send(out, response).await;
     }
 
-    async fn execute(
-        self: &Arc<Self>,
-        call: ToolCall,
-        out: &mpsc::Sender<Value>,
-    ) -> Result<Value, String> {
+    async fn execute(self: &Arc<Self>, call: ToolCall, out: &ReplySink) -> Result<Value, String> {
         let arguments = call.arguments;
         match call.name.as_str() {
             "rpi_prompt" => {
@@ -536,7 +530,7 @@ impl McpServer {
         &self,
         request_id: &str,
         event: &Value,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
     ) -> Option<Value> {
         if !self.state.lock().expect("server state").elicitation {
             return None;
@@ -590,7 +584,7 @@ impl McpServer {
     async fn operation(
         &self,
         message: Option<String>,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
         progress_token: Option<Value>,
     ) -> Result<Value, String> {
         let mut run = match message {
@@ -598,6 +592,7 @@ impl McpServer {
             None => self.session.begin_compaction(None).await?,
         };
         let mut text = String::new();
+        let progress_token = progress_token.filter(|_| out.supports_messages());
         let mut progress_chars = 0;
         let mut cancelled = false;
         let mut denied: Vec<String> = Vec::new();
@@ -734,13 +729,55 @@ pub async fn run(
     .await
 }
 
-/// Transport-independent dispatcher. `poll` yields one stdin line at a time and
-/// `out` receives serialized JSON-RPC frames, one per line.
+/// Where the dispatcher can send a reply and any messages preceding it.
+#[derive(Clone)]
+pub(crate) enum ReplySink {
+    Stdio(mpsc::Sender<Value>),
+    Stream(broadcast::Sender<Value>),
+    Json(broadcast::Sender<Value>),
+}
+
+impl ReplySink {
+    fn supports_messages(&self) -> bool {
+        !matches!(self, Self::Json(_))
+    }
+
+    async fn send(&self, value: Value) -> Result<(), ()> {
+        match self {
+            Self::Stdio(sender) => sender.send(value).await.map_err(|_| ()),
+            Self::Stream(sender) | Self::Json(sender) => {
+                sender.send(value).map(|_| ()).map_err(|_| ())
+            }
+        }
+    }
+}
+
+pub(crate) struct Frame {
+    pub text: String,
+    pub reply_to: Option<ReplySink>,
+}
+
+impl Frame {
+    fn stdio(text: String) -> Self {
+        Self {
+            text,
+            reply_to: None,
+        }
+    }
+}
+
+pub(crate) enum IncomingFrame {
+    Line(Frame),
+    Pending,
+    Eof,
+}
+
+/// Serve stdio with one serialized JSON-RPC frame per line.
 pub async fn serve<W, F>(
     server: Arc<McpServer>,
     mut poll: F,
     pending: Option<String>,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
     out: W,
 ) -> i32
 where
@@ -749,9 +786,33 @@ where
 {
     let (sender, receiver) = mpsc::channel::<Value>(OUTPUT_QUEUE);
     let writer = tokio::spawn(writer_task(out, receiver));
+    let poll = move || {
+        Ok(match poll()? {
+            InputLine::Line(line) => IncomingFrame::Line(Frame::stdio(line)),
+            InputLine::Pending => IncomingFrame::Pending,
+            InputLine::Eof => IncomingFrame::Eof,
+        })
+    };
+    let mut code = serve_frames(server, poll, pending, stop, ReplySink::Stdio(sender)).await;
+    if writer.await.map(|written| !written).unwrap_or(true) {
+        code = 1;
+    }
+    code
+}
+
+/// Dispatch frames and use the session sink for unsolicited notifications.
+pub(crate) async fn serve_frames<F>(
+    server: Arc<McpServer>,
+    mut poll: F,
+    mut pending: Option<String>,
+    mut stop: watch::Receiver<bool>,
+    session_out: ReplySink,
+) -> i32
+where
+    F: FnMut() -> std::io::Result<IncomingFrame>,
+{
     let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
     let mut calls: JoinSet<()> = JoinSet::new();
-    let mut pending = pending;
     let mut code = 0;
     // A half-closed client (`echo ... | server`) still reads stdout, so EOF
     // drains in-flight calls; an explicit stop or an I/O error aborts them.
@@ -762,7 +823,10 @@ where
         if *stop.borrow() {
             break;
         }
-        let line = match next_line(&mut pending, &mut poll, &mut stop).await {
+        let Frame {
+            text: line,
+            reply_to,
+        } = match next_line(&mut pending, &mut poll, &mut stop).await {
             Ok(Some(line)) => line,
             Ok(None) => {
                 eof = !*stop.borrow();
@@ -774,12 +838,13 @@ where
                 break;
             }
         };
+        let sender = reply_to.as_ref().unwrap_or(&session_out);
         if line.len() > MAX_FRAME {
             let response = error_response(
                 Value::Null,
                 RpcError::new(-32600, format!("frame exceeds the {MAX_FRAME} byte limit")),
             );
-            if send(&sender, response).await.is_err() {
+            if send(sender, response).await.is_err() {
                 code = 1;
                 break;
             }
@@ -802,7 +867,7 @@ where
                     "id": Value::Null,
                     "error": RpcError::parse_error(&error),
                 });
-                if send(&sender, response).await.is_err() {
+                if send(sender, response).await.is_err() {
                     code = 1;
                     break;
                 }
@@ -817,7 +882,7 @@ where
             if let Some(id) = request.id {
                 let response =
                     error_response(id, RpcError::invalid_request("jsonrpc must be \"2.0\""));
-                if send(&sender, response).await.is_err() {
+                if send(sender, response).await.is_err() {
                     code = 1;
                     break;
                 }
@@ -849,7 +914,7 @@ where
                 Err(_) => {
                     let response =
                         error_response(id, RpcError::new(-32603, "too many concurrent tool calls"));
-                    if send(&sender, response).await.is_err() {
+                    if send(sender, response).await.is_err() {
                         code = 1;
                         break;
                     }
@@ -866,13 +931,13 @@ where
         }
 
         let response = match server
-            .handle_request(&request.method, request.params, &sender)
+            .handle_request(&request.method, request.params, &session_out)
             .await
         {
             Ok(result) => ok_response(id, result),
             Err(error) => error_response(id, error),
         };
-        if send(&sender, response).await.is_err() {
+        if send(sender, response).await.is_err() {
             code = 1;
             break;
         }
@@ -891,10 +956,6 @@ where
     }
     let _ = server.session.abort_run().await;
     server.close().await;
-    drop(sender);
-    if writer.await.map(|written| !written).unwrap_or(true) {
-        code = 1;
-    }
     code
 }
 
@@ -912,27 +973,32 @@ async fn writer_task<W: AsyncWrite + Unpin>(
     true
 }
 
-/// Queue one outbound frame. `Err` means the client is gone.
-async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<(), ()> {
-    out.send(value).await.map_err(|_| ())
+/// Queue one outbound frame. A lost stdio reader stops the dispatcher.
+async fn send(out: &ReplySink, value: Value) -> Result<(), ()> {
+    let result = out.send(value).await;
+    if matches!(out, ReplySink::Stdio(_)) {
+        return result;
+    }
+    // Other requests can still use the dispatcher after one reader disconnects.
+    Ok(())
 }
 
 async fn next_line<F>(
     pending: &mut Option<String>,
     poll: &mut F,
     stop: &mut watch::Receiver<bool>,
-) -> std::io::Result<Option<String>>
+) -> std::io::Result<Option<Frame>>
 where
-    F: FnMut() -> std::io::Result<InputLine>,
+    F: FnMut() -> std::io::Result<IncomingFrame>,
 {
     loop {
         if let Some(line) = pending.take() {
-            return Ok(Some(line));
+            return Ok(Some(Frame::stdio(line)));
         }
         match poll()? {
-            InputLine::Line(line) => return Ok(Some(line)),
-            InputLine::Eof => return Ok(None),
-            InputLine::Pending => {
+            IncomingFrame::Line(frame) => return Ok(Some(frame)),
+            IncomingFrame::Eof => return Ok(None),
+            IncomingFrame::Pending => {
                 tokio::select! {
                     _ = stop.changed() => {}
                     _ = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
@@ -1419,6 +1485,7 @@ mod tests {
         let (session, _events) = HostSession::test_connection(input, 4);
         let server = McpServer::from_session(session);
         let (out, mut frames) = mpsc::channel(1);
+        let out = ReplySink::Stdio(out);
         let mut request = Box::pin(server.client_request(
             "elicitation/create",
             json!({}),
@@ -1496,6 +1563,7 @@ mod tests {
         let (session, events) = HostSession::test_connection(stdin, 4);
         let server = Arc::new(McpServer::from_session(session));
         let (out, mut frames) = mpsc::channel(4);
+        let out = ReplySink::Stdio(out);
         server
             .subscribe_resource(Some(json!({"uri": TRANSCRIPT_URI})), &out)
             .unwrap();
@@ -1517,6 +1585,7 @@ mod tests {
         let (session, events) = HostSession::test_connection(stdin, 4);
         let server = Arc::new(McpServer::from_session(session));
         let (out, mut frames) = mpsc::channel(4);
+        let out = ReplySink::Stdio(out);
         server
             .subscribe_resource(Some(json!({"uri": STATE_URI})), &out)
             .unwrap();

@@ -38,10 +38,10 @@ rpi-mcp-bridge --http 0.0.0.0:8080 --token "$TOKEN" --allow-origin https://ide.e
 | Endpoint | Behaviour |
 | --- | --- |
 | `POST /mcp` | JSON-RPC frames. Requests get one JSON response, or an SSE stream when the client sends `Accept: text/event-stream` **and** the body calls `rpi_prompt`. Notifications/responses only → `202`. Streams emit `id: <stream>:<seq>` and can be resumed with `Last-Event-ID`. |
-| `GET /mcp` | Standalone server stream (SSE) for one session; requires `Mcp-Session-Id` (`400` without one, `404` when unknown). Carries server notifications only — resource updates — and honours `Last-Event-ID`. |
+| `GET /mcp` | Standalone server stream (SSE) for one session; requires `Mcp-Session-Id` (`400` without one, `404` when unknown). Carries session resource updates and honours `Last-Event-ID`. |
 | `DELETE /mcp` | Terminates the session (`204`), so later requests get `404`. |
 | `OPTIONS /mcp` | Browser preflight: `204` with CORS headers for an allowed origin, `403` otherwise. |
-| `GET /mcp/ws` | Private WebSocket upgrade. First frame is `{"jsonrpc":"2.0","method":"rpi/session","params":{"sessionId":"…"}}`; reattach with `?session=<id>`. |
+| `GET /mcp/ws` | Private WebSocket upgrade. First frame is `{"jsonrpc":"2.0","method":"rpi/session","params":{"sessionId":"…"}}`; reattach with `?session=<id>`. Requests already in flight keep their original reply channel. |
 
 Session rules: `initialize` without `Mcp-Session-Id` opens a session and returns
 the id in the response header; every later request must send it back. An unknown
@@ -65,6 +65,10 @@ source closes first, it returns `503`. An open SSE response emits a JSON-RPC
 error for each unanswered request before it ends.
 
 ### Stream resumption
+
+Prompt progress and elicitation requests use the prompt's SSE stream. JSON
+responses carry the final reply, and session-level resource updates use the
+standalone GET stream.
 
 Every SSE frame carries `id: <stream>:<seq>`. If the connection drops mid-prompt,
 re-send the request with `Last-Event-ID: <stream>:<seq>` (the last event you

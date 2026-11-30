@@ -64,8 +64,9 @@ returns `Mcp-Session-Id`, requires it on later requests, and answers `404` once 
 session is gone.
 
 `GET /mcp` with that session id opens the standalone server stream: an SSE stream
-carrying server notifications (resource updates) that is independent of any POST.
-It honours `Last-Event-ID` for replay and answers `400` without a session header.
+carrying session resource updates. Prompt progress and elicitation use the SSE
+stream opened by the originating POST. The standalone stream honours
+`Last-Event-ID` for replay and answers `400` without a session header.
 
 ## What the client can call
 
