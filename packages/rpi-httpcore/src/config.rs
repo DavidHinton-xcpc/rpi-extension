@@ -34,7 +34,9 @@ pub struct AppConfig {
     pub rpi_bin: PathBuf,
     pub bind: String,
     pub port: u16,
-    /// Optional Host allowlist; RPI_WEB_ALLOWED_HOSTS takes precedence.
+    /// Optional Host allowlist overridden by a nonempty environment list.
+    /// Standalone HTTP prefers `RPI_HTTP_ALLOWED_HOSTS` and Web prefers
+    /// `RPI_WEB_ALLOWED_HOSTS`.
     pub allowed_hosts: Option<Vec<String>>,
     /// Optional `--session-dir` forwarded to the native host.
     pub session_dir: Option<PathBuf>,
@@ -43,7 +45,7 @@ pub struct AppConfig {
     /// Optional idle timeout for live native hosts, in seconds. `None` keeps
     /// the legacy behavior and retains live hosts until explicit close.
     pub session_timeout_seconds: Option<u64>,
-    /// Maximum number of concurrent API owner operations.
+    /// Positive maximum number of concurrent API owner operations.
     pub admission_limit: u32,
 }
 

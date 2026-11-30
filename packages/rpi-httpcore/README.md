@@ -39,9 +39,14 @@ JSON paths are relative to the file, except a bare executable name, which is res
 
 ## Authentication and compatibility
 
-Use `RPI_HTTP_PASSWORD` for access authentication and `RPI_HTTP_ALLOWED_HOSTS` for allowed Host authorities. Both fall back to their legacy `RPI_WEB_*` names. The Web entrypoint keeps `RPI_WEB_*` precedence.
+Standalone HTTP reads `RPI_HTTP_PASSWORD` for access authentication and
+`RPI_HTTP_ALLOWED_HOSTS` for allowed Host authorities. Each falls back to the
+corresponding `RPI_WEB_*` variable when its primary variable is unavailable.
+The Web entrypoint reads its `RPI_WEB_*` variables first. An empty selected
+password disables password authentication. An empty selected allowlist uses
+`allowedHosts` from the configuration or the listener defaults.
 
-The existing `/api/v1` payloads, cookie authentication, `X-Rpi-Web: 1` mutation marker, SSE event names/IDs and `Last-Event-ID` behavior are preserved. Log in with `POST /api/v1/auth`, retain its cookie, and include the mutation marker on POST/DELETE requests. Secure cookies follow HTTPS Origin or trusted reverse-proxy `Forwarded`/`X-Forwarded-Proto` signals while remaining usable for direct local HTTP. Protected owner mutations perform a second `authorize_before_commit` check and suppress a successful response if the Lease was revoked while the operation was running. Model API credentials remain separate and are handled by the native host.
+The existing `/api/v1` payloads, cookie authentication, `X-Rpi-Web: 1` mutation marker, SSE event names/IDs and `Last-Event-ID` behavior are preserved. Log in with `POST /api/v1/auth`, retain its cookie, and include the mutation marker on POST/DELETE requests. Secure cookies follow HTTPS Origin or trusted reverse-proxy `Forwarded`/`X-Forwarded-Proto` signals while remaining usable for direct local HTTP. Protected owner mutations acquire an `authorize_commit` fence before dispatch. The request guard rechecks the lease before returning a successful response. Model API credentials remain separate and are handled by the native host.
 
 `GET /api/v1/sessions/{id}/events` emits `resync_required` when its replay cursor
 cannot be matched to the current native host's retained history. Clients should
@@ -188,6 +193,10 @@ backend upgrade, live UI/provider qualification, Unix, deployment, CI or full
 parity. See the [current qualification](../../docs/codemode-full-parity-matrix.md#current-child-adapter-and-web-increment).
 
 ## Embed the API
+
+Listener startup observes its stop signal while connecting to the native Host
+or waiting for an area attachment. A cancelled startup releases the listener
+without calling `on_listen`. The native process owner handles child cleanup.
 
 `rpi_routes(core, &config, shutdown_receiver)` builds the standard API router around an existing `Arc<rpi_extcore::service::Service>`. Supply the actual bound port in the configuration so Host checks use the advertised endpoint. `rpi_routes_with_node_discovery(...)` adds a validated `/.well-known/rpi-node` route inside the same Host/Origin and security middleware. `router(...)` remains a compatibility alias. Generic owners can compose their own routes with `rpi_httpcore::transport::lifecycle_router(...)` without depending on `rpi_extcore::Service`. Rust callers and HTTP clients then observe the same service state.
 
