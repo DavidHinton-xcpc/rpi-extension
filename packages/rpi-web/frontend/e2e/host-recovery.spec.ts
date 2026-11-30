@@ -55,6 +55,8 @@ class ReapedHost {
   calls: Call[] = [];
   streamClosers: Array<() => void> = [];
   live = false;
+  eventEpoch?: string;
+  replaceOnSubscribe?: string;
   terminalOnSubscribe = false;
   terminalGapOnSubscribe = false;
   terminalWhileReading = false;
@@ -141,6 +143,17 @@ class ReapedHost {
         return route.fulfill({ json: session });
       }
       if (kind === "events") {
+        if (this.replaceOnSubscribe) {
+          this.eventEpoch = this.replaceOnSubscribe;
+          this.replaceOnSubscribe = undefined;
+        }
+        const epoch = new URL(request.url()).searchParams.get("eventEpoch");
+        if (epoch && epoch !== this.eventEpoch) {
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body: 'event: resync_required\ndata: {"type":"resync_required"}\n\n',
+          });
+        }
         if (this.terminalWhileReading) {
           return route.fulfill({
             contentType: "text/event-stream",
@@ -185,7 +198,9 @@ class ReapedHost {
           return route.fulfill({ status: 503, json: { error: "host closed" } })
             .catch(() => undefined);
         }
-        return route.fulfill({ json: snapshot(A) });
+        return route.fulfill({
+          json: { ...snapshot(A), eventEpoch: this.eventEpoch },
+        });
       }
       const data: Record<string, unknown> = {
         get_state: state(A),
@@ -213,6 +228,33 @@ const test = base.extend<{ host: ReapedHost }>({
     await host.install(page);
     await use(page);
   },
+});
+
+test("a replacement host with the same sequence triggers a fresh snapshot", async ({
+  page,
+  host,
+}) => {
+  const original = "11111111-1111-4111-8111-111111111111";
+  const replacement = "22222222-2222-4222-8222-222222222222";
+  host.eventEpoch = original;
+  host.replaceOnSubscribe = replacement;
+
+  await page.goto("/");
+  await expect
+    .poll(() =>
+      host.calls
+        .filter((call) => call.kind === "events")
+        .slice(0, 2)
+        .map((call) => {
+          const query = new URL(call.request.url()).searchParams;
+          return [query.get("after"), query.get("eventEpoch")];
+        }),
+    )
+    .toEqual([
+      ["3", original],
+      ["3", replacement],
+    ]);
+  await expect.poll(() => host.count("snapshot")).toBeGreaterThanOrEqual(2);
 });
 
 test("a terminal native event closes the browser EventSource", async ({
