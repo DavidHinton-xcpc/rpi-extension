@@ -12,6 +12,10 @@ const DEFAULT_PREFERENCE: SessionAutoArchivePreference = {
 };
 export const MIN_SESSION_AUTO_ARCHIVE_DAYS = 1;
 export const MAX_SESSION_AUTO_ARCHIVE_DAYS = 90;
+/** Fixed choices exposed by the Settings selector. */
+export const SESSION_AUTO_ARCHIVE_DAYS = [
+  1, 7, 14, 30, 90,
+] as const satisfies readonly number[];
 export const SESSION_AUTO_ARCHIVE_STORAGE_KEY = STORAGE_KEY;
 
 let fallback: SessionAutoArchivePreference | null = null;
