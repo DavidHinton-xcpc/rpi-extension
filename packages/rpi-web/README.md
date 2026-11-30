@@ -577,7 +577,8 @@ Environment variables are read at startup; restart the service after changing th
 Web Settings uses the last update inventory for up to 30 minutes. **Check now**
 requests a fresh inventory. Checks waiting on the same refresh can share its
 result. When refresh is unavailable, Settings shows the last known inventory
-with the refresh error.
+with the refresh error. If Web cannot run `rpi --help` to detect update support,
+it retries the probe on the next check.
 
 ## Troubleshooting
 
