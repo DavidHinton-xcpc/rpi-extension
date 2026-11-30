@@ -296,8 +296,11 @@ impl HttpSession {
         let (stop, stop_rx) = watch::channel(false);
         let notifications = ReplySink::Stream(updates.clone());
         let notification_log = StreamState::new();
-        let _log_task =
-            HttpSession::spawn_notification_log(receiver, Arc::clone(&notification_log));
+        let _log_task = HttpSession::spawn_notification_log(
+            receiver,
+            Arc::clone(&notification_log),
+            stop.subscribe(),
+        );
         let task = tokio::spawn(serve_frames(server, inbound_rx, stop_rx, notifications));
         Arc::new(Self {
             id: uuid::Uuid::new_v4().to_string(),
@@ -316,10 +319,16 @@ impl HttpSession {
     fn spawn_notification_log(
         mut outbound: broadcast::Receiver<Value>,
         log: Arc<StreamState>,
+        mut stop: watch::Receiver<bool>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             loop {
-                match outbound.recv().await {
+                let frame = tokio::select! {
+                    biased;
+                    _ = session_ended(&mut stop) => break,
+                    frame = outbound.recv() => frame,
+                };
+                match frame {
                     Ok(frame) => log.append(frame),
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
                         log.append(json!({
@@ -362,12 +371,16 @@ impl HttpSession {
     }
 
     async fn shutdown(&self) {
-        let _ = self.stop.send(true);
+        self.stop.send_replace(true);
         let task = self.task.lock().expect("session task").take();
         if let Some(task) = task {
             let _ = tokio::time::timeout(STOP_DEADLINE, task).await;
         }
     }
+}
+
+async fn session_ended(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|closed| *closed).await;
 }
 
 /// One slot is held from the beginning of startup until the session is removed.
@@ -714,7 +727,14 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         ReplySink::Json(replies)
     };
     let deadline = Instant::now() + REQUEST_DEADLINE;
-    let forward = forward_frames(session.inbound.clone(), frames, replies, deadline);
+    let mut stop = session.stop.subscribe();
+    let forward = forward_frames(
+        session.inbound.clone(),
+        frames,
+        replies,
+        deadline,
+        stop.clone(),
+    );
     if ids.is_empty() {
         // Notifications and responses only: 202 with no body.
         return match forward.await {
@@ -730,13 +750,14 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
             .lock()
             .expect("streams")
             .insert(Arc::clone(&stream));
-        spawn_stream(Arc::clone(&stream), outbound, ids, deadline, forward);
+        spawn_stream(Arc::clone(&stream), outbound, ids, deadline, stop, forward);
         return stream_response(&session.id, stream, 0, &state, &headers);
     }
 
     // Dispatch and drain together: a valid batch can produce more replies than
     // the outbound ring holds before its final request enters the queue.
-    let responses = match tokio::try_join!(forward, gather(&mut outbound, ids, deadline)) {
+    let responses = match tokio::try_join!(forward, gather(&mut outbound, ids, deadline, &mut stop))
+    {
         Ok(((), responses)) => responses,
         Err(error) => return with_cors(&state, &headers, error.into_response()),
     };
@@ -770,8 +791,9 @@ async fn forward_frames(
     frames: Vec<Value>,
     replies: ReplySink,
     deadline: Instant,
+    mut stop: watch::Receiver<bool>,
 ) -> Result<(), HttpError> {
-    tokio::time::timeout_at(deadline, async {
+    let forward = async {
         for frame in frames {
             let input = Frame {
                 text: frame.to_string(),
@@ -782,22 +804,30 @@ async fn forward_frames(
             })?;
         }
         Ok(())
-    })
-    .await
-    .map_err(|_| {
-        HttpError::new(
-            StatusCode::GATEWAY_TIMEOUT,
-            "timed out queuing MCP requests",
-        )
-    })?
+    };
+    tokio::select! {
+        biased;
+        _ = session_ended(&mut stop) => Err(HttpError::new(
+            StatusCode::SERVICE_UNAVAILABLE, "session is shutting down",
+        )),
+        result = tokio::time::timeout_at(deadline, forward) => result.map_err(|_| {
+            HttpError::new(StatusCode::GATEWAY_TIMEOUT, "timed out queuing MCP requests")
+        })?,
+    }
 }
 
 /// Read one dispatcher frame within the original request's deadline.
 async fn recv_outbound(
     outbound: &mut broadcast::Receiver<Value>,
     deadline: Instant,
+    stop: &mut watch::Receiver<bool>,
 ) -> Result<Value, HttpError> {
-    match tokio::time::timeout_at(deadline, outbound.recv()).await {
+    let frame = tokio::select! {
+        biased;
+        _ = session_ended(stop) => Ok(Err(broadcast::error::RecvError::Closed)),
+        frame = tokio::time::timeout_at(deadline, outbound.recv()) => frame,
+    };
+    match frame {
         Ok(Ok(frame)) => Ok(frame),
         Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => Err(HttpError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -819,11 +849,12 @@ async fn gather(
     outbound: &mut broadcast::Receiver<Value>,
     ids: HashSet<Value>,
     deadline: Instant,
+    stop: &mut watch::Receiver<bool>,
 ) -> Result<Vec<Value>, HttpError> {
     let mut pending = ids;
     let mut responses = Vec::new();
     while !pending.is_empty() {
-        let frame = recv_outbound(outbound, deadline).await?;
+        let frame = recv_outbound(outbound, deadline, stop).await?;
         if frame.get("method").is_some() {
             continue;
         }
@@ -843,13 +874,14 @@ fn spawn_stream(
     mut outbound: broadcast::Receiver<Value>,
     ids: HashSet<Value>,
     deadline: Instant,
+    mut stop: watch::Receiver<bool>,
     forward: impl Future<Output = Result<(), HttpError>> + Send + 'static,
 ) {
     tokio::spawn(async move {
         let mut pending = ids;
         let drained = async {
             while !pending.is_empty() {
-                let frame = recv_outbound(&mut outbound, deadline).await?;
+                let frame = recv_outbound(&mut outbound, deadline, &mut stop).await?;
                 if frame.get("method").is_some() {
                     // Progress and other server messages stream as they arrive.
                     stream.append(frame);
@@ -1143,65 +1175,73 @@ async fn pump(
     replies: broadcast::Sender<Value>,
     mut outbound: broadcast::Receiver<Value>,
 ) {
-    let (mut sink, mut stream) = socket.split();
-    let mut updates = session.updates.subscribe();
-    let replies = ReplySink::Stream(replies);
-    // Announce the handle first so a client can reattach after a reconnect.
-    let hello = json!({
-        "jsonrpc": "2.0",
-        "method": "rpi/session",
-        "params": {"sessionId": session.id},
-    });
-    if sink
-        .send(Message::Text(hello.to_string().into()))
-        .await
-        .is_err()
-    {
-        return;
-    }
-    loop {
-        tokio::select! {
-            incoming = stream.next() => {
-                let text = match incoming {
-                    Some(Ok(Message::Text(text))) => text.to_string(),
-                    Some(Ok(Message::Binary(bytes))) => match String::from_utf8(bytes.to_vec()) {
-                        Ok(text) => text,
-                        Err(_) => continue,
-                    },
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                    Some(Ok(_)) => continue,
-                };
-                session.touch();
-                let frame = Frame { text, reply_to: Some(replies.clone()) };
-                if session.inbound.send(frame).await.is_err() {
-                    break;
-                }
-            },
-            outgoing = async {
-                tokio::select! {
-                    reply = outbound.recv() => reply,
-                    update = updates.recv() => update,
-                }
-            } => match outgoing {
-                Ok(value) => {
-                    if sink.send(Message::Text(value.to_string().into())).await.is_err() {
+    let mut stop = session.stop.subscribe();
+    let conversation = async {
+        let (mut sink, mut stream) = socket.split();
+        let mut updates = session.updates.subscribe();
+        let replies = ReplySink::Stream(replies);
+        // Announce the handle first so a client can reattach after a reconnect.
+        let hello = json!({
+            "jsonrpc": "2.0",
+            "method": "rpi/session",
+            "params": {"sessionId": session.id},
+        });
+        if sink
+            .send(Message::Text(hello.to_string().into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        loop {
+            tokio::select! {
+                incoming = stream.next() => {
+                    let text = match incoming {
+                        Some(Ok(Message::Text(text))) => text.to_string(),
+                        Some(Ok(Message::Binary(bytes))) => match String::from_utf8(bytes.to_vec()) {
+                            Ok(text) => text,
+                            Err(_) => continue,
+                        },
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                        Some(Ok(_)) => continue,
+                    };
+                    session.touch();
+                    let frame = Frame { text, reply_to: Some(replies.clone()) };
+                    if session.inbound.send(frame).await.is_err() {
                         break;
                     }
-                }
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    let _ = sink
-                        .send(Message::Close(Some(CloseFrame {
-                            code: close_code::ERROR,
-                            reason: format!("MCP outbound stream lost {skipped} frames").into(),
-                        })))
-                        .await;
-                    break;
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            },
+                },
+                outgoing = async {
+                    tokio::select! {
+                        reply = outbound.recv() => reply,
+                        update = updates.recv() => update,
+                    }
+                } => match outgoing {
+                    Ok(value) => {
+                        if sink.send(Message::Text(value.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        let _ = sink
+                            .send(Message::Close(Some(CloseFrame {
+                                code: close_code::ERROR,
+                                reason: format!("MCP outbound stream lost {skipped} frames").into(),
+                            })))
+                            .await;
+                        break;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            }
         }
+        let _ = sink.close().await;
+    };
+    tokio::select! {
+        biased;
+        _ = session_ended(&mut stop) => {}
+        () = conversation => {}
     }
-    let _ = sink.close().await;
 }
 
 fn query_param(query: &str, name: &str) -> Option<String> {
@@ -1763,14 +1803,19 @@ mod tests {
         sender.send(json!({"id":1,"result":{}})).unwrap();
         let ids = HashSet::from([json!(1), json!(2)]);
         let deadline = Instant::now();
-        let timed_out = gather(&mut receiver, ids, deadline).await.unwrap_err();
+        let (_stop, mut stop) = watch::channel(false);
+        let timed_out = gather(&mut receiver, ids, deadline, &mut stop)
+            .await
+            .unwrap_err();
         assert_eq!(timed_out.0, StatusCode::GATEWAY_TIMEOUT);
 
         let (sender, mut receiver) = broadcast::channel(2);
         sender.send(json!({"id":1,"result":{}})).unwrap();
         drop(sender);
         let ids = HashSet::from([json!(1), json!(2)]);
-        let closed = gather(&mut receiver, ids, deadline).await.unwrap_err();
+        let closed = gather(&mut receiver, ids, deadline, &mut stop)
+            .await
+            .unwrap_err();
         assert_eq!(closed.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 
@@ -1780,11 +1825,13 @@ mod tests {
         sender.send(json!({"id":1,"result":{}})).unwrap();
         let stream = StreamState::new();
         let ids = HashSet::from([json!(1), json!("unanswered")]);
+        let (_stop, stop) = watch::channel(false);
         spawn_stream(
             stream.clone(),
             receiver,
             ids,
             Instant::now(),
+            stop,
             std::future::ready(Ok(())),
         );
         let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
@@ -1804,17 +1851,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn streamed_post_reports_unanswered_requests_on_session_stop() {
+        let (_sender, receiver) = broadcast::channel(2);
+        let (shutdown, stop) = watch::channel(false);
+        let stream = StreamState::new();
+        spawn_stream(
+            stream.clone(),
+            receiver,
+            HashSet::from([json!(7)]),
+            Instant::now() + REQUEST_DEADLINE,
+            stop,
+            std::future::ready(Ok(())),
+        );
+        shutdown.send_replace(true);
+        let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
+        let bytes = tokio::time::timeout(
+            Duration::from_secs(2),
+            axum::body::to_bytes(response.into_body(), 4096),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let data = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap();
+        let reply: Value = serde_json::from_str(data).unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["error"]["code"], -32603);
+        assert_eq!(
+            reply["error"]["message"],
+            "MCP session closed before all replies arrived"
+        );
+    }
+
+    #[tokio::test]
     async fn outbound_lag_errors_preserve_request_id_types() {
         let (sender, receiver) = broadcast::channel(1);
         sender.send(json!({"id":1,"result":{}})).unwrap();
         sender.send(json!({"id":2,"result":{}})).unwrap();
         let stream = StreamState::new();
         let ids = HashSet::from([json!(7), json!("7")]);
+        let (_stop, stop) = watch::channel(false);
         spawn_stream(
             stream.clone(),
             receiver,
             ids.clone(),
             Instant::now() + REQUEST_DEADLINE,
+            stop,
             std::future::ready(Ok(())),
         );
 
