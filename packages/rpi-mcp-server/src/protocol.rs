@@ -1309,59 +1309,103 @@ mod tests {
 
     #[tokio::test]
     async fn lost_native_run_events_retire_the_backend_before_releasing_the_run() {
-        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream, Lines};
+        use tokio::time::timeout;
 
-        for message in [Some("prompt".into()), None] {
+        async fn read_frame(reader: &mut Lines<BufReader<DuplexStream>>) -> Value {
+            let line = timeout(Duration::from_secs(2), reader.next_line())
+                .await
+                .expect("expected a protocol frame")
+                .unwrap()
+                .unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        for (tool, kind, arguments) in [
+            ("rpi_prompt", "prompt", json!({"message":"start"})),
+            ("rpi_compact", "compact", json!({})),
+        ] {
             let (stdin, commands) = tokio::io::duplex(1024);
             let (session, events) = HostSession::test_connection_with_ready(
                 stdin,
                 4,
                 json!({"type":"ready","protocol":"rpi","supportedCommands":["compact"]}),
             );
-            let server = McpServer::from_session(session.clone());
-            let (out, _frames) = mpsc::channel(4);
-            let operation_kind = if message.is_some() {
-                "prompt"
-            } else {
-                "compact"
-            };
-            let mut operation = Box::pin(server.operation(message, &out, None));
-            assert!(futures_util::poll!(&mut operation).is_pending());
+            let server = Arc::new(McpServer::from_session(session.clone()));
+            let (output, client) = tokio::io::duplex(8192);
+            let (send, mut requests) = mpsc::unbounded_channel::<String>();
+            let (stop, stop_rx) = watch::channel(false);
+            let serving = tokio::spawn(serve(
+                server,
+                move || {
+                    Ok(requests
+                        .try_recv()
+                        .map_or(InputLine::Pending, InputLine::Line))
+                },
+                None,
+                stop_rx,
+                output,
+            ));
+            let send_frame = |frame: Value| send.send(frame.to_string()).unwrap();
+            send_frame(
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                    "protocolVersion":"2025-06-18","capabilities":{"elicitation":{}}
+                }}),
+            );
+            let mut replies = BufReader::new(client).lines();
+            assert_eq!(read_frame(&mut replies).await["id"], 1);
+            send_frame(
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                    "name":tool,"arguments":arguments
+                }}),
+            );
 
             let mut commands = BufReader::new(commands).lines();
-            let command = tokio::time::timeout(Duration::from_secs(2), commands.next_line())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let command: Value = serde_json::from_str(&command).unwrap();
-            assert_eq!(command["type"], operation_kind);
+            let command = read_frame(&mut commands).await;
+            assert_eq!(command["type"], kind);
             events
                 .send(json!({
                     "type":"response","id":command["id"],"success":true,"data":{"accepted":true},
                 }))
                 .unwrap();
             events.send_projected(json!({"type":"agent_start"})).await;
+            events
+                .send_projected(json!({
+                    "type":"ui_dialog_request","requestId":"choice",
+                    "ui":{"kind":"selector","options":["Allow","Deny"]}
+                }))
+                .await;
+            let elicitation = read_frame(&mut replies).await;
+            assert_eq!(elicitation["method"], "elicitation/create");
+
+            // The adapter is waiting for its client. Force overflow before
+            // allowing it to read the native broadcast again.
             for _ in 0..5 {
                 events.send(json!({"type":"ordinary_event"})).unwrap();
             }
-
-            let error = tokio::time::timeout(Duration::from_secs(2), operation)
-                .await
-                .unwrap()
-                .unwrap_err();
+            send_frame(json!({"jsonrpc":"2.0","id":elicitation["id"],"result":{
+                "action":"accept","content":{"choice":"Allow"}
+            }}));
+            let response = read_frame(&mut replies).await;
+            assert_eq!(response["id"], 2);
+            assert_eq!(response["result"]["isError"], true);
+            let error = response["result"]["structuredContent"]["error"]
+                .as_str()
+                .unwrap();
             assert!(error.contains("lagged"), "{error}");
             assert_eq!(session.snapshot().await.status, "closed", "{error}");
-            let error = server
-                .operation(Some("replacement".into()), &out, None)
+            let error = session
+                .begin_prompt("replacement".into())
                 .await
-                .unwrap_err();
+                .err()
+                .unwrap();
             assert!(error.contains("backend stopped"), "{error}");
-            let next = tokio::time::timeout(Duration::from_secs(2), commands.next_line())
+
+            let _ = stop.send(true);
+            timeout(Duration::from_secs(5), serving)
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(next.is_none());
         }
     }
 
