@@ -27,7 +27,10 @@ use std::{
     io::{self, Write},
     net::SocketAddr,
     pin::Pin,
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::{
@@ -429,52 +432,77 @@ impl AsyncWrite for BroadcastWriter {
     }
 }
 
+/// One slot is held from the beginning of startup until the session is removed.
+struct SessionSlot(Arc<AtomicUsize>);
+
+impl SessionSlot {
+    fn reserve(occupied: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut count = occupied.load(Ordering::Relaxed);
+        while count < limit {
+            match occupied.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self(Arc::clone(occupied))),
+                Err(observed) => count = observed,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for SessionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct SessionEntry {
+    session: Arc<HttpSession>,
+    _slot: SessionSlot,
+}
+
 #[derive(Clone)]
 pub struct AppState {
-    sessions: Arc<Mutex<HashMap<String, Arc<HttpSession>>>>,
+    sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
     factory: SessionFactory,
     token: Option<String>,
     allow_origins: Arc<Vec<String>>,
     max_sessions: usize,
-    /// Sessions being created; counted so a burst cannot exceed `max_sessions`.
-    creating: Arc<std::sync::atomic::AtomicUsize>,
+    occupied: Arc<AtomicUsize>,
 }
 
 impl AppState {
     fn session(&self, id: &str) -> Option<Arc<HttpSession>> {
         let sessions = self.sessions.lock().expect("sessions");
-        let session = sessions.get(id)?;
+        let session = &sessions.get(id)?.session;
         session.touch().then(|| Arc::clone(session))
     }
 
     fn take_idle_session(&self, id: &str) -> Option<Arc<HttpSession>> {
         let mut sessions = self.sessions.lock().expect("sessions");
-        if sessions.get(id)?.retire_if_idle() {
-            sessions.remove(id)
+        if sessions.get(id)?.session.retire_if_idle() {
+            sessions.remove(id).map(|entry| entry.session)
         } else {
             None
         }
-    }
-
-    fn count(&self) -> usize {
-        self.sessions.lock().expect("sessions").len()
     }
 
     async fn create(&self) -> Result<Arc<HttpSession>, HttpError> {
         // Reserve a slot before awaiting the (slow) native spawn, otherwise a
         // burst of `initialize` calls all pass the count check and start more
         // child processes than configured.
-        let reserved = reserve_slot(&self.creating, self.max_sessions, || self.count());
-        if !reserved {
-            return Err(HttpError::new(
+        let slot = SessionSlot::reserve(&self.occupied, self.max_sessions).ok_or_else(|| {
+            HttpError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too many MCP sessions; close one with DELETE",
-            ));
-        }
+            )
+        })?;
         let server = match (self.factory)().await {
             Ok(server) => server,
             Err(error) => {
-                self.creating.fetch_sub(1, Ordering::AcqRel);
                 eprintln!("[rpi-mcp] failed to start native session: {error}");
                 return Err(HttpError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -483,19 +511,24 @@ impl AppState {
             }
         };
         let session = HttpSession::spawn(server).await;
+        let entry = SessionEntry {
+            session: Arc::clone(&session),
+            _slot: slot,
+        };
         self.sessions
             .lock()
             .expect("sessions")
-            .insert(session.id.clone(), Arc::clone(&session));
-        // Release the reservation only after the new session is visible, so a
-        // concurrent create cannot observe a free slot while this one is in the
-        // insertion gap.
-        self.creating.fetch_sub(1, Ordering::AcqRel);
+            .insert(session.id.clone(), entry);
         Ok(session)
     }
 
     async fn remove(&self, id: &str) -> bool {
-        let session = self.sessions.lock().expect("sessions").remove(id);
+        let session = self
+            .sessions
+            .lock()
+            .expect("sessions")
+            .remove(id)
+            .map(|entry| entry.session);
         match session {
             Some(session) => {
                 session.shutdown().await;
@@ -511,7 +544,7 @@ impl AppState {
             .lock()
             .expect("sessions")
             .drain()
-            .map(|(_, session)| session)
+            .map(|(_, entry)| entry.session)
             .collect();
         for session in sessions {
             session.shutdown().await;
@@ -566,29 +599,6 @@ impl AppState {
         self.allow_origins
             .iter()
             .any(|allowed| authority_host(allowed) == Some(name))
-    }
-}
-
-/// Reserve one session slot, or report that the cap is already reached.
-fn reserve_slot(
-    creating: &std::sync::atomic::AtomicUsize,
-    max_sessions: usize,
-    live: impl Fn() -> usize,
-) -> bool {
-    let mut current = creating.load(Ordering::Acquire);
-    loop {
-        if live() + current >= max_sessions {
-            return false;
-        }
-        match creating.compare_exchange_weak(
-            current,
-            current + 1,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return true,
-            Err(observed) => current = observed,
-        }
     }
 }
 
@@ -679,10 +689,6 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
     if let Err(error) = state.check_access(&headers) {
         return error.into_response();
     }
-    let frames = match parse_frames(&body) {
-        Ok(frames) => frames,
-        Err(error) => return error.into_response(),
-    };
     if let Some(version) = header(&headers, "mcp-protocol-version") {
         if !crate::protocol::supports_protocol(version) {
             return (
@@ -693,12 +699,36 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         }
     }
 
+    let session_header = header(&headers, "mcp-session-id");
+    // Last-Event-ID selects replay before the request body is interpreted.
+    // A malformed cursor must never fall through to a fresh dispatch.
+    if let Some(raw_cursor) = headers.get("last-event-id") {
+        let Some(resume) = raw_cursor.to_str().ok().and_then(parse_event_id) else {
+            return (StatusCode::BAD_REQUEST, "invalid Last-Event-ID").into_response();
+        };
+        let Some(id) = session_header else {
+            return (
+                StatusCode::BAD_REQUEST,
+                "mcp-session-id is required to resume",
+            )
+                .into_response();
+        };
+        let Some(session) = state.session(id) else {
+            return (StatusCode::NOT_FOUND, "unknown or expired MCP session").into_response();
+        };
+        session.touch();
+        return resume_stream(&session, resume, &state, &headers);
+    }
+
+    let frames = match parse_frames(&body) {
+        Ok(frames) => frames,
+        Err(error) => return error.into_response(),
+    };
     let initializing = frames
         .iter()
         .any(|frame| frame.get("method").and_then(Value::as_str) == Some("initialize"));
-    let session_header = header(&headers, "mcp-session-id").map(str::to_string);
     let session = match session_header {
-        Some(id) if !initializing => match state.session(&id) {
+        Some(id) if !initializing => match state.session(id) {
             Some(session) => session,
             None => {
                 return (StatusCode::NOT_FOUND, "unknown or expired MCP session").into_response()
@@ -730,15 +760,7 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         .filter(|frame| is_request(frame))
         .map(|frame| frame["id"].clone())
         .collect();
-    // A resumed POST replays the retained stream and must NOT execute its body:
-    // forwarding first would start a second run and settle the original stream
-    // with a "another tool call is already driving the agent" error.
     let stream_requested = wants_stream(&frames, &headers);
-    if stream_requested {
-        if let Some(resume) = header(&headers, "last-event-id").and_then(parse_event_id) {
-            return resume_stream(&session, resume, &state, &headers);
-        }
-    }
 
     let mut outbound = session.outbound.subscribe();
     let deadline = Instant::now() + REQUEST_DEADLINE;
@@ -920,6 +942,10 @@ fn resume_stream(
     else {
         return (StatusCode::NOT_FOUND, "unknown or expired MCP stream").into_response();
     };
+    let latest = stream.log.lock().expect("stream log").next_seq;
+    if after > latest {
+        return (StatusCode::NOT_FOUND, "unknown MCP event cursor").into_response();
+    }
     if stream.is_gap(after) {
         // The gap is real: resuming would silently drop events.
         return (StatusCode::NOT_FOUND, "MCP stream events have expired").into_response();
@@ -1252,7 +1278,7 @@ where
         token: options.token.clone(),
         allow_origins: Arc::new(options.allow_origins.clone()),
         max_sessions: options.max_sessions.max(1),
-        creating: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        occupied: Arc::new(AtomicUsize::new(0)),
     };
     let reaper = tokio::spawn(reap_idle(state.clone()));
     let app = router(state.clone());
@@ -1354,8 +1380,36 @@ mod tests {
             token: token.map(str::to_string),
             allow_origins: Arc::new(origins.iter().map(|value| value.to_string()).collect()),
             max_sessions: 2,
-            creating: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            occupied: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_session_creation_returns_the_slot() {
+        let mut state = state(None, &[]);
+        state.max_sessions = 1;
+        let attempts = AtomicUsize::new(0);
+        state.factory = Arc::new(move || {
+            if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Box::pin(std::future::pending());
+            }
+            Box::pin(async {
+                let (stdin, _peer) = tokio::io::duplex(4096);
+                let (host, _events) = rpi_extcore::host::HostSession::test_connection(stdin, 4);
+                Ok(McpServer::from_session(host))
+            })
+        });
+        let mut cancelled = Box::pin(state.create());
+        assert!(futures_util::poll!(cancelled.as_mut()).is_pending());
+        drop(cancelled);
+
+        let result = state.create().await;
+        assert!(
+            result.is_ok(),
+            "new session was refused after cancellation: {:?}",
+            result.err().map(|error| error.0)
+        );
+        state.shutdown_all().await;
     }
 
     #[test]
@@ -1408,15 +1462,15 @@ mod tests {
     }
 
     async fn get_with_notifications(count: usize) -> (AppState, Arc<HttpSession>, HeaderMap) {
-        let state = state(None, &[]);
-        let (stdin, _peer) = tokio::io::duplex(4096);
-        let (host, _events) = rpi_extcore::host::HostSession::test_connection(stdin, 4);
-        let session = HttpSession::spawn(McpServer::from_session(host)).await;
-        state
-            .sessions
-            .lock()
-            .unwrap()
-            .insert(session.id.clone(), Arc::clone(&session));
+        let mut state = state(None, &[]);
+        state.factory = Arc::new(|| {
+            Box::pin(async {
+                let (stdin, _peer) = tokio::io::duplex(4096);
+                let (host, _events) = rpi_extcore::host::HostSession::test_connection(stdin, 4);
+                Ok(McpServer::from_session(host))
+            })
+        });
+        let session = state.create().await.expect("fixture session");
         for index in 0..count {
             session.notifications.append(json!({
                 "method":"notifications/resources/updated",
