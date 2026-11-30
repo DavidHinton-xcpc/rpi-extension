@@ -246,7 +246,7 @@ pub fn execute(runtime: &impl Runtime, budget: &Budget<'_>, launch: Launch<'_>) 
             .and_then(|()| step.arguments(launch.input, &outputs))
         {
             Ok(arguments) => arguments,
-            Err(error) => return Ok(finish_failure(&mut journal, state, &error)),
+            Err(error) => return Ok(finish(&mut journal, state, Phase::Failed, &error)),
         };
         let mut candidate = state.clone();
         candidate.phase = Phase::InProgress;
@@ -254,7 +254,13 @@ pub fn execute(runtime: &impl Runtime, budget: &Budget<'_>, launch: Launch<'_>) 
             return Ok(write_error(&state, &error, false));
         }
         state = candidate;
-        let outcome = match host::invoke(runtime, budget, &step.tool, arguments) {
+        // The intent is durable. If the budget has expired before the first
+        // host start call, we still know that this step never ran.
+        let timeout = match budget.remaining_ms() {
+            Ok(timeout) => timeout,
+            Err(error) => return Ok(finish(&mut journal, state, Phase::Stopped, &error)),
+        };
+        let outcome = match host::invoke(runtime, budget, timeout, &step.tool, arguments) {
             Ok(outcome) => outcome,
             Err(error) => return Ok(Reply::error(state.report(), &error)),
         };
@@ -306,16 +312,17 @@ pub fn execute(runtime: &impl Runtime, budget: &Budget<'_>, launch: Launch<'_>) 
     Err("workflow has no steps".into())
 }
 
-fn finish_failure<R: Runtime>(
+fn finish<R: Runtime>(
     journal: &mut Journal<'_, R>,
     state: Checkpoint,
+    phase: Phase,
     error: &str,
 ) -> Reply {
-    let mut failed = state.clone();
-    failed.phase = Phase::Failed;
-    failed.reason = Some(host::bounded_text(error, 512).into());
-    match journal.append(&failed) {
-        Ok(()) => Reply::error(failed.report(), error),
+    let mut terminal = state.clone();
+    terminal.phase = phase;
+    terminal.reason = Some(host::bounded_text(error, 512).into());
+    match journal.append(&terminal) {
+        Ok(()) => Reply::error(terminal.report(), error),
         Err(error) => write_error(&state, &error, false),
     }
 }

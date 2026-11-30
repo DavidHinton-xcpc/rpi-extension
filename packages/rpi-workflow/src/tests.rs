@@ -181,6 +181,7 @@ struct State {
     operations: Vec<String>,
     reject_completion: bool,
     lose_child: bool,
+    cancel_at_dispatch_checkpoint: bool,
     child_error: bool,
     terminal: bool,
     tools_unavailable: bool,
@@ -216,6 +217,9 @@ impl Runtime for Host {
                 }
                 let id = format!("checkpoint-{}", state.entries.len());
                 state.entries.push(json!({"type":"custom","customType":args["customType"],"id":id,"data":args["data"]}));
+                if state.cancel_at_dispatch_checkpoint && args["data"]["phase"] == "in_progress" {
+                    self.cancelled.store(true, Ordering::Release);
+                }
                 Ok(json!({"scoped":true,"entryId":id}))
             }
             RuntimeActionId::ToolProgram => {
@@ -389,4 +393,67 @@ fn confirmed_child_error_and_termination_stop_the_sequence() {
         );
         assert_eq!(host.state.borrow().starts.len(), 1);
     }
+}
+
+#[test]
+fn cancel_before_start_does_not_require_acknowledgment() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::new(dir.path()).unwrap();
+    let host = Host::default();
+    host.state.borrow_mut().cancel_at_dispatch_checkpoint = true;
+
+    let result = execute(&host, &project, None);
+    assert!(host.state.borrow().starts.is_empty());
+    assert_eq!(result.details["status"], "stopped");
+    assert_eq!(result.details["unconfirmedStep"], Value::Null);
+    assert_eq!(
+        host.state.borrow().entries.last().unwrap()["data"]["phase"],
+        "stopped"
+    );
+    assert!(result.error.as_deref().unwrap().contains("cancelled"));
+    host.cancelled.store(false, Ordering::Release);
+    host.state.borrow_mut().cancel_at_dispatch_checkpoint = false;
+
+    let retry = execute(&host, &project, None);
+    assert_eq!(retry.details["status"], "completed");
+    assert_eq!(host.state.borrow().starts.len(), 2);
+}
+
+#[test]
+fn known_argument_overflow_is_rejected_before_any_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::new(dir.path()).unwrap();
+    let host = Host::default();
+    let mut saved = saved();
+    saved.definition = serde_json::from_value(json!({"steps":[
+        {"id":"first","tool":"record","arguments":{"field":"first"}},
+        {"id":"second","tool":"record","arguments":{"first":{"$input":"/blob"},"second":{"$input":"/blob"}}}
+    ]})).unwrap();
+    saved.definition.validate().unwrap();
+    let input = json!({"blob":"x".repeat(35_000)});
+    run::validate_input(&input).unwrap();
+
+    let check = run::check(&host, &budget(&host), &saved, Some(&input)).unwrap();
+    assert_eq!(check.details["healthy"], false);
+    assert!(check.details["steps"][1]["errors"][0]
+        .as_str()
+        .unwrap()
+        .contains("resolved references exceed 64 KiB"));
+    assert!(host.state.borrow().starts.is_empty());
+
+    let result = run::execute(
+        &host,
+        &budget(&host),
+        Launch {
+            project: &project,
+            session_id: "session",
+            saved: &saved,
+            input: &input,
+            acknowledge_run_id: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(result.details["status"], "preflight_failed");
+    assert!(host.state.borrow().starts.is_empty());
+    assert!(host.state.borrow().entries.is_empty());
 }

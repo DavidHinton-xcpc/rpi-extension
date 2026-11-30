@@ -4,13 +4,36 @@ use crate::definition::{
 use fs2::FileExt;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 const MAX_REVISION_BYTES: usize = 68 * 1024;
 const MAX_REVISIONS: u32 = 10_000;
 const DIRECTORY_PREFIX: &str = "workflow-";
+const LIST_CACHE_PROJECTS: usize = 4;
+const LIST_CACHE_IDS: usize = 16_384;
+const LIST_CACHE_TTL: Duration = Duration::from_secs(5);
+
+struct Listing {
+    root: PathBuf,
+    modified: SystemTime,
+    scanned_at: Instant,
+    ids: Arc<Vec<String>>,
+}
+
+static LISTINGS: Mutex<VecDeque<Listing>> = Mutex::new(VecDeque::new());
+
+fn directory_modified(path: &Path) -> Option<SystemTime> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    metadata
+        .is_dir()
+        .then(|| metadata.modified().ok())
+        .flatten()
+}
 
 pub struct Project {
     root: PathBuf,
@@ -129,6 +152,12 @@ impl Project {
                     io_error("publish workflow revision", e.error)
                 }
             })?;
+        if revision == 1 {
+            LISTINGS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .retain(|listing| listing.root != self.root);
+        }
         Ok(saved)
     }
 
@@ -139,29 +168,17 @@ impl Project {
         if !(1..=50).contains(&limit) {
             return Err("list limit must be 1–50".into());
         }
-        let mut ids = Vec::new();
-        if self.directory(false)? {
-            for entry in fs::read_dir(&self.root).map_err(|e| io_error("list workflows", e))? {
-                let name = entry.map_err(|e| io_error("list workflow", e))?.file_name();
-                let Some(id) = name
-                    .to_str()
-                    .and_then(|name| name.strip_prefix(DIRECTORY_PREFIX))
-                else {
-                    continue;
-                };
-                validate_id(id)?;
-                if after.is_none_or(|after| id > after) {
-                    ids.push(id.to_owned());
-                }
-            }
-        }
-        ids.sort_unstable();
+        let ids = self.listing(after.is_some())?;
+        let start = after.map_or(0, |after| ids.partition_point(|id| id.as_str() <= after));
         let mut workflows = Vec::new();
-        for id in ids {
-            let path = self.path(&id)?;
+        for id in &ids[start..] {
+            let path = self.path(id)?;
             if directory(&path, false)? {
                 if let Some(revision) = head(&path)? {
-                    workflows.push(ListedWorkflow { id, revision });
+                    workflows.push(ListedWorkflow {
+                        id: id.clone(),
+                        revision,
+                    });
                     if workflows.len() > limit {
                         break;
                     }
@@ -174,6 +191,54 @@ impl Project {
             workflows,
             next_after,
         })
+    }
+
+    fn listing(&self, reuse: bool) -> Result<Arc<Vec<String>>> {
+        if !self.directory(false)? {
+            return Ok(Arc::default());
+        }
+        let modified = directory_modified(&self.root);
+        if reuse {
+            let cache = LISTINGS.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(listing) = cache.iter().find(|listing| {
+                listing.root == self.root
+                    && Some(listing.modified) == modified
+                    && listing.scanned_at.elapsed() < LIST_CACHE_TTL
+            }) {
+                return Ok(Arc::clone(&listing.ids));
+            }
+        }
+
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|e| io_error("list workflows", e))? {
+            let name = entry.map_err(|e| io_error("list workflow", e))?.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(DIRECTORY_PREFIX))
+            else {
+                continue;
+            };
+            validate_id(id)?;
+            ids.push(id.to_owned());
+        }
+        ids.sort_unstable();
+        let ids = Arc::new(ids);
+        if let Some(modified) = modified.filter(|&before| {
+            ids.len() <= LIST_CACHE_IDS && directory_modified(&self.root) == Some(before)
+        }) {
+            let mut cache = LISTINGS.lock().unwrap_or_else(|error| error.into_inner());
+            cache.retain(|listing| listing.root != self.root);
+            if cache.len() == LIST_CACHE_PROJECTS {
+                cache.pop_front();
+            }
+            cache.push_back(Listing {
+                root: self.root.clone(),
+                modified,
+                scanned_at: Instant::now(),
+                ids: Arc::clone(&ids),
+            });
+        }
+        Ok(ids)
     }
 
     pub fn lock_run(&self, id: &str, session_id: &str) -> Result<File> {
@@ -292,4 +357,34 @@ fn conflict(expected: Option<u32>, current: Option<u32>) -> String {
 
 fn io_error(operation: &str, error: io::Error) -> String {
     format!("{operation}: {error}")
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn continuation_reuses_ids_but_reads_current_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::new(dir.path()).unwrap();
+        let definition =
+            || serde_json::from_value(json!({"steps":[{"id":"first","tool":"record"}]})).unwrap();
+        for id in ["first", "second"] {
+            project.write(id.into(), None, definition(), None).unwrap();
+        }
+
+        let ids = project.listing(false).unwrap();
+        assert!(Arc::ptr_eq(&ids, &project.listing(true).unwrap()));
+        project
+            .write("second".into(), Some(1), definition(), None)
+            .unwrap();
+        let page = project.list(Some("first"), 1).unwrap();
+        assert_eq!(page.workflows[0].revision, 2);
+        project
+            .write("third".into(), None, definition(), None)
+            .unwrap();
+        let page = project.list(Some("second"), 1).unwrap();
+        assert_eq!(page.workflows[0].id, "third");
+    }
 }
