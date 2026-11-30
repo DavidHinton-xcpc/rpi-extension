@@ -387,6 +387,7 @@ pub struct HostSession {
     worker: Worker,
     shutdown_gate: Mutex<()>,
     ready: Value,
+    event_epoch: uuid::Uuid,
     runtime: Arc<HostRuntime>,
     run_gate: Arc<Mutex<()>>,
     admission_gate: Arc<RwLock<()>>,
@@ -1118,6 +1119,7 @@ impl HostSession {
             .as_ref()
             .map(|_| Arc::new(AtomicBool::new(false)));
         let session = Arc::new(Self {
+            event_epoch: uuid::Uuid::new_v4(),
             child_owner,
             socket_eof: socket_eof.clone(),
             worker: Arc::new(Mutex::new(None)),
@@ -1499,6 +1501,7 @@ impl HostSession {
         let (raw_events, _) = broadcast::channel(capacity);
         let execution = ExecutionAdmission::from_ready(&ready);
         let session = Arc::new(Self {
+            event_epoch: uuid::Uuid::new_v4(),
             child_owner: None,
             socket_eof: None,
             worker: Arc::new(Mutex::new(None)),
@@ -1619,6 +1622,15 @@ impl HostSession {
             .and_then(Value::as_array)
             .is_some_and(|events| events.iter().any(|value| value.as_str() == Some(event)))
     }
+    /// Identifies the native host lifetime to which projected cursors belong.
+    pub fn event_epoch(&self) -> uuid::Uuid {
+        self.event_epoch
+    }
+
+    pub(crate) async fn replay_head(&self) -> u64 {
+        self.runtime.history.lock().await.latest()
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<BufferedEvent> {
         self.runtime.events.subscribe()
     }
