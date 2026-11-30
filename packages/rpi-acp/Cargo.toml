@@ -34,6 +34,7 @@ path = "src/main.rs"
 [dependencies]
 rpi-extcore = { path = "../rpi-extcore", version = "0.2.20" }
 rpi-plugin-sdk = { workspace = true, features = ["stdio"] }
+rpi-stdio = { path = "../rpi-stdio", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 uuid = { version = "1", features = ["v4"] }
@@ -47,12 +48,6 @@ tokio = { version = "1", features = [
     "macros",
     "net",
 ] }
-
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

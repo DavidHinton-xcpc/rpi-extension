@@ -38,7 +38,6 @@ pub mod protocol;
 mod questions;
 pub mod session;
 mod session_list;
-mod stdio_output;
 pub mod zed;
 
 use rpi_plugin_sdk::{EventTag, PluginApi, RuntimeActionId, StablePluginEvent, StbStringRef};

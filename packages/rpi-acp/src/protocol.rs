@@ -24,9 +24,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use tokio::io::AsyncWrite;
 #[cfg(test)]
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::session::Session;
@@ -177,15 +177,16 @@ impl Writer {
             if self.closed.load(Ordering::Acquire) {
                 return Err(std::io::ErrorKind::BrokenPipe.into());
             }
-            let mut remaining = line.as_bytes();
-            while !remaining.is_empty() {
-                let written = self.write_while_draining(out.write(remaining)).await?;
-                if written == 0 {
-                    return Err(std::io::ErrorKind::WriteZero.into());
-                }
-                remaining = &remaining[written..];
-            }
-            self.write_while_draining(out.flush()).await?;
+            rpi_stdio::write_frame(
+                &mut **out,
+                line.as_bytes(),
+                &mut self.input_eof.subscribe(),
+                rpi_stdio::WriteTimeouts {
+                    live: None,
+                    after_eof: OUTPUT_DRAIN_GRACE,
+                },
+            )
+            .await?;
             frame.complete = true;
             Ok(())
         };
@@ -199,23 +200,6 @@ impl Writer {
                 if result.is_err() { self.close(); }
                 result
             },
-        }
-    }
-
-    async fn write_while_draining<T>(
-        &self,
-        write: impl std::future::Future<Output = std::io::Result<T>>,
-    ) -> std::io::Result<T> {
-        tokio::pin!(write);
-        let eof = async {
-            let mut input = self.input_eof.subscribe();
-            let _ = input.wait_for(|eof| *eof).await;
-        };
-        tokio::select! {
-            biased;
-            result = &mut write => result,
-            () = eof => tokio::time::timeout(OUTPUT_DRAIN_GRACE, write).await
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "ACP output stalled after stdin EOF"))?,
         }
     }
 
@@ -389,7 +373,7 @@ impl Writer {
         self.elicitation.load(Ordering::Acquire)
     }
 
-    fn from_output(out: crate::stdio_output::Output) -> Self {
+    fn from_output(out: rpi_stdio::Output) -> Self {
         Self {
             out: Mutex::new(out),
             file_io: std::sync::Mutex::default(),
@@ -829,7 +813,7 @@ pub(crate) async fn run_with_bypass(
     pending: Option<String>,
     bypass: bool,
 ) -> i32 {
-    let output = match crate::stdio_output::stdout() {
+    let output = match rpi_stdio::stdout() {
         Ok(output) => output,
         Err(error) => {
             diagln!("[rpi-acp] cannot open stdout: {error}");

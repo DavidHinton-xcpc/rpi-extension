@@ -2580,12 +2580,11 @@ version = "0.2.23"
 dependencies = [
  "rpi-extcore",
  "rpi-plugin-sdk",
- "rustix",
+ "rpi-stdio",
  "serde",
  "serde_json",
  "tokio",
  "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
