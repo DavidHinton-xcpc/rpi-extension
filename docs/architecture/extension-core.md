@@ -249,6 +249,7 @@ installed-extension qualification, Unix native execution or deployment.
   and persists the final value before releasing its subscription at closure.
   Service shutdown also flushes observations still awaiting a registry write,
   including retired hosts that have left the live session map.
+  The service owns the live session and native host.
 - Preserve request-ID isolation, bounded queues, timeouts and cancellation
   cleanup.
 
