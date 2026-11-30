@@ -89,6 +89,7 @@ struct FileConfig {
     host_area: Option<HostArea>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local_host_socket: Option<PathBuf>,
+    auto_name: Option<bool>,
 }
 
 impl FileConfig {
@@ -148,6 +149,9 @@ impl FileConfig {
         }
         if let Some(seconds) = self.session_timeout_seconds {
             config.session_timeout_seconds = (seconds > 0).then_some(seconds);
+        }
+        if let Some(auto_name) = self.auto_name {
+            config.auto_name = auto_name;
         }
         if let Some(hosts) = self.allowed_hosts {
             let hosts: Vec<_> = hosts.into_iter().map(|s| s.trim().to_string()).collect();
@@ -258,6 +262,7 @@ fn configure_with_agent(
                     HostArea::Default(true)
                 });
             }
+            "--no-auto-name" => cli.auto_name = Some(false),
             _ => {
                 if ![
                     "--config",
@@ -345,6 +350,7 @@ fn configure_with_agent(
             }),
             session_timeout_seconds: (config.session_timeout_seconds != Some(30 * 60))
                 .then_some(config.session_timeout_seconds.unwrap_or_default()),
+            auto_name: (!config.auto_name).then_some(false),
         };
         std::fs::create_dir_all(file.parent().ok_or("config requires a parent directory")?)
             .map_err(|e| format!("{}: {e}", file.display()))?;
@@ -492,6 +498,16 @@ mod tests {
             Some(f.0.join("work/.rpi/run/rpc.sock")),
         );
         assert_eq!(config.session_dir, Some(f.0.join("work/.rpi/history")));
+    }
+
+    #[test]
+    fn smart_names_default_on_and_can_be_turned_off() {
+        let f = Fixture::new();
+        assert!(f.run(&[]).auto_name);
+        f.write("work/.rpi/web.json", r#"{"autoName":false}"#);
+        assert!(!f.run(&[]).auto_name);
+        // The flag always wins over JSON, regardless of ordering.
+        assert!(f.run(&["--no-auto-name"]).auto_name == false);
     }
 
     #[test]

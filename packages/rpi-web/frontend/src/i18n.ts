@@ -327,6 +327,12 @@ const messages = {
     signingIn: "Signing in…",
     signOut: "Sign out",
     language: "Language",
+    toolNames: "Tool names",
+    smartNames: "Smart chat names",
+    smartNamesHint:
+      "Let the model name a chat after its first prompt, a compact, or a fork's first prompt. Placeholder names remain when disabled.",
+    smartNamesRuntimeHint:
+      "This setting applies to the next naming call; set autoName to false in .rpi/web.json to disable it for the whole service.",
     conversationTimeline: "Conversation timeline",
     timelineExpand: "Expand conversation timeline",
     timelineCollapse: "Collapse conversation timeline",
@@ -745,6 +751,12 @@ const messages = {
     signingIn: "登录中…",
     signOut: "退出登录",
     language: "语言",
+    toolNames: "工具名称",
+    smartNames: "智能会话命名",
+    smartNamesHint:
+      "在首条提示词、压缩或分叉后的首条提示词后让模型为会话命名。关闭时保留占位名称。",
+    smartNamesRuntimeHint:
+      "此设置作用于下一次命名；在 .rpi/web.json 中设置 autoName 为 false 可对整个服务关闭。",
     conversationTimeline: "对话时间线",
     timelineExpand: "展开对话时间线",
     timelineCollapse: "收起对话时间线",
