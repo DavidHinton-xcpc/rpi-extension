@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::AsyncWrite;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
 
@@ -41,10 +41,14 @@ const STATE_URI: &str = "rpi://session/state";
 const TRANSCRIPT_MESSAGES: usize = 200;
 /// Approval titles reported back for one prompt.
 const MAX_DENIED_APPROVALS: usize = 8;
-/// Queued outbound frames before the writer is considered stalled.
+/// Maximum number of queued outbound frames.
 const OUTPUT_QUEUE: usize = 64;
 /// How long a closed stdin keeps waiting for already-dispatched tool calls.
-const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(600);
+const OUTPUT_TIMEOUTS: rpi_stdio::WriteTimeouts = rpi_stdio::WriteTimeouts {
+    live: Some(Duration::from_secs(30)),
+    after_eof: Duration::from_secs(2),
+};
 
 #[derive(Debug, serde::Deserialize)]
 struct Request {
@@ -383,14 +387,17 @@ impl McpServer {
         }
         // A single guard: re-locking here would deadlock the dispatcher.
         let mut state = self.state.lock().expect("server state");
-        state.subscribed.insert(uri);
         if state.watcher.is_none() {
+            // Register the receiver before acknowledging the subscription.
+            // An already-running native prompt can settle before the task is polled.
+            let events = self.session.subscribe();
             let server = Arc::clone(self);
             let out = out.clone();
-            state.watcher = Some(tokio::spawn(
-                async move { server.watch_settlements(out).await },
-            ));
+            state.watcher = Some(tokio::spawn(async move {
+                server.watch_settlements(events, out).await
+            }));
         }
+        state.subscribed.insert(uri);
         Ok(json!({}))
     }
 
@@ -406,35 +413,36 @@ impl McpServer {
 
     /// Notify subscribed resources whenever the native run settles, so a client
     /// re-reads the transcript instead of polling it.
-    async fn watch_settlements(self: Arc<Self>, out: mpsc::Sender<Value>) {
-        let mut events = self.session.subscribe();
+    async fn watch_settlements(
+        self: Arc<Self>,
+        mut events: broadcast::Receiver<rpi_extcore::host::BufferedEvent>,
+        out: mpsc::Sender<Value>,
+    ) {
         loop {
             match events.recv().await {
-                Ok(event) => {
-                    if event.value["type"] != "agent_settled" {
-                        continue;
-                    }
-                    let subscribed: Vec<String> = self
-                        .state
-                        .lock()
-                        .expect("server state")
-                        .subscribed
-                        .iter()
-                        .cloned()
-                        .collect();
-                    for uri in subscribed {
-                        let notification = json!({
-                            "jsonrpc": "2.0",
-                            "method": "notifications/resources/updated",
-                            "params": {"uri": uri},
-                        });
-                        if out.send(notification).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Ok(event) if event.value["type"] == "agent_settled" => {}
+                // Lost events may include the only settlement for a run.
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Ok(_) => continue,
                 Err(broadcast::error::RecvError::Closed) => return,
+            }
+            let subscribed: Vec<String> = self
+                .state
+                .lock()
+                .expect("server state")
+                .subscribed
+                .iter()
+                .cloned()
+                .collect();
+            for uri in subscribed {
+                let notification = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/resources/updated",
+                    "params": {"uri": uri},
+                });
+                if out.send(notification).await.is_err() {
+                    return;
+                }
             }
         }
     }
@@ -606,7 +614,18 @@ impl McpServer {
                 }
                 event = run.events.recv() => event,
             };
-            let event = event.map_err(|error| format!("native event stream failed: {error}"))?;
+            let event = match event {
+                Ok(event) => event,
+                Err(error @ broadcast::error::RecvError::Lagged(_)) => {
+                    // Acceptance or settlement may be missing. Retire the host
+                    // through core while this operation still owns the run lease.
+                    self.session.terminate().await;
+                    return Err(format!(
+                        "native event stream failed: {error}; backend stopped"
+                    ));
+                }
+                Err(error) => return Err(format!("native event stream failed: {error}")),
+            };
             // A native dialog is answered through MCP `elicitation/create` when
             // the client advertised that capability; otherwise it is denied so
             // the run cannot stay pending forever.
@@ -702,6 +721,13 @@ pub async fn run(
     stop: watch::Receiver<bool>,
     options: ServerOptions,
 ) -> i32 {
+    let output = match rpi_stdio::stdout() {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("[rpi-mcp] cannot open stdout: {error}");
+            return 1;
+        }
+    };
     let server = match McpServer::open(options).await {
         Ok(server) => Arc::new(server),
         Err(error) => {
@@ -709,14 +735,7 @@ pub async fn run(
             return 1;
         }
     };
-    serve(
-        server,
-        move || input.poll_line(),
-        pending,
-        stop,
-        tokio::io::stdout(),
-    )
-    .await
+    serve(server, move || input.poll_line(), pending, stop, output).await
 }
 
 /// Transport-independent dispatcher. `poll` yields one stdin line at a time and
@@ -732,31 +751,98 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     F: FnMut() -> std::io::Result<InputLine>,
 {
-    let (sender, receiver) = mpsc::channel::<Value>(OUTPUT_QUEUE);
-    let writer = tokio::spawn(writer_task(out, receiver));
-    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
-    let mut calls: JoinSet<()> = JoinSet::new();
-    let mut pending = pending;
-    let mut code = 0;
-    // A half-closed client (`echo ... | server`) still reads stdout, so EOF
-    // drains in-flight calls; an explicit stop or an I/O error aborts them.
-    let mut eof = false;
+    let (sender, receiver) = mpsc::channel(OUTPUT_QUEUE);
+    let (input_eof, eof_rx) = watch::channel(false);
+    let mut writer = tokio::spawn(writer_task(out, receiver, eof_rx));
+    let mut calls = JoinSet::new();
+    let input_end = tokio::select! {
+        biased;
+        _ = stopped(&mut stop) => InputEnd::Stopped,
+        _ = sender.closed() => InputEnd::Failed,
+        end = dispatch_input(&server, &sender, &mut calls, &mut poll, pending) => end,
+    };
+    let mut code = i32::from(input_end == InputEnd::Failed);
+    let mut drain_output = input_end == InputEnd::Eof;
 
+    // EOF preserves already-dispatched results for clients still reading.
+    // Neither a stalled output queue nor an explicit stop holds up cleanup.
+    if drain_output {
+        input_eof.send_replace(true);
+        let drain = async { while calls.join_next().await.is_some() {} };
+        tokio::select! {
+            biased;
+            _ = stopped(&mut stop) => drain_output = false,
+            _ = sender.closed() => {},
+            result = tokio::time::timeout(DRAIN_TIMEOUT, drain) => {
+                if result.is_err() {
+                    eprintln!("[rpi-mcp] in-flight calls did not settle; aborting them");
+                }
+            }
+        }
+    }
+    if !drain_output {
+        writer.abort();
+    }
+    calls.shutdown().await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), server.session.abort_run()).await;
+    server.close().await;
+    drop(sender);
+
+    let written = if drain_output {
+        tokio::select! {
+            result = &mut writer => result,
+            _ = stopped(&mut stop) => {
+                writer.abort();
+                writer.await
+            }
+        }
+    } else {
+        writer.await
+    };
+    match written {
+        Ok(Err(error)) => {
+            eprintln!("[rpi-mcp] stdout write failed: {error}");
+            code = 1;
+        }
+        Err(error) if !error.is_cancelled() => {
+            eprintln!("[rpi-mcp] stdout task failed: {error}");
+            code = 1;
+        }
+        _ => {}
+    }
+    code
+}
+
+#[derive(PartialEq, Eq)]
+enum InputEnd {
+    Eof,
+    Stopped,
+    Failed,
+}
+
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopped| *stopped).await;
+}
+
+async fn dispatch_input<F>(
+    server: &Arc<McpServer>,
+    sender: &mpsc::Sender<Value>,
+    calls: &mut JoinSet<()>,
+    poll: &mut F,
+    mut pending: Option<String>,
+) -> InputEnd
+where
+    F: FnMut() -> std::io::Result<InputLine>,
+{
+    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
     loop {
         while calls.try_join_next().is_some() {}
-        if *stop.borrow() {
-            break;
-        }
-        let line = match next_line(&mut pending, &mut poll, &mut stop).await {
+        let line = match next_line(&mut pending, poll).await {
             Ok(Some(line)) => line,
-            Ok(None) => {
-                eof = !*stop.borrow();
-                break;
-            }
+            Ok(None) => return InputEnd::Eof,
             Err(error) => {
                 eprintln!("[rpi-mcp] stdin error: {error}");
-                code = 1;
-                break;
+                return InputEnd::Failed;
             }
         };
         if line.len() > MAX_FRAME {
@@ -764,9 +850,8 @@ where
                 Value::Null,
                 RpcError::new(-32600, format!("frame exceeds the {MAX_FRAME} byte limit")),
             );
-            if send(&sender, response).await.is_err() {
-                code = 1;
-                break;
+            if send(sender, response).await.is_err() {
+                return InputEnd::Failed;
             }
             continue;
         }
@@ -787,9 +872,8 @@ where
                     "id": Value::Null,
                     "error": RpcError::parse_error(&error),
                 });
-                if send(&sender, response).await.is_err() {
-                    code = 1;
-                    break;
+                if send(sender, response).await.is_err() {
+                    return InputEnd::Failed;
                 }
                 continue;
             }
@@ -802,9 +886,8 @@ where
             if let Some(id) = request.id {
                 let response =
                     error_response(id, RpcError::invalid_request("jsonrpc must be \"2.0\""));
-                if send(&sender, response).await.is_err() {
-                    code = 1;
-                    break;
+                if send(sender, response).await.is_err() {
+                    return InputEnd::Failed;
                 }
             }
             continue;
@@ -834,14 +917,13 @@ where
                 Err(_) => {
                     let response =
                         error_response(id, RpcError::new(-32603, "too many concurrent tool calls"));
-                    if send(&sender, response).await.is_err() {
-                        code = 1;
-                        break;
+                    if send(sender, response).await.is_err() {
+                        return InputEnd::Failed;
                     }
                     continue;
                 }
             };
-            let server = Arc::clone(&server);
+            let server = Arc::clone(server);
             let sender = sender.clone();
             calls.spawn(async move {
                 let _permit = permit;
@@ -851,50 +933,29 @@ where
         }
 
         let response = match server
-            .handle_request(&request.method, request.params, &sender)
+            .handle_request(&request.method, request.params, sender)
             .await
         {
             Ok(result) => ok_response(id, result),
             Err(error) => error_response(id, error),
         };
-        if send(&sender, response).await.is_err() {
-            code = 1;
-            break;
+        if send(sender, response).await.is_err() {
+            return InputEnd::Failed;
         }
     }
-
-    // Cancellation is the resource owner's job: settle or drop in-flight calls,
-    // then the native session, then the writer.
-    if eof {
-        let drain = async { while calls.join_next().await.is_some() {} };
-        if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
-            eprintln!("[rpi-mcp] in-flight calls did not settle; aborting them");
-            calls.shutdown().await;
-        }
-    } else {
-        calls.shutdown().await;
-    }
-    let _ = server.session.abort_run().await;
-    server.close().await;
-    drop(sender);
-    if writer.await.map(|written| !written).unwrap_or(true) {
-        code = 1;
-    }
-    code
 }
 
 async fn writer_task<W: AsyncWrite + Unpin>(
     mut out: W,
     mut receiver: mpsc::Receiver<Value>,
-) -> bool {
+    mut input_eof: watch::Receiver<bool>,
+) -> std::io::Result<()> {
     while let Some(value) = receiver.recv().await {
         let mut line = value.to_string();
         line.push('\n');
-        if out.write_all(line.as_bytes()).await.is_err() || out.flush().await.is_err() {
-            return false;
-        }
+        rpi_stdio::write_frame(&mut out, line.as_bytes(), &mut input_eof, OUTPUT_TIMEOUTS).await?;
     }
-    true
+    Ok(())
 }
 
 /// Queue one outbound frame. `Err` means the client is gone.
@@ -902,11 +963,7 @@ async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<(), ()> {
     out.send(value).await.map_err(|_| ())
 }
 
-async fn next_line<F>(
-    pending: &mut Option<String>,
-    poll: &mut F,
-    stop: &mut watch::Receiver<bool>,
-) -> std::io::Result<Option<String>>
+async fn next_line<F>(pending: &mut Option<String>, poll: &mut F) -> std::io::Result<Option<String>>
 where
     F: FnMut() -> std::io::Result<InputLine>,
 {
@@ -917,15 +974,7 @@ where
         match poll()? {
             InputLine::Line(line) => return Ok(Some(line)),
             InputLine::Eof => return Ok(None),
-            InputLine::Pending => {
-                tokio::select! {
-                    _ = stop.changed() => {}
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
-                }
-                if *stop.borrow() {
-                    return Ok(None);
-                }
-            }
+            InputLine::Pending => tokio::time::sleep(Duration::from_millis(5)).await,
         }
     }
 }
@@ -1297,6 +1346,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lost_native_run_events_retire_the_backend_before_releasing_the_run() {
+        use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream, Lines};
+        use tokio::time::timeout;
+
+        async fn read_frame(reader: &mut Lines<BufReader<DuplexStream>>) -> Value {
+            let line = timeout(Duration::from_secs(2), reader.next_line())
+                .await
+                .expect("expected a protocol frame")
+                .unwrap()
+                .unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        for (tool, kind, arguments) in [
+            ("rpi_prompt", "prompt", json!({"message":"start"})),
+            ("rpi_compact", "compact", json!({})),
+        ] {
+            let (stdin, commands) = tokio::io::duplex(1024);
+            let (session, events) = HostSession::test_connection_with_ready(
+                stdin,
+                4,
+                json!({"type":"ready","protocol":"rpi","supportedCommands":["compact"]}),
+            );
+            let server = Arc::new(McpServer::from_session(session.clone()));
+            let (output, client) = tokio::io::duplex(8192);
+            let (send, mut requests) = mpsc::unbounded_channel::<String>();
+            let (stop, stop_rx) = watch::channel(false);
+            let serving = tokio::spawn(serve(
+                server,
+                move || {
+                    Ok(requests
+                        .try_recv()
+                        .map_or(InputLine::Pending, InputLine::Line))
+                },
+                None,
+                stop_rx,
+                output,
+            ));
+            let send_frame = |frame: Value| send.send(frame.to_string()).unwrap();
+            send_frame(
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                    "protocolVersion":"2025-06-18","capabilities":{"elicitation":{}}
+                }}),
+            );
+            let mut replies = BufReader::new(client).lines();
+            assert_eq!(read_frame(&mut replies).await["id"], 1);
+            send_frame(
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                    "name":tool,"arguments":arguments
+                }}),
+            );
+
+            let mut commands = BufReader::new(commands).lines();
+            let command = read_frame(&mut commands).await;
+            assert_eq!(command["type"], kind);
+            events
+                .send(json!({
+                    "type":"response","id":command["id"],"success":true,"data":{"accepted":true},
+                }))
+                .unwrap();
+            events.send_projected(json!({"type":"agent_start"})).await;
+            events
+                .send_projected(json!({
+                    "type":"ui_dialog_request","requestId":"choice",
+                    "ui":{"kind":"selector","options":["Allow","Deny"]}
+                }))
+                .await;
+            let elicitation = read_frame(&mut replies).await;
+            assert_eq!(elicitation["method"], "elicitation/create");
+
+            // The adapter is waiting for its client. Force overflow before
+            // allowing it to read the native broadcast again.
+            for _ in 0..5 {
+                events.send(json!({"type":"ordinary_event"})).unwrap();
+            }
+            send_frame(json!({"jsonrpc":"2.0","id":elicitation["id"],"result":{
+                "action":"accept","content":{"choice":"Allow"}
+            }}));
+            let response = read_frame(&mut replies).await;
+            assert_eq!(response["id"], 2);
+            assert_eq!(response["result"]["isError"], true);
+            let error = response["result"]["structuredContent"]["error"]
+                .as_str()
+                .unwrap();
+            assert!(error.contains("lagged"), "{error}");
+            assert_eq!(session.snapshot().await.status, "closed", "{error}");
+            let error = session
+                .begin_prompt("replacement".into())
+                .await
+                .err()
+                .unwrap();
+            assert!(error.contains("backend stopped"), "{error}");
+
+            let _ = stop.send(true);
+            timeout(Duration::from_secs(5), serving)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn dropping_a_client_request_removes_its_reply_slot() {
         let (input, _native) = tokio::io::duplex(1024);
         let (session, _events) = HostSession::test_connection(input, 4);
@@ -1371,6 +1522,58 @@ mod tests {
         );
         let error = resource_uri(Some(json!({}))).unwrap_err();
         assert_eq!(error.code, -32602);
+    }
+
+    #[tokio::test]
+    async fn first_resource_subscription_captures_immediate_settlement() {
+        let (stdin, _native) = tokio::io::duplex(1024);
+        let (session, events) = HostSession::test_connection(stdin, 4);
+        let server = Arc::new(McpServer::from_session(session));
+        let (out, mut frames) = mpsc::channel(4);
+        server
+            .subscribe_resource(Some(json!({"uri": TRANSCRIPT_URI})), &out)
+            .unwrap();
+
+        // The watcher task has not run, but subscribe has already succeeded.
+        events
+            .send_projected(json!({"type":"agent_settled","outcome":"completed"}))
+            .await;
+        let update = tokio::time::timeout(Duration::from_millis(500), frames.recv()).await;
+        server.close().await;
+        let update = update.expect("the first settlement was missed").unwrap();
+        assert_eq!(update["method"], "notifications/resources/updated");
+        assert_eq!(update["params"]["uri"], TRANSCRIPT_URI);
+    }
+
+    #[tokio::test]
+    async fn lagged_resource_watch_invalidates_a_possibly_stale_resource() {
+        let (stdin, _native) = tokio::io::duplex(1024);
+        let (session, events) = HostSession::test_connection(stdin, 4);
+        let server = Arc::new(McpServer::from_session(session));
+        let (out, mut frames) = mpsc::channel(4);
+        server
+            .subscribe_resource(Some(json!({"uri": STATE_URI})), &out)
+            .unwrap();
+
+        // Let the watcher subscribe and prove it has processed an event.
+        tokio::task::yield_now().await;
+        events
+            .send_projected(json!({"type":"agent_settled","outcome":"completed"}))
+            .await;
+        let first = tokio::time::timeout(Duration::from_secs(2), frames.recv()).await;
+        assert_eq!(first.unwrap().unwrap()["params"]["uri"], STATE_URI);
+
+        events
+            .send_projected(json!({"type":"agent_settled","outcome":"completed"}))
+            .await;
+        for _ in 0..5 {
+            events.send_projected(json!({"type":"fixture_event"})).await;
+        }
+        let update = tokio::time::timeout(Duration::from_millis(500), frames.recv()).await;
+        server.close().await;
+        let update = update.expect("eviction hid the next settlement").unwrap();
+        assert_eq!(update["method"], "notifications/resources/updated");
+        assert_eq!(update["params"]["uri"], STATE_URI);
     }
 
     #[test]

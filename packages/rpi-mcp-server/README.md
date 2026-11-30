@@ -68,18 +68,19 @@ queuing the requests and gathering their replies.
 ### Stream resumption
 
 Every SSE frame carries `id: <stream>:<seq>`. If the connection drops mid-prompt,
-send a GET with the session header and `Last-Event-ID: <stream>:<seq>` (the
-last event received): the server replays the retained events after that point and continues
-live, without re-executing the prompt. Retained per stream: 512 events or
-8 MiB, whichever is reached first; 16 streams per session. An unknown stream, or one whose events already expired, is
-`404` — re-read `rpi://session/transcript` instead of guessing. A resumed POST
-ignores its body, so a reconnect can never start a second run. A client that
-falls more than the retained window behind (for example a paused reader) is
-disconnected instead of being silently fed a stream with holes.
+send a GET with the session header and the last received `Last-Event-ID`.
+The server replays retained events after that cursor and then continues live.
+Each stream retains up to 512 events and 8 MiB of encoded JSON payloads, with
+up to 16 retained POST streams per session. An oversized event creates a gap.
+Readers still waiting for that event disconnect. An unknown stream or expired
+cursor returns `404`. Re-read `rpi://session/transcript` to recover. A resumed POST
+ignores its body and never starts a second run.
 
 `/mcp/ws` is a convenience channel for our own clients (one bidirectional socket
 on the same native session), not something an MCP client can use. It shares the
-access checks, session table and idle reaper with the HTTP transport.
+access checks, session table and idle reaper with the HTTP transport. If a socket
+falls behind the outbound queue, the server closes it with code `1011`.
+Reattaching to a live session starts a fresh feed on that session.
 
 ## Tools
 
@@ -105,6 +106,9 @@ JSON-RPC errors.
 `rpi_prompt` request aborts the native run; the prompt then settles with
 `isError: true` and `{"error":"prompt cancelled"}`.
 
+If the adapter falls behind the native run event stream, the tool returns an
+error and the backend is stopped. Start a new MCP session to continue.
+
 ## Resources
 
 | URI | MIME type | Content |
@@ -115,7 +119,9 @@ JSON-RPC errors.
 `resources/list` returns exactly these two; `resources/read` renders them without
 starting a run. `resources/subscribe` is supported: whenever the native run
 settles, the server sends `notifications/resources/updated` for each subscribed
-URI so the client re-reads instead of polling. Reads are bounded to 256 KiB of
+URI so the client re-reads instead of polling. If the watcher misses events, it
+also asks subscribed clients to refresh their potentially stale resources.
+Reads are bounded to 256 KiB of
 text and the transcript is capped at the newest 200 messages.
 
 ## Getting the bridge
