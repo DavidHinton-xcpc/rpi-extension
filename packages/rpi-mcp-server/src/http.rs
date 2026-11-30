@@ -10,7 +10,7 @@ use crate::{McpServer, ServerOptions};
 use axum::{
     body::{Body, Bytes},
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade},
         DefaultBodyLimit, RawQuery, State,
     },
     http::{header, HeaderMap, StatusCode},
@@ -23,8 +23,8 @@ use rpi_plugin_sdk::stdio::InputLine;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    convert::Infallible,
     future::Future,
+    io::{self, Write},
     net::SocketAddr,
     pin::Pin,
     sync::{
@@ -37,6 +37,7 @@ use tokio::{
     io::AsyncWrite,
     net::TcpListener,
     sync::{broadcast, mpsc, watch},
+    time::Instant,
 };
 
 /// Endpoint that carries both client requests and server streams.
@@ -55,7 +56,7 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(600);
 const STOP_DEADLINE: Duration = Duration::from_secs(5);
 /// Retained SSE frames per stream; older events cannot be resumed.
 const MAX_STREAM_EVENTS: usize = 512;
-/// Retained bytes per stream; bounds memory even when frames are large.
+/// Retained JSON payload bytes per stream.
 const MAX_STREAM_BYTES: usize = 8 * 1024 * 1024;
 /// Retained SSE streams per session.
 const MAX_STREAMS: usize = 16;
@@ -103,8 +104,38 @@ impl HttpOptions {
 /// One retained SSE event, addressable by `Last-Event-ID`.
 struct StreamEntry {
     seq: u64,
-    frame: Value,
-    bytes: usize,
+    payload: Bytes,
+}
+
+/// Encode once for all SSE readers and stop before allocating an oversized copy.
+fn encode_replay_payload(frame: &Value) -> Option<Bytes> {
+    struct Bounded(Vec<u8>);
+
+    impl Write for Bounded {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > MAX_STREAM_BYTES - self.0.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "MCP SSE frame exceeds replay budget",
+                ));
+            }
+            let next_len = self.0.len() + bytes.len();
+            if next_len > self.0.capacity() {
+                let capacity = next_len.max(self.0.capacity() * 2).min(MAX_STREAM_BYTES);
+                self.0.reserve_exact(capacity - self.0.len());
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut encoded = Bounded(Vec::new());
+    serde_json::to_writer(&mut encoded, frame).ok()?;
+    Some(Bytes::from(encoded.0.into_boxed_slice()))
 }
 
 #[derive(Default)]
@@ -113,6 +144,23 @@ struct StreamLog {
     next_seq: u64,
     bytes: usize,
     finished: bool,
+}
+
+impl StreamLog {
+    fn has_gap(&self, cursor: u64) -> bool {
+        cursor < self.next_seq
+            && self
+                .entries
+                .front()
+                .is_none_or(|oldest| cursor + 1 < oldest.seq)
+    }
+}
+
+enum StreamRead {
+    Event(u64, Bytes),
+    Gap,
+    Pending,
+    Finished,
 }
 
 /// A server-initiated stream that outlives the connection that started it.
@@ -136,20 +184,28 @@ impl StreamState {
 
     /// Append one frame, dropping the oldest retained events past the caps.
     fn append(&self, frame: Value) {
-        let bytes = serde_json::to_vec(&frame)
-            .map(|encoded| encoded.len())
-            .unwrap_or(0);
+        let payload = encode_replay_payload(&frame);
         let mut log = self.log.lock().expect("stream log");
         log.next_seq += 1;
-        let seq = log.next_seq;
-        log.entries.push_back(StreamEntry { seq, frame, bytes });
-        log.bytes = log.bytes.saturating_add(bytes);
-        while log.entries.len() > MAX_STREAM_EVENTS
-            || (log.entries.len() > 1 && log.bytes > MAX_STREAM_BYTES)
-        {
-            if let Some(removed) = log.entries.pop_front() {
-                log.bytes = log.bytes.saturating_sub(removed.bytes);
+        if let Some(payload) = payload {
+            while log.entries.len() >= MAX_STREAM_EVENTS
+                || log.bytes > MAX_STREAM_BYTES - payload.len()
+            {
+                log.bytes -= log
+                    .entries
+                    .pop_front()
+                    .expect("replay needs eviction")
+                    .payload
+                    .len();
             }
+            log.bytes += payload.len();
+            let seq = log.next_seq;
+            log.entries.push_back(StreamEntry { seq, payload });
+        } else {
+            // The event cannot fit. Keep the retained window contiguous and
+            // make missing this sequence observable even while the log is empty.
+            log.entries.clear();
+            log.bytes = 0;
         }
         drop(log);
         self.wake
@@ -166,17 +222,20 @@ impl StreamState {
         self.wake.subscribe()
     }
 
-    /// Copy only the frames after `cursor`, plus whether the log ended.
-    fn read_after(&self, cursor: u64) -> (Vec<(u64, Value)>, bool) {
+    /// Check continuity and copy one frame under the same lock.
+    fn next_after(&self, cursor: u64) -> StreamRead {
         let log = self.log.lock().expect("stream log");
-        (
-            log.entries
-                .iter()
-                .filter(|entry| entry.seq > cursor)
-                .map(|entry| (entry.seq, entry.frame.clone()))
-                .collect(),
-            log.finished,
-        )
+        if log.has_gap(cursor) {
+            return StreamRead::Gap;
+        }
+        let index = log.entries.partition_point(|entry| entry.seq <= cursor);
+        if let Some(entry) = log.entries.get(index) {
+            StreamRead::Event(entry.seq, entry.payload.clone())
+        } else if log.finished {
+            StreamRead::Finished
+        } else {
+            StreamRead::Pending
+        }
     }
 
     /// Whether the producer is still running.
@@ -186,18 +245,7 @@ impl StreamState {
 
     /// Whether `cursor` fell behind the retained window, so events are missing.
     fn is_gap(&self, cursor: u64) -> bool {
-        self.oldest()
-            .is_some_and(|oldest| cursor.saturating_add(1) < oldest)
-    }
-
-    /// Sequence of the oldest retained event, if any.
-    fn oldest(&self) -> Option<u64> {
-        self.log
-            .lock()
-            .expect("stream log")
-            .entries
-            .front()
-            .map(|entry| entry.seq)
+        self.log.lock().expect("stream log").has_gap(cursor)
     }
 }
 
@@ -687,6 +735,7 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         return StatusCode::ACCEPTED.into_response();
     }
 
+    let deadline = Instant::now() + REQUEST_DEADLINE;
     if wants_stream(&frames, &headers) {
         let stream = StreamState::new();
         session
@@ -694,12 +743,12 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
             .lock()
             .expect("streams")
             .insert(Arc::clone(&stream));
-        spawn_stream(Arc::clone(&stream), outbound, ids);
+        spawn_stream(Arc::clone(&stream), outbound, ids, deadline);
         return stream_response(&session.id, stream, 0, &state, &headers);
     }
-    let responses = match gather(&mut outbound, ids).await {
+    let responses = match gather(&mut outbound, ids, deadline).await {
         Ok(responses) => responses,
-        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+        Err(error) => return with_cors(&state, &headers, error.into_response()),
     };
     let body = match responses.len() {
         0 => Value::Null,
@@ -725,23 +774,38 @@ fn with_cors(state: &AppState, headers: &HeaderMap, mut response: Response) -> R
     response
 }
 
+/// Read one dispatcher frame within the original request's deadline.
+async fn recv_outbound(
+    outbound: &mut broadcast::Receiver<Value>,
+    deadline: Instant,
+) -> Result<Value, HttpError> {
+    match tokio::time::timeout_at(deadline, outbound.recv()).await {
+        Ok(Ok(frame)) => Ok(frame),
+        Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => Err(HttpError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("outbound stream lagged by {skipped} frames"),
+        )),
+        Ok(Err(broadcast::error::RecvError::Closed)) => Err(HttpError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MCP session closed before all replies arrived",
+        )),
+        Err(_) => Err(HttpError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "timed out waiting for MCP replies",
+        )),
+    }
+}
+
 /// Wait for one response per requested id, ignoring unrelated frames.
 async fn gather(
     outbound: &mut broadcast::Receiver<Value>,
     ids: HashSet<Value>,
-) -> Result<Vec<Value>, String> {
+    deadline: Instant,
+) -> Result<Vec<Value>, HttpError> {
     let mut pending = ids;
     let mut responses = Vec::new();
-    let deadline = tokio::time::Instant::now() + REQUEST_DEADLINE;
     while !pending.is_empty() {
-        let frame = match tokio::time::timeout_at(deadline, outbound.recv()).await {
-            Ok(Ok(frame)) => frame,
-            Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
-                return Err(format!("outbound stream lagged by {skipped} frames"));
-            }
-            Ok(Err(broadcast::error::RecvError::Closed)) => break,
-            Err(_) => break,
-        };
+        let frame = recv_outbound(outbound, deadline).await?;
         if frame.get("method").is_some() {
             continue;
         }
@@ -760,28 +824,26 @@ fn spawn_stream(
     stream: Arc<StreamState>,
     mut outbound: broadcast::Receiver<Value>,
     ids: HashSet<Value>,
+    deadline: Instant,
 ) {
     tokio::spawn(async move {
         let mut pending = ids;
-        let deadline = tokio::time::Instant::now() + REQUEST_DEADLINE;
         while !pending.is_empty() {
-            let frame = match tokio::time::timeout_at(deadline, outbound.recv()).await {
-                Ok(Ok(frame)) => frame,
-                Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
+            let frame = match recv_outbound(&mut outbound, deadline).await {
+                Ok(frame) => frame,
+                Err(HttpError(_, message)) => {
                     for id in pending.drain() {
                         stream.append(json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "error": {
                                 "code": -32603,
-                                "message": format!("SSE outbound stream lagged by {skipped} frames"),
+                                "message": message,
                             },
                         }));
                     }
                     break;
                 }
-                Ok(Err(broadcast::error::RecvError::Closed)) => break,
-                Err(_) => break,
             };
             if frame.get("method").is_some() {
                 // Progress and other server messages stream as they arrive.
@@ -833,23 +895,28 @@ fn stream_response(
 ) -> Response {
     let source = Arc::clone(&stream);
     let wake = source.subscribe();
-    let body = futures_util::stream::unfold(
+    let body = futures_util::stream::try_unfold(
         (source, after, wake),
         |(stream, cursor, mut wake)| async move {
             loop {
-                let (entries, finished) = stream.read_after(cursor);
-                if let Some((seq, frame)) = entries.into_iter().next() {
-                    let chunk = format!("id: {}:{seq}\ndata: {frame}\n\n", stream.id);
-                    return Some((
-                        Ok::<Bytes, Infallible>(Bytes::from(chunk)),
-                        (stream, seq, wake),
-                    ));
-                }
-                if finished {
-                    return None;
-                }
-                if wake.changed().await.is_err() {
-                    return None;
+                match stream.next_after(cursor) {
+                    StreamRead::Event(seq, payload) => {
+                        let header = format!("id: {}:{seq}\ndata: ", stream.id);
+                        let mut chunk = Vec::with_capacity(header.len() + payload.len() + 2);
+                        chunk.extend_from_slice(header.as_bytes());
+                        chunk.extend_from_slice(&payload);
+                        chunk.extend_from_slice(b"\n\n");
+                        return Ok(Some((Bytes::from(chunk), (stream, seq, wake))));
+                    }
+                    StreamRead::Gap => {
+                        return Err(std::io::Error::other("MCP stream events have expired"));
+                    }
+                    StreamRead::Finished => return Ok(None),
+                    StreamRead::Pending => {
+                        if wake.changed().await.is_err() {
+                            return Ok(None);
+                        }
+                    }
                 }
             }
         },
@@ -1083,7 +1150,15 @@ async fn pump(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let _ = sink
+                        .send(Message::Close(Some(CloseFrame {
+                            code: close_code::ERROR,
+                            reason: format!("MCP outbound stream lost {skipped} frames").into(),
+                        })))
+                        .await;
+                    break;
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
         }
@@ -1279,6 +1354,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn open_sse_response_errors_if_its_next_frame_is_evicted() {
+        let stream = StreamState::new();
+        let mut body = stream_response(
+            "session",
+            stream.clone(),
+            0,
+            &state(None, &[]),
+            &HeaderMap::new(),
+        )
+        .into_body()
+        .into_data_stream();
+
+        stream.append(json!({"method": "notifications/progress"}));
+        let first = body.next().await.unwrap().unwrap();
+        assert!(first.starts_with(format!("id: {}:1\n", stream.id).as_bytes()));
+        for id in 2..=MAX_STREAM_EVENTS + 2 {
+            stream.append(json!({"id": id, "result": {}}));
+        }
+        stream.finish();
+        let frame = body
+            .next()
+            .await
+            .expect("an evicted cursor must signal an error");
+        assert!(
+            frame.is_err(),
+            "stream jumped past an evicted frame: {frame:?}"
+        );
+        assert!(body.next().await.is_none());
+    }
+
+    #[tokio::test]
     async fn a_live_stream_keeps_its_session_alive() {
         let stream = StreamState::new();
         assert!(stream.is_live());
@@ -1294,7 +1400,7 @@ mod tests {
         let mut wake = stream.subscribe();
         // Producer appends after the reader subscribes but before it waits.
         stream.append(json!({"type":"first"}));
-        assert_eq!(stream.read_after(0).0.len(), 1);
+        assert!(matches!(stream.next_after(0), StreamRead::Event(1, _)));
         tokio::time::timeout(std::time::Duration::from_millis(200), wake.changed())
             .await
             .expect("wakeup was dropped")
@@ -1318,16 +1424,57 @@ mod tests {
         for index in 0..(MAX_STREAM_EVENTS + 5) {
             stream.append(json!({"seq": index}));
         }
-        let (entries, finished) = stream.read_after(0);
-        assert!(!finished);
-        assert_eq!(entries.len(), MAX_STREAM_EVENTS);
-        assert_eq!(stream.oldest(), Some(6));
-        assert_eq!(entries.last().unwrap().0, (MAX_STREAM_EVENTS + 5) as u64);
-        // Incremental reads only copy what the reader has not seen.
-        assert_eq!(stream.read_after(entries.last().unwrap().0).0.len(), 0);
+        assert_eq!(stream.log.lock().unwrap().entries.len(), MAX_STREAM_EVENTS);
+        assert!(matches!(stream.next_after(0), StreamRead::Gap));
+        assert!(matches!(stream.next_after(5), StreamRead::Event(6, _)));
+        let latest = (MAX_STREAM_EVENTS + 5) as u64;
+        assert!(
+            matches!(stream.next_after(latest - 1), StreamRead::Event(seq, _) if seq == latest)
+        );
+        assert!(matches!(stream.next_after(latest), StreamRead::Pending));
 
         stream.finish();
-        assert!(stream.read_after(0).1);
+        assert!(matches!(stream.next_after(latest), StreamRead::Finished));
+    }
+
+    #[test]
+    fn an_exact_budget_event_shares_its_encoded_payload_across_reads() {
+        let stream = StreamState::new();
+        stream.append(Value::String("x".repeat(MAX_STREAM_BYTES - 2)));
+        assert_eq!(stream.log.lock().unwrap().bytes, MAX_STREAM_BYTES);
+        let StreamRead::Event(1, first) = stream.next_after(0) else {
+            panic!("the event fits exactly");
+        };
+        let StreamRead::Event(1, second) = stream.next_after(0) else {
+            panic!("a second reader should see the same event");
+        };
+        assert_eq!(first.as_ptr(), second.as_ptr());
+        assert_eq!(first.len(), MAX_STREAM_BYTES);
+
+        stream.append(Value::Null);
+        assert!(stream.is_gap(0));
+        assert!(matches!(stream.next_after(1), StreamRead::Event(2, payload) if payload == "null"));
+    }
+
+    #[test]
+    fn a_single_oversized_event_does_not_bypass_the_replay_budget() {
+        let stream = StreamState::new();
+        stream.append(json!({"text":"x".repeat(9 * 1024 * 1024)}));
+        let bytes = stream.log.lock().unwrap().bytes;
+        assert!(
+            bytes <= MAX_STREAM_BYTES,
+            "retained {bytes} bytes in one event"
+        );
+        assert!(
+            stream.is_gap(0),
+            "resuming before that event must report a gap"
+        );
+        assert!(!stream.is_gap(1));
+        assert!(matches!(stream.next_after(0), StreamRead::Gap));
+
+        stream.append(json!({"text":"next"}));
+        assert!(stream.is_gap(0));
+        assert!(matches!(stream.next_after(1), StreamRead::Event(2, _)));
     }
 
     #[test]
@@ -1353,6 +1500,62 @@ mod tests {
         assert!(!constant_time_eq(b"secret", b"secre"));
         assert!(!constant_time_eq(b"", b"secret"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[tokio::test]
+    async fn websocket_closes_instead_of_skipping_lost_responses() {
+        use rpi_extcore::host::HostSession;
+        use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
+
+        let (stdin, _peer) = tokio::io::duplex(4096);
+        let (host, _injector) = HostSession::test_connection(stdin, 16);
+        let session = HttpSession::spawn(McpServer::from_session(host)).await;
+        let route_session = session.clone();
+        let app = Router::new().route(
+            WS_ENDPOINT,
+            get(move |upgrade: WebSocketUpgrade| {
+                let session = route_session.clone();
+                async move {
+                    let (sender, receiver) = broadcast::channel(2);
+                    for id in 1..=3 {
+                        sender
+                            .send(json!({"jsonrpc":"2.0","id":id,"result":{}}))
+                            .unwrap();
+                    }
+                    upgrade.on_upgrade(move |socket| async move {
+                        pump(
+                            socket,
+                            session.id.clone(),
+                            session.inbound.clone(),
+                            receiver,
+                            session,
+                        )
+                        .await;
+                        drop(sender);
+                    })
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, _) =
+                tokio_tungstenite::connect_async(format!("ws://{addr}{WS_ENDPOINT}"))
+                    .await
+                    .unwrap();
+            let hello = socket.next().await.unwrap().unwrap();
+            assert!(matches!(hello, Message::Text(text) if text.contains("rpi/session")));
+            socket.next().await.unwrap().unwrap()
+        })
+        .await;
+        server.abort();
+        session.shutdown().await;
+        let message = result.expect("websocket did not report the lost frames");
+        assert!(
+            matches!(&message, Message::Close(Some(close)) if close.code == CloseCode::Error),
+            "expected an explicit failure, received {message:?}"
+        );
     }
 
     #[tokio::test]
@@ -1394,6 +1597,77 @@ mod tests {
             ]))
             .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn incomplete_json_replies_return_an_explicit_error() {
+        let (sender, mut receiver) = broadcast::channel(2);
+        sender.send(json!({"id":1,"result":{}})).unwrap();
+        let ids = HashSet::from([json!(1), json!(2)]);
+        let deadline = Instant::now();
+        let timed_out = gather(&mut receiver, ids, deadline).await.unwrap_err();
+        assert_eq!(timed_out.0, StatusCode::GATEWAY_TIMEOUT);
+
+        let (sender, mut receiver) = broadcast::channel(2);
+        sender.send(json!({"id":1,"result":{}})).unwrap();
+        drop(sender);
+        let ids = HashSet::from([json!(1), json!(2)]);
+        let closed = gather(&mut receiver, ids, deadline).await.unwrap_err();
+        assert_eq!(closed.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn sse_reports_timeout_for_only_the_unanswered_request() {
+        let (sender, receiver) = broadcast::channel(2);
+        sender.send(json!({"id":1,"result":{}})).unwrap();
+        let stream = StreamState::new();
+        let ids = HashSet::from([json!(1), json!("unanswered")]);
+        spawn_stream(stream.clone(), receiver, ids, Instant::now());
+        let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let replies: Vec<Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0], json!({"id":1,"result":{}}));
+        assert_eq!(replies[1]["id"], "unanswered");
+        assert_eq!(replies[1]["error"]["code"], -32603);
+    }
+
+    #[tokio::test]
+    async fn outbound_lag_errors_preserve_request_id_types() {
+        let (sender, receiver) = broadcast::channel(1);
+        sender.send(json!({"id":1,"result":{}})).unwrap();
+        sender.send(json!({"id":2,"result":{}})).unwrap();
+        let stream = StreamState::new();
+        let ids = HashSet::from([json!(7), json!("7")]);
+        spawn_stream(
+            stream.clone(),
+            receiver,
+            ids.clone(),
+            Instant::now() + REQUEST_DEADLINE,
+        );
+
+        let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let replies: HashSet<Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|line| {
+                let reply: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(reply["error"]["code"], -32603);
+                reply["id"].clone()
+            })
+            .collect();
+        assert_eq!(replies, ids);
     }
 
     #[test]

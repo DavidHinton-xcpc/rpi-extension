@@ -336,6 +336,33 @@ async fn creates_a_session_and_routes_requests() {
     assert_eq!(status, 404);
 }
 
+#[tokio::test]
+async fn batch_replies_preserve_numeric_and_string_ids() {
+    let base = start(None).await;
+    let sid = open_session(&base).await;
+    let response = client()
+        .post(format!("{base}/mcp"))
+        .header("mcp-session-id", sid)
+        .json(&json!([
+            {"jsonrpc":"2.0","id":7,"method":"ping"},
+            {"jsonrpc":"2.0","id":"7","method":"ping"}
+        ]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    let replies = body
+        .as_array()
+        .unwrap_or_else(|| panic!("missing batch replies: {body}"));
+    assert_eq!(replies.len(), 2);
+    for id in [json!(7), json!("7")] {
+        assert!(replies
+            .iter()
+            .any(|reply| reply["id"] == id && reply["result"].is_object()));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn notifications_are_accepted_without_a_body() {
     let base = start(None).await;
@@ -852,6 +879,71 @@ mod resumption {
             .filter(|command| command["type"] == "prompt")
             .count();
         assert_eq!(prompts, 1, "resume re-executed the prompt");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_oversized_reply_ends_sse_and_expires_earlier_cursors() {
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let sse = start_logged(Arc::clone(&commands)).await;
+        let response = client()
+            .post(&sse.url)
+            .header("mcp-session-id", &sse.session)
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({
+                "jsonrpc":"2.0",
+                "id":"x".repeat(9 * 1024 * 1024),
+                "method":"tools/call",
+                "params":{
+                    "name":"rpi_prompt",
+                    "arguments":{"message":"hi"},
+                    "_meta":{"progressToken":"p1"},
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+
+        let mut body = response.bytes_stream();
+        let mut buffer = String::new();
+        let mut last_id = None;
+        let mut disconnected = false;
+        while let Some(chunk) = body.next().await {
+            match chunk {
+                Ok(chunk) => {
+                    buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+                    for (id, event) in parse(&mut buffer) {
+                        assert_eq!(event["method"], "notifications/progress");
+                        last_id = Some(id);
+                    }
+                }
+                Err(_) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            disconnected,
+            "oversized SSE reply must produce a body error"
+        );
+        let last_id = last_id.expect("progress before the reply was visible");
+        assert_eq!(
+            prompt_request(&sse, Some(("last-event-id", &last_id)))
+                .await
+                .status(),
+            404
+        );
+        assert_eq!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|value| value["type"] == "prompt")
+                .count(),
+            1,
+            "resuming after a discarded reply must not rerun the prompt"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
