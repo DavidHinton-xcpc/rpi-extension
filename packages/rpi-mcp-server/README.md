@@ -82,6 +82,10 @@ that crosses an expired event returns `404`; re-read `rpi://session/transcript`
 to recover. A resumed POST ignores its body, so a reconnect can never
 start a second run.
 
+A standalone GET without `Last-Event-ID` starts at the oldest retained
+notification. To resume, send the last event's `id` as `Last-Event-ID`.
+If that cursor has expired, re-read the resource and open a fresh GET.
+
 `/mcp/ws` is a convenience channel for our own clients (one bidirectional socket
 on the same native session), not something an MCP client can use. It shares the
 access checks, session table and idle reaper with the HTTP transport. If a socket
@@ -108,9 +112,12 @@ unknown tool, calling before `initialize`, too many concurrent calls) are
 JSON-RPC errors.
 
 `rpi_prompt` streams `notifications/progress` when the client sends
-`_meta.progressToken`. `notifications/cancelled` targeting the active
-`rpi_prompt` request aborts the native run; the prompt then settles with
-`isError: true` and `{"error":"prompt cancelled"}`.
+`_meta.progressToken`. `notifications/cancelled` targets the original request
+ID, including its JSON type. A queued tool call can be cancelled before it
+starts. A running `rpi_prompt` or `rpi_compact` forwards abort to native and
+holds its run lease through settlement. Cancelled runs return `isError: true`
+and `{"error":"prompt cancelled"}`, which also completes a waiting HTTP or SSE
+request.
 
 If the adapter falls behind the native run event stream, the tool returns an
 error and the backend is stopped. Start a new MCP session to continue.
