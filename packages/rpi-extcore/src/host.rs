@@ -342,6 +342,8 @@ pub struct BufferedEvent {
     pub value: Value,
 }
 
+type EventHistory = Mutex<VecDeque<Arc<BufferedEvent>>>;
+
 pub(crate) enum ReplayError<E> {
     Gap,
     Projection(E),
@@ -414,7 +416,7 @@ struct HostRuntime {
     events: broadcast::Sender<BufferedEvent>,
     pending: Pending,
     state: Arc<RwLock<HostState>>,
-    history: Arc<Mutex<VecDeque<BufferedEvent>>>,
+    history: Arc<EventHistory>,
     seq: Arc<AtomicU64>,
     timings: StdMutex<Option<crate::timing::ToolTimings>>,
     closed: Mutex<bool>,
@@ -1097,7 +1099,7 @@ impl HostSession {
             updated_at: created_at,
             last_seq: 0,
         }));
-        let history: Arc<Mutex<VecDeque<BufferedEvent>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let history = Arc::new(EventHistory::default());
         let seq = Arc::new(AtomicU64::new(0));
         let runtime = Arc::new(HostRuntime {
             execution: Arc::new(StdMutex::new(ExecutionAdmission::from_ready(&ready))),
@@ -1642,15 +1644,20 @@ impl HostSession {
 
     /// Replayable projection of everything this session has emitted.
     pub async fn history(&self, after: Option<u64>) -> Vec<BufferedEvent> {
-        self.buffered_replay(after).await.2
+        self.buffered_replay(after)
+            .await
+            .2
+            .into_iter()
+            .map(Arc::unwrap_or_clone)
+            .collect()
     }
 
-    /// Capture replay and its boundaries under one history guard. Clone only
-    /// the events that the caller can use.
+    /// Capture replay and its boundaries under one history guard. Share the
+    /// retained payloads so a reconnect cannot copy them under the guard.
     pub(crate) async fn buffered_replay(
         &self,
         after: Option<u64>,
-    ) -> (u64, bool, Vec<BufferedEvent>) {
+    ) -> (u64, bool, Vec<Arc<BufferedEvent>>) {
         let history = self.runtime.history.lock().await;
         let latest = history.back().map_or(0, |event| event.seq);
         let gap = crate::service::replay_gap(after, history.front().map(|event| event.seq), latest);
@@ -2242,7 +2249,7 @@ impl TestEvents {
 /// derived status, then fan it out to live subscribers.
 async fn publish(
     events: &broadcast::Sender<BufferedEvent>,
-    history: &Arc<Mutex<VecDeque<BufferedEvent>>>,
+    history: &EventHistory,
     state: &Arc<RwLock<HostState>>,
     seq: &AtomicU64,
     value: Value,
@@ -2252,7 +2259,7 @@ async fn publish(
 
 async fn publish_with_execution(
     events: &broadcast::Sender<BufferedEvent>,
-    history: &Arc<Mutex<VecDeque<BufferedEvent>>>,
+    history: &EventHistory,
     state: &Arc<RwLock<HostState>>,
     seq: &AtomicU64,
     mut value: Value,
@@ -2348,7 +2355,7 @@ async fn publish_with_execution(
     if history.len() >= HISTORY_LIMIT {
         history.pop_front();
     }
-    history.push_back(buffered.clone());
+    history.push_back(Arc::new(buffered.clone()));
     let _ = events.send(buffered);
 }
 
@@ -2521,6 +2528,66 @@ mod tests {
         events.send_projected(json!({"type":"host_closed"})).await;
         assert_eq!(receiver.recv().await.unwrap().seq, 1);
         assert_eq!(session.history(None).await[0].seq, 1);
+    }
+
+    #[tokio::test]
+    async fn streaming_subscriptions_share_events_and_release_evicted_payloads() {
+        use crate::events::{StreamItem, StreamingSubscription};
+        use futures_util::StreamExt;
+
+        let (stdin, _peer) = tokio::io::duplex(4096);
+        let (session, events) = HostSession::test_connection(stdin, 16);
+        let frame = json!({"type": "tool_execution_end", "result": "result".repeat(8192)});
+        events.send_projected(frame.clone()).await;
+        let retained = Arc::downgrade(&session.runtime.history.lock().await[0]);
+        let mut first = StreamingSubscription::new(&session, Some(0)).await;
+        let second = StreamingSubscription::new(&session, Some(0)).await;
+        assert!(!first.gap && !second.gap);
+        assert_eq!(retained.strong_count(), 3);
+
+        // Both replays can still consume the event after its history slot expires.
+        for _ in 0..HISTORY_LIMIT {
+            events
+                .send_projected(json!({"type":"session_entry_committed"}))
+                .await;
+        }
+        assert_eq!(retained.strong_count(), 2);
+        drop(second);
+        assert_eq!(retained.strong_count(), 1);
+        let Some(StreamItem::Event(replayed)) = first.events.next().await else {
+            panic!("missing retained event");
+        };
+        assert_eq!(replayed.seq, 1);
+        assert_eq!(replayed.value, frame);
+        assert!(retained.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn streaming_subscription_deduplicates_events_in_both_replay_and_live_queue() {
+        use crate::events::{StreamItem, StreamingSubscription};
+        use futures_util::StreamExt;
+
+        let (stdin, _peer) = tokio::io::duplex(4096);
+        let (session, events) = HostSession::test_connection(stdin, 16);
+        events.send_projected(json!({"type":"agent_start"})).await;
+        let history = session.runtime.history.lock().await;
+        let publishing = events.send_projected(json!({"type":"message_start"}));
+        tokio::pin!(publishing);
+        assert!(futures_util::poll!(&mut publishing).is_pending());
+        let subscribing = StreamingSubscription::new(&session, Some(1));
+        tokio::pin!(subscribing);
+        assert!(futures_util::poll!(&mut subscribing).is_pending());
+        drop(history);
+        publishing.await;
+        let mut subscription = subscribing.await;
+        assert!(!subscription.gap);
+        events.send_projected(json!({"type":"message_end"})).await;
+        for expected in [2, 3] {
+            let Some(StreamItem::Event(event)) = subscription.events.next().await else {
+                panic!("missing sequence {expected}");
+            };
+            assert_eq!(event.seq, expected);
+        }
     }
 
     #[tokio::test]

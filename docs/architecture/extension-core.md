@@ -236,8 +236,10 @@ installed-extension qualification, Unix native execution or deployment.
   taking a replay boundary. Core publishes the projected state, replay entry
   and live event in sequence order after acquiring both guards. Cancellation
   while waiting for either guard leaves the cursor unchanged. Reconnects read
-  the retained bounds and copy only entries newer than the requested cursor.
-  A gap remains an explicit resync condition.
+  the retained bounds and share references to entries newer than the requested
+  cursor. SSE materializes each event when the stream polls it and drops the
+  remaining references on disconnect. Live queue lag requests resync only if it
+  leaves a gap after the last replayed or delivered sequence.
 - Preserve request-ID isolation, bounded queues, timeouts and cancellation
   cleanup.
 

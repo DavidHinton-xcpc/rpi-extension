@@ -6,10 +6,9 @@ use axum::{
     response::{sse::Event, IntoResponse, Sse},
 };
 use futures_util::{stream, Stream, StreamExt};
-use rpi_extcore::host::BufferedEvent;
+use rpi_extcore::{events::StreamItem, host::BufferedEvent};
 use serde_json::{json, Value};
 use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc};
-use tokio::sync::broadcast;
 
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct EventQuery {
@@ -27,7 +26,7 @@ pub(super) async fn events(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
         .or(query.after);
-    let Some(subscription) = state.backend.subscribe_events(&id, after).await else {
+    let Some(subscription) = state.backend.subscribe_event_stream(&id, after).await else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"error":"session not found"})),
@@ -37,13 +36,7 @@ pub(super) async fn events(
     let mut shutdown = state.shutdown;
     Sse::new(
         authorized_events(
-            event_stream(
-                subscription.ready,
-                subscription.replay,
-                subscription.receiver,
-                subscription.gap,
-                subscription.after,
-            ),
+            event_stream(subscription.ready, subscription.events, subscription.gap),
             state.security,
             headers,
         )
@@ -59,10 +52,8 @@ pub(super) async fn events(
 
 pub(super) fn event_stream(
     ready: Value,
-    replay: Vec<BufferedEvent>,
-    receiver: broadcast::Receiver<BufferedEvent>,
+    events: impl Stream<Item = StreamItem>,
     gap: bool,
-    after: Option<u64>,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     let head: Vec<Result<Event, Infallible>> =
         std::iter::once(Ok(Event::default().event("ready").data(ready.to_string())))
@@ -72,10 +63,19 @@ pub(super) fn event_stream(
                     .data("{\"type\":\"resync_required\"}"))
             }))
             .collect();
-    stream::iter(head).chain(rpi_extcore::events::replay_stream(replay,receiver,after).map(|item| {
+    stream::iter(head).chain(events.map(|item| {
         Ok(match item {
-            rpi_extcore::events::StreamItem::Event(event)=>to_sse(event),
-            rpi_extcore::events::StreamItem::ResyncRequired{dropped}=>Event::default().event("resync_required").data(json!({"type":"resync_required","code":"event_stream_lagged","dropped":dropped}).to_string()),
+            StreamItem::Event(event) => to_sse(event),
+            StreamItem::ResyncRequired { dropped } => {
+                let data = json!({
+                    "type": "resync_required",
+                    "code": "event_stream_lagged",
+                    "dropped": dropped,
+                });
+                Event::default()
+                    .event("resync_required")
+                    .data(data.to_string())
+            }
         })
     }))
 }

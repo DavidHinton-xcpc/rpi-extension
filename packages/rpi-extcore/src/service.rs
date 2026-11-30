@@ -457,6 +457,17 @@ impl Service {
         let session = self.live_session(id).await?;
         Some(crate::events::Subscription::new(&session, after).await)
     }
+    /// Subscribe to replay and live events without materializing an owned copy
+    /// of the replay when a transport opens a connection.
+    pub async fn subscribe_event_stream(
+        &self,
+        id: &str,
+        after: Option<u64>,
+    ) -> Option<crate::events::StreamingSubscription> {
+        let session = self.live_session(id).await?;
+        Some(crate::events::StreamingSubscription::new(&session, after).await)
+    }
+
     pub async fn shutdown(&self) {
         self.closing
             .store(true, std::sync::atomic::Ordering::Release);
@@ -1791,9 +1802,9 @@ pub async fn snapshot_with_options(
     let events = events
         .into_iter()
         .map(|event| {
-            let mut value = event.value;
-            crate::timing::refresh_event(&mut value);
-            json!({"seq": event.seq, "event": value})
+            let mut event = Arc::unwrap_or_clone(event);
+            crate::timing::refresh_event(&mut event.value);
+            json!({"seq": event.seq, "event": event.value})
         })
         .collect::<Vec<_>>();
     json!({

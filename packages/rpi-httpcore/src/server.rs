@@ -449,7 +449,11 @@ mod tests {
             }
             drop(sender);
             let has_replay = !replay.is_empty();
-            let stream = event_stream(json!({"type":"ready"}), replay, receiver, false, Some(5));
+            let stream = event_stream(
+                json!({"type":"ready"}),
+                rpi_extcore::events::replay_stream(replay, receiver, Some(5)),
+                false,
+            );
             let body = axum::body::to_bytes(Sse::new(stream).into_response().into_body(), 4096)
                 .await
                 .unwrap();
@@ -461,11 +465,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn event_stream_reports_unreplayed_lag_before_the_next_event() {
+        let frame = |seq| BufferedEvent {
+            seq,
+            value: json!({"type": "agent_start"}),
+        };
+        let (sender, receiver) = broadcast::channel(2);
+        for seq in 2..=5 {
+            sender.send(frame(seq)).unwrap();
+        }
+        drop(sender);
+        let events = rpi_extcore::events::replay_stream(vec![frame(2)], receiver, Some(1));
+        let stream = event_stream(json!({"type":"ready"}), events, false);
+        let body = axum::body::to_bytes(Sse::new(stream).into_response().into_body(), 4096)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        let replay = text.find("id: 2\n").unwrap();
+        let gap = text.find("event: resync_required\n").unwrap();
+        let live = text.find("id: 4\n").unwrap();
+        assert!(replay < gap && gap < live);
+        assert!(text[gap..live].contains("\"dropped\":1"));
+        assert_eq!(text.matches("id: 5\n").count(), 1);
+    }
+
+    #[tokio::test]
     async fn public_event_streams_remain_open_without_password_authentication() {
         let security = Arc::new(Security::new(["example.test".into()], None));
         let (sender, receiver) = broadcast::channel(8);
         let stream = authorized_events(
-            event_stream(json!({"type":"ready"}), vec![], receiver, false, None),
+            event_stream(
+                json!({"type":"ready"}),
+                rpi_extcore::events::replay_stream(Vec::new(), receiver, None),
+                false,
+            ),
             security,
             axum::http::HeaderMap::new(),
         );
@@ -491,7 +524,11 @@ mod tests {
         );
         let (sender, receiver) = broadcast::channel(8);
         let stream = authorized_events(
-            event_stream(json!({"type":"ready"}), vec![], receiver, false, None),
+            event_stream(
+                json!({"type":"ready"}),
+                rpi_extcore::events::replay_stream(Vec::new(), receiver, None),
+                false,
+            ),
             security.clone(),
             headers.clone(),
         );
