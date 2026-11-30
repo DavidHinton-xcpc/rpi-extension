@@ -460,36 +460,6 @@ impl Registry {
         self.set_title(session_id, title, crate::naming::TITLE_SOURCE_USER)
     }
 
-    /// Write the prompt-derived placeholder shown before a generated name
-    /// arrives. Only an untitled session or another placeholder is replaced, so
-    /// a fork's `Fork of …` default is superseded while a user rename is not.
-    pub fn placeholder_title(&mut self, session_id: &str, title: String) -> Result<bool, String> {
-        let previous = self.entries.clone();
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.session_id == session_id)
-        else {
-            return Ok(false);
-        };
-        let replace = entry.title.is_none()
-            || matches!(
-                entry.title_source.as_deref(),
-                Some(crate::naming::TITLE_SOURCE_PLACEHOLDER)
-            );
-        if !replace {
-            return Ok(false);
-        }
-        entry.title = Some(title);
-        entry.title_source = Some(crate::naming::TITLE_SOURCE_PROMPT.into());
-        entry.updated_at = unix_ms();
-        if let Err(error) = self.save_result() {
-            self.entries = previous;
-            return Err(error);
-        }
-        Ok(true)
-    }
-
     /// Replace a non-user title with a generated one.
     pub fn auto_title(&mut self, session_id: &str, title: String) -> Result<bool, String> {
         let previous = self.entries.clone();

@@ -10,7 +10,7 @@ pub const HELP: &str = "rpi-web [--config PATH] [--init]
        [--project PATH] [--rpi-bin PATH] [--bind IP] [--port N]
        [--add-project PATH]... [--projects-root PATH] [--assets PATH]
        [--session-dir PATH] [--registry PATH] [--session-timeout SECONDS]
-       [--host-area [NAME]] [--version]
+       [--no-auto-name] [--host-area [NAME]] [--version]
 
 Reads ~/.rpi/agent/web.json ($RPI_CODING_AGENT_DIR/web.json), then
 <startup-project>/.rpi/web.json. A legacy ~/.rpi/web.json is read first and
@@ -20,7 +20,8 @@ overridden by the agent-dir file.
 Paths in JSON are relative to the config file; a bare rpiBin uses PATH.
 --host-area joins the native default area, or NAME if specified (macOS).
 Use hostArea: true or hostArea: \"NAME\" in web.json. Use false for ordinary sessions.
-Set localHostSocket and sessionDir in web.json to use a local Host for every session.";
+Set localHostSocket and sessionDir in web.json to use a local Host for every session.
+--no-auto-name keeps the prompt placeholder instead of asking a model for a chat name.";
 
 pub const AGENT_DIR_ENV: &str = "RPI_CODING_AGENT_DIR";
 

@@ -72,6 +72,14 @@ fn append_service_flags(host: Host, args: &mut Vec<String>) {
         flag_value(host, "port"),
         flag_value(host, "session-timeout"),
     ));
+    // An unregistered host flag is boolean true (or a value string), so this
+    // forwards the opt-out without ever inventing it.
+    if host
+        .flag("no-auto-name")
+        .is_some_and(|value| enabled(Some(&value)))
+    {
+        args.push("--no-auto-name".into());
+    }
     if let Some(area) = host.flag("host-area").filter(|value| enabled(Some(value))) {
         args.push("--host-area".into());
         if let Some(name) = flag_text(area) {
@@ -322,6 +330,12 @@ fn register(api: &PluginApi) -> i32 {
                 "Idle Web session timeout in seconds (overrides web.json), used with --webserver",
             ),
         );
+        let _ = register_flag(
+            StbStringRef::from_str("no-auto-name"),
+            StbStringRef::from_str(
+                "Disable smart session names (overrides web.json), used with --webserver",
+            ),
+        );
     }
     // RPC children do not receive --webserver, but a loaded Web extension can
     // still format file references. This hook never starts or owns a server.
@@ -401,6 +415,7 @@ rpi_plugin_sdk::export_shared_plugin!(register);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Launch;
     #[test]
     fn service_entry_points_preserve_modes_and_reject_ambiguous_configuration() {
         for value in [
@@ -485,5 +500,22 @@ mod tests {
         assert_eq!(port, 3031);
         assert_eq!(session_timeout, Some(120));
         assert!(service_options(None, None, None).is_empty());
+    }
+
+    #[test]
+    fn the_host_flag_disables_smart_names_for_the_web_service() {
+        // `--no-auto-name` is registered by this plugin, so the host keeps the
+        // value here; the service reads the same opt-out from its own config.
+        for value in [json!(true), json!("true")] {
+            assert!(enabled(Some(&value)), "{value}");
+        }
+        for value in [json!(false), json!("false"), json!(""), json!(null)] {
+            assert!(!enabled(Some(&value)), "{value}");
+        }
+        let Launch::Run(config) = crate::config::from_args(["--no-auto-name".to_string()]).unwrap()
+        else {
+            panic!("expected a run launch")
+        };
+        assert!(!config.auto_name);
     }
 }

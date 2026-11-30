@@ -254,6 +254,22 @@ mod tests {
     }
 
     #[test]
+    fn a_json_config_can_turn_smart_names_off_and_the_flag_still_wins() {
+        let directory =
+            std::env::temp_dir().join(format!("rpi-httpcore-auto-name-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("http.json");
+        std::fs::write(&file, r#"{"autoName": false}"#).unwrap();
+        let Launch::Run(config) =
+            from_args(["--config".into(), file.display().to_string()]).unwrap()
+        else {
+            panic!("expected server config")
+        };
+        assert!(!config.auto_name);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn json_paths_and_cli_precedence_are_independent_of_argument_order() {
         let directory =
             std::env::temp_dir().join(format!("rpi-http-config-{}", uuid::Uuid::new_v4()));

@@ -985,13 +985,6 @@ export default function App() {
   );
   const install = useInstallApp();
   const [installHint, setInstallHint] = useState(false);
-  const [smartNames, setSmartNames] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("rpi-web-smart-names") !== "off";
-    } catch {
-      return true;
-    }
-  });
   const [mobileSessionPicker, setMobileSessionPicker] = useState(false);
   const [mobileSessionQuery, setMobileSessionQuery] = useState("");
   const [creatingSession, setCreatingSession] = useState(false);
@@ -3023,13 +3016,6 @@ export default function App() {
   useEffect(() => {
     writeSessionAutoArchivePreference(autoArchive);
   }, [autoArchive]);
-  useEffect(() => {
-    try {
-      localStorage.setItem("rpi-web-smart-names", smartNames ? "on" : "off");
-    } catch {
-      /* optional display preference */
-    }
-  }, [smartNames]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (
@@ -6739,37 +6725,13 @@ export default function App() {
                 />
               </div>
             </div>
-            <label htmlFor="settings-smart-names">{t("smartNames")}</label>
-            <div className="project-mode" role="group" aria-label={t("smartNames")}>
-              <button
-                id="settings-smart-names"
-                type="button"
-                aria-pressed={smartNames}
-                onClick={() => setSmartNames(true)}
-              >
-                {language === "zh" ? "开启" : "On"}
-              </button>
-              <button
-                type="button"
-                aria-pressed={!smartNames}
-                onClick={() => setSmartNames(false)}
-              >
-                {language === "zh" ? "关闭" : "Off"}
-              </button>
-            </div>
-            <p className="settings-hint">
-              {t("smartNamesHint")} {t("smartNamesRuntimeHint")}
-            </p>
-            <div className="shortcut-list">
-              <span>{t("newSession")}</span>
-              <kbd>Ctrl / ⌘ N</kbd>
-              <span>{language === "zh" ? "搜索会话" : "Search chats"}</span>
-              <kbd>Ctrl / ⌘ K</kbd>
-              <span>{t("messageSearch")}</span>
-              <kbd>Ctrl / ⌘ F</kbd>
-              <span>{t("closeSidebar")}</span>
-              <kbd>Ctrl / ⌘ B</kbd>
-            </div>
+            {capabilities?.autoName !== undefined && (
+              <p className="form-hint">
+                {capabilities.autoName
+                  ? t("smartNamesHint")
+                  : t("smartNamesDisabled")}
+              </p>
+            )}
             {authRequired && (
               <button
                 type="button"

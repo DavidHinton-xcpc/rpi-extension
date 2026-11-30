@@ -445,23 +445,14 @@ pub fn inherited_context(prompts: &[String]) -> Option<String> {
     Some(out)
 }
 
-/// Why a name was requested. Recorded for diagnostics only: the material the
-/// generator sees is always the prompt plus whatever context the anchor has.
+/// Which anchor asked for the name. It selects the material the generator sees;
+/// it is not persisted, so a later anchor answers from the transcript again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Anchor {
     /// The first user prompt of the session, including a fork/clone's first one.
     FirstPrompt,
     /// A manual `/compact` or an automatic threshold compaction.
     Compaction,
-}
-
-impl Anchor {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::FirstPrompt => "first_prompt",
-            Self::Compaction => "compaction",
-        }
-    }
 }
 
 #[cfg(test)]
