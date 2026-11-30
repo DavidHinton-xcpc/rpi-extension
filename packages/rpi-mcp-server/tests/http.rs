@@ -336,6 +336,63 @@ async fn creates_a_session_and_routes_requests() {
     assert_eq!(status, 404);
 }
 
+#[tokio::test]
+async fn large_post_batch_collects_replies_while_dispatching_requests() {
+    let base = start(None).await;
+    let sid = open_session(&base).await;
+    let batch: Vec<Value> = (1..=512)
+        .map(|id| json!({"jsonrpc":"2.0","id":id,"method":"ping"}))
+        .collect();
+    let response = client()
+        .post(format!("{base}/mcp"))
+        .header("mcp-session-id", sid)
+        .json(&batch)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    let replies: Vec<Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(replies.len(), batch.len());
+    let mut ids: Vec<u64> = replies
+        .iter()
+        .map(|reply| {
+            assert_eq!(reply["result"], json!({}));
+            reply["id"].as_u64().unwrap()
+        })
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (1..=512).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn batch_replies_preserve_numeric_and_string_ids() {
+    let base = start(None).await;
+    let sid = open_session(&base).await;
+    let response = client()
+        .post(format!("{base}/mcp"))
+        .header("mcp-session-id", sid)
+        .json(&json!([
+            {"jsonrpc":"2.0","id":7,"method":"ping"},
+            {"jsonrpc":"2.0","id":"7","method":"ping"}
+        ]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    let replies = body
+        .as_array()
+        .unwrap_or_else(|| panic!("missing batch replies: {body}"));
+    assert_eq!(replies.len(), 2);
+    for id in [json!(7), json!("7")] {
+        assert!(replies
+            .iter()
+            .any(|reply| reply["id"] == id && reply["result"].is_object()));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn notifications_are_accepted_without_a_body() {
     let base = start(None).await;
@@ -789,6 +846,45 @@ mod resumption {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn large_streaming_batch_drains_replies_before_dispatch_finishes() {
+        let sse = start().await;
+        let mut batch: Vec<Value> = (1..=400)
+            .map(|id| json!({"jsonrpc":"2.0","id":id,"method":"ping"}))
+            .collect();
+        batch.push(
+            json!({"jsonrpc":"2.0","id":401,"method":"tools/call","params":{
+                "name":"rpi_prompt","arguments":{"message":"hi"}
+            }}),
+        );
+        let response = client()
+            .post(&sse.url)
+            .header("mcp-session-id", &sse.session)
+            .header("accept", "application/json, text/event-stream")
+            .json(&batch)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let mut body = response.text().await.unwrap();
+        let replies = parse(&mut body);
+        assert_eq!(replies.len(), batch.len());
+        let mut ids: Vec<u64> = replies
+            .iter()
+            .map(|(_, reply)| {
+                assert!(reply["result"].is_object(), "{reply}");
+                reply["id"].as_u64().unwrap()
+            })
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=401).collect::<Vec<_>>());
+        let terminal = replies
+            .iter()
+            .find(|(_, reply)| reply["id"] == 401)
+            .unwrap();
+        assert_eq!(terminal.1["result"]["isError"], false);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn resumes_an_interrupted_stream_from_last_event_id() {
         let commands: CommandLog = Arc::new(Mutex::new(Vec::new()));
         let sse = start_logged(Arc::clone(&commands)).await;
@@ -852,6 +948,71 @@ mod resumption {
             .filter(|command| command["type"] == "prompt")
             .count();
         assert_eq!(prompts, 1, "resume re-executed the prompt");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_oversized_reply_ends_sse_and_expires_earlier_cursors() {
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let sse = start_logged(Arc::clone(&commands)).await;
+        let response = client()
+            .post(&sse.url)
+            .header("mcp-session-id", &sse.session)
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({
+                "jsonrpc":"2.0",
+                "id":"x".repeat(9 * 1024 * 1024),
+                "method":"tools/call",
+                "params":{
+                    "name":"rpi_prompt",
+                    "arguments":{"message":"hi"},
+                    "_meta":{"progressToken":"p1"},
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+
+        let mut body = response.bytes_stream();
+        let mut buffer = String::new();
+        let mut last_id = None;
+        let mut disconnected = false;
+        while let Some(chunk) = body.next().await {
+            match chunk {
+                Ok(chunk) => {
+                    buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+                    for (id, event) in parse(&mut buffer) {
+                        assert_eq!(event["method"], "notifications/progress");
+                        last_id = Some(id);
+                    }
+                }
+                Err(_) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            disconnected,
+            "oversized SSE reply must produce a body error"
+        );
+        let last_id = last_id.expect("progress before the reply was visible");
+        assert_eq!(
+            prompt_request(&sse, Some(("last-event-id", &last_id)))
+                .await
+                .status(),
+            404
+        );
+        assert_eq!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|value| value["type"] == "prompt")
+                .count(),
+            1,
+            "resuming after a discarded reply must not rerun the prompt"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -969,7 +1130,8 @@ mod standalone_stream {
         .await
         .expect("resource update on the standalone stream");
         assert_eq!(update.1["params"]["uri"], "rpi://session/transcript");
-        let seq: u64 = update.0.rsplit_once(':').unwrap().1.parse().unwrap();
+        let (stream_id, seq) = update.0.rsplit_once(':').unwrap();
+        let seq: u64 = seq.parse().unwrap();
         assert!(seq >= 1, "{update:?}");
         prompt.abort();
 
@@ -978,7 +1140,7 @@ mod standalone_stream {
             .get(format!("{base}/mcp"))
             .header("mcp-session-id", &session)
             .header("accept", "text/event-stream")
-            .header("last-event-id", format!("{session}:0"))
+            .header("last-event-id", format!("{stream_id}:0"))
             .send()
             .await
             .expect("replay");
