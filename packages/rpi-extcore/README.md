@@ -35,7 +35,9 @@ blocking child-tree reaper owns that lock through actual child exit, not just
 RPC EOF, request cancellation, a stop acknowledgement or a cleanup waiter
 returning. If exit cannot be confirmed, cleanup stays owned and same-ID launches
 in that directory fail closed. Confirmed cleanup releases the lock before it
-signals completion. Stable lock files are never unlinked; their existence alone
+signals completion. The reaper explicitly unlocks the file so a concurrent
+Unix fork holding a descriptor copy cannot prolong launch exclusion. Stable
+lock files are never unlinked; their existence alone
 is not evidence of an active owner.
 
 This is launch/cleanup exclusion for callers using the same timings directory
@@ -507,6 +509,17 @@ settlement are still required. Prompt tracker behavior, run timeouts and shutdow
 ownership are unchanged.
 
 `HostSession::subscribe_raw` is an internal adapter feed, including native response frames. Request callers receive their original IDs; native request IDs are isolated internally. Slow live subscribers receive an explicit resync requirement rather than silently truncated success. ACP treats overflow of its prompt stream as a failed run and stops that backend, retaining its established behavior.
+
+### Projected event replay limits
+
+Each session retains a contiguous suffix of at most 512 projected events, with
+an 8 MiB budget for retained event data. The budget accounts for text, keys,
+and values, including cumulative messages added by projection. Actual heap
+use also includes allocator and container overhead. An individual event that
+exceeds the budget still reaches live subscribers and advances the sequence.
+Older cursors that cross evicted events receive a resync signal. A snapshot
+whose event window was evicted returns `snapshot_events_evicted` so the caller
+can fetch a new snapshot. The budget applies to the replay cache.
 
 ### Compact native message updates
 

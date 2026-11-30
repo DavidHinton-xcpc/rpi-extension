@@ -23,6 +23,11 @@ flowchart TD
 - **rpi-acp** owns ACP JSON-RPC, capabilities, content conversion, stopReason mapping, tool/diff/plan formatting, client request tasks and Zed/terminal-auth integration. Client request tasks belong here because they manage ACP transport resources; native run, text and answer semantics belong to the core.
 - **rpi-web** owns Vite/React resources, `build.rs` embedding, frontend routes, Web configuration and native-extension/standalone entrypoints. The extracted core and HTTP code link into its existing extension library; users do not install additional extension libraries.
 
+`rpi-stdio` supplies cancellable inherited stdout and byte-write timeouts to
+stdio adapters. ACP and MCP own framing, queues, timeout policy and connection
+cleanup. Native child lifetime and run settlement remain owned by extcore.
+The Windows pipe calls are isolated inside the byte transport crate.
+
 ## Reusable MCP foundation
 
 `rpi-mcp-adapter -> rpi-mcp-core` remains the reusable-library boundary;
@@ -238,6 +243,9 @@ installed-extension qualification, Unix native execution or deployment.
   while waiting for either guard leaves the cursor unchanged. Reconnects read
   the retained bounds and copy only entries newer than the requested cursor.
   A gap remains an explicit resync condition.
+- The service observer persists settlement timestamps in the registry. It processes
+  queued settlements before the terminal `host_closed` event and releases its
+  subscription at closure. The service owns the live session and native host.
 - Preserve request-ID isolation, bounded queues, timeouts and cancellation
   cleanup.
 
