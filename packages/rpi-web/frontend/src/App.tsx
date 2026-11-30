@@ -2576,6 +2576,7 @@ export default function App() {
           dialogRequests.current.clear();
           activeDialogId.current = "";
           hostClosedRef.current = true;
+          source.current?.close();
           setStatus("closed");
           setDialog(null);
           break;
@@ -3775,13 +3776,15 @@ export default function App() {
       if (!isCurrent()) return;
       previewRequest.abort();
       setPreviewRows(null);
-      connect(after, eventEpoch);
-      liveConnection.current = {
-        sessionId,
-        navigation,
-        revision: connectionRevision,
-        requests,
-      };
+      if (!hostClosedRef.current) {
+        connect(after, eventEpoch);
+        liveConnection.current = {
+          sessionId,
+          navigation,
+          revision: connectionRevision,
+          requests,
+        };
+      }
       setLoadingSession(false);
 
       // Snapshot + replay own lifecycle status. Metadata never delays first

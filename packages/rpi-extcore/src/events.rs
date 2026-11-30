@@ -58,6 +58,8 @@ pub struct Subscription {
     pub replay: Vec<BufferedEvent>,
     pub receiver: broadcast::Receiver<BufferedEvent>,
     pub gap: bool,
+    /// The replay boundary already includes the host's terminal event.
+    pub terminal: bool,
     /// Effective cursor for live delivery after accounting for the host's boundary.
     pub after: Option<u64>,
 }
@@ -72,20 +74,27 @@ impl Subscription {
         expected_epoch: Option<uuid::Uuid>,
     ) -> Self {
         let receiver = session.subscribe();
-        let (after, gap, replay) =
+        let (after, gap, replay, terminal) =
             if expected_epoch.is_some_and(|expected| expected != session.event_epoch()) {
-                (Some(session.replay_head().await), true, Vec::new())
+                let (latest, terminal) = session.replay_head().await;
+                (Some(latest), true, Vec::new(), terminal)
             } else {
-                let (latest, gap, replay) = session.buffered_replay(after).await;
+                let (latest, gap, replay, terminal) = session.buffered_subscription(after).await;
                 // Legacy numeric cursors above the current head still receive
                 // new events after this host's captured boundary.
-                (after.map(|cursor| cursor.min(latest)), gap, replay)
+                (
+                    after.map(|cursor| cursor.min(latest)),
+                    gap,
+                    replay,
+                    terminal,
+                )
             };
         Self {
             ready: session.ready(),
             replay,
             receiver,
             gap,
+            terminal,
             after,
         }
     }
@@ -146,6 +155,18 @@ mod tests {
             .await
             .expect("the epoch mismatch hid a new live event");
         assert!(matches!(event, Some(StreamItem::Event(event)) if event.seq == 2));
+    }
+
+    #[tokio::test]
+    async fn a_cursor_at_the_terminal_sequence_marks_the_replay_as_complete() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (session, events) = crate::host::HostSession::test_connection(writer, 8);
+        let open = Subscription::new(&session, None).await;
+        assert!(!open.terminal);
+        events.send_projected(json!({"type":"host_closed"})).await;
+        let closed = Subscription::new(&session, Some(1)).await;
+        assert!(closed.terminal);
+        assert!(closed.replay.is_empty());
     }
 
     #[tokio::test]

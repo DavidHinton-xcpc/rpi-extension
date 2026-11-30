@@ -57,6 +57,7 @@ class ReapedHost {
   live = false;
   eventEpoch?: string;
   replaceOnSubscribe?: string;
+  terminalOnSubscribe = false;
   /** Fail the first `open` too, to prove a deleted session is not resurrected. */
   openFails = false;
 
@@ -150,6 +151,12 @@ class ReapedHost {
             body: 'event: resync_required\ndata: {"type":"resync_required"}\n\n',
           });
         }
+        if (this.terminalOnSubscribe) {
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body: 'event: host_closed\nid: 4\ndata: {"type":"host_closed"}\n\n',
+          });
+        }
         // Hold the stream open like a real host. Closing it here would make
         // EventSource reconnect immediately and mask the recovery behaviour.
         // Keep the response pending so EventSource stays connected, exactly like
@@ -225,6 +232,36 @@ test("a replacement host with the same sequence triggers a fresh snapshot", asyn
       ["3", replacement],
     ]);
   await expect.poll(() => host.count("snapshot")).toBeGreaterThanOrEqual(2);
+});
+
+test("a terminal native event closes the browser EventSource", async ({
+  page,
+  host,
+}) => {
+  host.terminalOnSubscribe = true;
+  await page.addInitScript(() => {
+    class TrackedEventSource extends EventSource {
+      private terminal = false;
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        this.addEventListener("host_closed", () => {
+          this.terminal = true;
+        });
+      }
+      close() {
+        if (this.terminal)
+          document.documentElement.dataset.terminalEventSourceClosed = "true";
+        super.close();
+      }
+    }
+    globalThis.EventSource = TrackedEventSource;
+  });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-terminal-event-source-closed",
+    "true",
+  );
+  expect(host.count("events")).toBe(1);
 });
 
 test("a directory read reopens the retired host instead of failing", async ({ page, host }) => {
