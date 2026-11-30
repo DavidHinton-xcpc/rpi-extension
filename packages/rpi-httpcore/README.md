@@ -51,7 +51,9 @@ identify the host lifetime. A replacement host emits `resync_required` even when
 the sequence number is unchanged. Numeric-only resumes remain supported.
 A cursor ahead of
 the current host still allows new live events to be delivered after that host's
-captured boundary.
+captured boundary. When the live queue lags, the stream reports a gap only for
+events missing after replay. The `dropped` count excludes events already delivered
+from the replay buffer.
 
 The public `access` module contains transport-neutral lifecycle primitives for HTTP/SSE/WebSocket owners: revocable `AuthLease` values, sharing generations, `Admission` permits and drain, and one-time generation-bound `PairingStore` tickets. The public `transport` module adds Axum adapters for protocol-neutral connection admission, bearer authentication, Host/Origin and mutation-marker checks, Lease-bound invalidation, authorized event streams, connection/message limits and bounded outbound queues; it does not define Work frames or operations. `transport::authorized_stream(...)` guards any owner-defined SSE/event stream without imposing event payload or replay semantics. Compose `same_origin_router`, `auth_router` (or the `bearer_auth_router` convenience wrapper), `lifecycle_router` and an owner-specific WebSocket handler for a new adapter. Custom authenticators receive owned request headers and the shared `AccessState`, and return a validated `AuthLease`. `TransportState::with_pairing_store(...)` attaches an optional pairing store whose issuance is stopped and tickets are cleared at the beginning of `drain_with(...)`. The host can then use the callback to await owner-specific cleanup after transport connections and admitted operations have drained. Authenticated SSE connections now bind to their Lease and stop on logout, expiry or generation revocation. The standard API router also uses a configurable admission gate (`--admission-limit`, default 64) and drains admitted requests before backend shutdown; saturated requests receive a sanitized 429 and shutdown rejects new operations with 503. Mutation owners should hold the `AccessState::authorize_commit(...)` fence only around the actual owner commit; revocation then linearizes before or after that commit instead of racing between the check and the write. The access layer has no Work or Axum dependency, while the transport adapters have no Work or concrete rpi service-owner dependency; the current router continues to expose the standard `rpi-extcore::Service` API.
 
@@ -210,6 +212,10 @@ and blocks reopen with 409 `session_deleting`; retry DELETE explicitly. Missing
 history in the configured root returns 409 `deletion_history_missing`, without
 forgetting the session or deleting timings. No history-search fallback to another
 root is attempted. See the [core lifecycle contract](../rpi-extcore/README.md#session-archival-and-permanent-deletion).
+
+The transcript snapshot endpoint returns HTTP 409 with
+`snapshot_host_changed` if the session changes native hosts during the read.
+Retry to read the current host and its sequence.
 
 ## Optional paginated message queries
 

@@ -14,8 +14,10 @@ unpublished changes, regenerates changelogs and synchronizes
 `catalog/packages.json`; the workflow then tests the workspace, dry-runs
 `cargo publish --workspace`, merges the prepared metadata through a version pull
 request and publishes the crates with per-package `<package>-v<version>` tags
-and GitHub Releases. The job needs the `CARGO_REGISTRY_TOKEN` secret; `dry-run`
-validates every step without uploading. Versions already on crates.io are
+and GitHub Releases. Publish mode needs the `CARGO_REGISTRY_TOKEN` secret.
+`dry-run` validates the candidate metadata, workspace tests and crate packages
+in the runner checkout. Version PRs, release tags, uploads, and the
+cross-platform asset jobs require `publish`. Versions already on crates.io are
 skipped.
 
 Prebuilt assets are built from the exact release commit for Windows x64, Linux
@@ -254,7 +256,15 @@ rpi-package/releases/<package-tag>/rpi-extension.json
 rpi-package/releases/<package-tag>/<archive>
 rpi-package/releases/<bundle-tag>/rpi-packages.json
 rpi-package/releases/<bundle-tag>/<archive>
+rpi-package/releases/<web-tag>/rpi-web-release.json
+rpi-package/releases/<web-tag>/<archive>
 ```
+
+The workflow reads each discovery manifest from its GitHub Release. It reuses a
+local archive only when the size and SHA-256 match the published manifest, and
+otherwise downloads and verifies the attached release asset. The workflow copies
+the original manifest after its archives. Rerunning a release can therefore fill
+in missing CDN objects even when the rebuilt archives differ.
 
 The mirror is skipped when no RustFS settings are present. A partial
 configuration fails clearly rather than silently publishing an incomplete
