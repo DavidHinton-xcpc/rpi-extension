@@ -44,7 +44,10 @@ pub fn replay_stream(
         }
     })
     .flat_map(|(gap, event)| {
-        stream::iter(gap.into_iter().chain(std::iter::once(StreamItem::Event(event))))
+        stream::iter(
+            gap.into_iter()
+                .chain(std::iter::once(StreamItem::Event(event))),
+        )
     });
     stream::iter(replay.into_iter().map(StreamItem::Event)).chain(live)
 }
