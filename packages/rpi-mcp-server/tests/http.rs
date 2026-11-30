@@ -552,6 +552,31 @@ async fn enforces_token_origin_and_protocol_version() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_preserves_numeric_and_string_response_ids_in_the_same_batch() {
+    let base = start(None).await;
+    let session = open_session(&base).await;
+    let response: Value = client()
+        .post(format!("{base}/mcp"))
+        .header("mcp-session-id", session)
+        .json(&json!([
+            {"jsonrpc":"2.0","id":2,"method":"ping"},
+            {"jsonrpc":"2.0","id":"2","method":"ping"}
+        ]))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let replies = response.as_array().unwrap();
+    assert_eq!(replies.len(), 2);
+    assert!(replies.iter().any(|reply| reply["id"] == json!(2)));
+    assert!(replies.iter().any(|reply| reply["id"] == json!("2")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prompt_calls_stream_over_sse_when_the_client_accepts_it() {
     let base = start(None).await;
     let session = open_session(&base).await;
@@ -829,6 +854,69 @@ mod resumption {
             .send()
             .await
             .expect("prompt")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn malformed_resume_cursor_cannot_dispatch_a_prompt() {
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let sse = start_logged(Arc::clone(&commands)).await;
+        let response = prompt_request(&sse, Some(("last-event-id", "malformed"))).await;
+        let status = response.status();
+        let _ = response.bytes().await.unwrap();
+        let count = commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|cmd| cmd["type"] == "prompt")
+            .count();
+        assert_eq!((status.as_u16(), count), (400, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cursor_after_the_latest_event_is_unknown() {
+        let sse = start().await;
+        let response = prompt_request(&sse, None).await;
+        assert_eq!(response.status(), 200);
+        let mut body = response.text().await.unwrap();
+        let events = parse(&mut body);
+        let (first, _) = events.first().expect("a replayable event");
+        let (stream_id, _) = first.rsplit_once(':').unwrap();
+        let future = format!("{stream_id}:{}", u64::MAX);
+        let replay = prompt_request(&sse, Some(("last-event-id", &future))).await;
+        assert_eq!(replay.status(), 404);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn valid_resume_uses_the_cursor_without_interpreting_the_body() {
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let sse = start_logged(Arc::clone(&commands)).await;
+        let response = prompt_request(&sse, None).await;
+        assert_eq!(response.status(), 200);
+        let mut initial_body = response.text().await.unwrap();
+        let initial = parse(&mut initial_body);
+        let (first_id, _) = initial.first().expect("a replayable progress event");
+
+        let replay = client()
+            .post(&sse.url)
+            .header("mcp-session-id", &sse.session)
+            .header("last-event-id", first_id)
+            .body("this body would not parse as a request")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), 200);
+        assert_eq!(replay.headers()["content-type"], "text/event-stream");
+        let mut replay_body = replay.text().await.unwrap();
+        assert_eq!(parse(&mut replay_body), initial[1..]);
+        assert_eq!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|cmd| cmd["type"] == "prompt")
+                .count(),
+            1
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1171,7 +1259,8 @@ mod standalone_stream {
         .await
         .expect("resource update on the standalone stream");
         assert_eq!(update.1["params"]["uri"], "rpi://session/transcript");
-        let seq: u64 = update.0.rsplit_once(':').unwrap().1.parse().unwrap();
+        let (stream_id, seq) = update.0.rsplit_once(':').unwrap();
+        let seq: u64 = seq.parse().unwrap();
         assert!(seq >= 1, "{update:?}");
         prompt.abort();
 
@@ -1180,7 +1269,7 @@ mod standalone_stream {
             .get(format!("{base}/mcp"))
             .header("mcp-session-id", &session)
             .header("accept", "text/event-stream")
-            .header("last-event-id", format!("{session}:0"))
+            .header("last-event-id", format!("{stream_id}:0"))
             .send()
             .await
             .expect("replay");
