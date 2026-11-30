@@ -298,7 +298,7 @@ impl HttpSession {
                     Err(mpsc::error::TryRecvError::Disconnected) => IncomingFrame::Eof,
                 })
             };
-            let _ = serve_frames(server, poll, None, stop_rx, notifications).await;
+            serve_frames(server, poll, stop_rx, notifications).await;
         });
         Arc::new(Self {
             id: uuid::Uuid::new_v4().to_string(),
