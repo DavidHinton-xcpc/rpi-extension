@@ -606,7 +606,18 @@ impl McpServer {
                 }
                 event = run.events.recv() => event,
             };
-            let event = event.map_err(|error| format!("native event stream failed: {error}"))?;
+            let event = match event {
+                Ok(event) => event,
+                Err(error @ broadcast::error::RecvError::Lagged(_)) => {
+                    // Acceptance or settlement may be missing. Retire the host
+                    // through core while this operation still owns the run lease.
+                    self.session.terminate().await;
+                    return Err(format!(
+                        "native event stream failed: {error}; backend stopped"
+                    ));
+                }
+                Err(error) => return Err(format!("native event stream failed: {error}")),
+            };
             // A native dialog is answered through MCP `elicitation/create` when
             // the client advertised that capability; otherwise it is denied so
             // the run cannot stay pending forever.
@@ -1294,6 +1305,64 @@ mod tests {
         assert_eq!(request_id_key(&json!("abc")), Some("abc".into()));
         assert_eq!(request_id_key(&json!(null)), None);
         assert_eq!(request_id_key(&json!({})), None);
+    }
+
+    #[tokio::test]
+    async fn lost_native_run_events_retire_the_backend_before_releasing_the_run() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        for message in [Some("prompt".into()), None] {
+            let (stdin, commands) = tokio::io::duplex(1024);
+            let (session, events) = HostSession::test_connection_with_ready(
+                stdin,
+                4,
+                json!({"type":"ready","protocol":"rpi","supportedCommands":["compact"]}),
+            );
+            let server = McpServer::from_session(session.clone());
+            let (out, _frames) = mpsc::channel(4);
+            let operation_kind = if message.is_some() {
+                "prompt"
+            } else {
+                "compact"
+            };
+            let mut operation = Box::pin(server.operation(message, &out, None));
+            assert!(futures_util::poll!(&mut operation).is_pending());
+
+            let mut commands = BufReader::new(commands).lines();
+            let command = tokio::time::timeout(Duration::from_secs(2), commands.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let command: Value = serde_json::from_str(&command).unwrap();
+            assert_eq!(command["type"], operation_kind);
+            events
+                .send(json!({
+                    "type":"response","id":command["id"],"success":true,"data":{"accepted":true},
+                }))
+                .unwrap();
+            events.send_projected(json!({"type":"agent_start"})).await;
+            for _ in 0..5 {
+                events.send(json!({"type":"ordinary_event"})).unwrap();
+            }
+
+            let error = tokio::time::timeout(Duration::from_secs(2), operation)
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(error.contains("lagged"), "{error}");
+            assert_eq!(session.snapshot().await.status, "closed", "{error}");
+            let error = server
+                .operation(Some("replacement".into()), &out, None)
+                .await
+                .unwrap_err();
+            assert!(error.contains("backend stopped"), "{error}");
+            let next = tokio::time::timeout(Duration::from_secs(2), commands.next_line())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(next.is_none());
+        }
     }
 
     #[tokio::test]
