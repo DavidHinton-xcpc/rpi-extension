@@ -43,7 +43,7 @@ async fn with_timeout<T>(
     tokio::select! {
         biased;
         result = &mut operation => result,
-        Ok(_) = input_eof.wait_for(|eof| *eof) => {
+        true = async { input_eof.wait_for(|eof| *eof).await.is_ok() } => {
             tokio::time::timeout(timeouts.after_eof, operation)
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "stdout stalled after EOF"))?
@@ -98,15 +98,16 @@ mod tests {
             }
         };
         let start = tokio::time::Instant::now();
+        let write =
+            tokio::spawn(
+                async move { write_frame(&mut out, b"abcd", &mut eof_rx, TIMEOUTS).await },
+            );
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                write_frame(&mut out, b"abcd", &mut eof_rx, TIMEOUTS),
-                client
-            )
+            tokio::join!(write, client)
         })
         .await
         .unwrap();
-        result.unwrap();
+        result.unwrap().unwrap();
         assert!(start.elapsed() > TIMEOUTS.after_eof);
     }
 }
