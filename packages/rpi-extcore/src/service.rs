@@ -371,39 +371,54 @@ impl Service {
         if !fresh {
             return;
         }
-        let state = self.clone();
+        let registry = Arc::clone(&self.registry);
+        let watchers = Arc::clone(&self.turn_end_watchers);
         let session_id = id.to_owned();
-        let watcher_session = Arc::clone(session);
-        let mut events = watcher_session.subscribe();
+        let watcher_session = Arc::downgrade(session);
+        let mut events = session.subscribe();
         tokio::spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) if event.value["type"].as_str() == Some("agent_settled") => {
-                        let ended_at = event
-                            .value
-                            .get("timestamp")
-                            .and_then(Value::as_u64)
-                            .or_else(|| watcher_session.runtime_snapshot_last_turn_ended_at())
-                            .unwrap_or_else(|| {
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_millis() as u64
-                            });
-                        let mut registry = state.registry.write().await;
-                        if let Err(error) = registry.note_turn_ended(&session_id, ended_at) {
-                            eprintln!(
-                                "rpi-extcore: cannot persist turn end for {session_id}: {error}"
-                            );
+            // Subscribe first so any settlement published concurrently with closure
+            // is drained in order. A host already closed before subscription has
+            // no terminal event left in this receiver.
+            let already_closed = match watcher_session.upgrade() {
+                Some(session) => session.is_projected_closed().await && events.is_empty(),
+                None => false,
+            };
+            if !already_closed {
+                loop {
+                    let event = match events.recv().await {
+                        Ok(event) => event,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    match event.value["type"].as_str() {
+                        Some("host_closed") => break,
+                        Some("agent_settled") => {
+                            let ended_at = event
+                                .value
+                                .get("timestamp")
+                                .and_then(Value::as_u64)
+                                .or_else(|| {
+                                    watcher_session
+                                        .upgrade()?
+                                        .runtime_snapshot_last_turn_ended_at()
+                                })
+                                .unwrap_or_else(|| {
+                                    std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .unwrap_or_default()
+                                        .as_millis() as u64
+                                });
+                            let mut registry = registry.write().await;
+                            if let Err(error) = registry.note_turn_ended(&session_id, ended_at) {
+                                eprintln!("rpi-extcore: cannot persist turn end for {session_id}: {error}");
+                            }
                         }
+                        _ => {}
                     }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
-            state
-                .turn_end_watchers
+            watchers
                 .lock()
                 .expect("turn-end watchers")
                 .remove(&host_key);
@@ -832,7 +847,6 @@ async fn create_session_owned(
                 return resources::reply_error(error);
             }
             state.watch_turn_ends(&id, &session);
-            state.watch_turn_ends(&id, &session);
             state.sessions.write().await.insert(id.clone(), session);
             state.touch_session(&id).await;
             (
@@ -1203,7 +1217,6 @@ async fn fork_session_owned(
         return resources::reply_error(error).into_reply();
     }
     state.watch_turn_ends(&actual_id, &session);
-    state.watch_turn_ends(&actual_id, &session);
     state
         .sessions
         .write()
@@ -1357,7 +1370,6 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
                 session.shutdown().await;
                 return resources::reply_error(error);
             }
-            state.watch_turn_ends(&id, &session);
             state.watch_turn_ends(&id, &session);
             state.sessions.write().await.insert(id.clone(), session);
             state.touch_session(&id).await;
@@ -1831,7 +1843,8 @@ fn summarize(message: &str) -> String {
 
 pub fn replay_gap(after: Option<u64>, first: Option<u64>, latest: u64) -> bool {
     after.is_some_and(|after| {
-        after > latest || first.is_some_and(|first| after.saturating_add(1) < first)
+        after > latest
+            || (after < latest && first.is_none_or(|first| after.saturating_add(1) < first))
     })
 }
 
@@ -2144,6 +2157,57 @@ mod tests {
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[tokio::test]
+    async fn snapshot_retries_when_byte_eviction_crosses_its_boundary() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let root = tempfile::tempdir().unwrap();
+        let service = Service::new(BackendConfig {
+            project: root.path().into(),
+            registry: root.path().join("sessions.json"),
+            ..BackendConfig::default()
+        })
+        .unwrap();
+        let (writer, peer) = tokio::io::duplex(4096);
+        let (session, peer_events) = HostSession::test_connection(writer, 16);
+        service
+            .sessions
+            .write()
+            .await
+            .insert("history".into(), session);
+        let fixture = tokio::spawn(async move {
+            let mut lines = BufReader::new(peer).lines();
+            for index in 0..2 {
+                let request: Value =
+                    serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                assert_eq!(request["type"], "get_messages");
+                if index == 0 {
+                    peer_events
+                        .send_projected(
+                            json!({"type":"message_end","text":"x".repeat(8 * 1024 * 1024)}),
+                        )
+                        .await;
+                }
+                peer_events
+                    .send(json!({"type":"response","id":request["id"],"success":true,"data":{"messages":[]}}))
+                    .unwrap();
+            }
+        });
+        let options = SnapshotOptions {
+            include_history: Some(false),
+            ..Default::default()
+        };
+        let first = snapshot_with_options(&service, "history".into(), options.clone()).await;
+        assert_eq!(first.kind, ReplyKind::Conflict);
+        assert_eq!(first.value["code"], "snapshot_events_evicted");
+        let retry = snapshot_with_options(&service, "history".into(), options).await;
+        assert_eq!(retry.kind, ReplyKind::Success);
+        assert_eq!(retry.value["lastSeq"], 1);
+        assert_eq!(retry.value["events"], json!([]));
+        fixture.await.unwrap();
+        service.shutdown().await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn cancelled_auth_refresh_terminates_its_native_process() {
@@ -2190,6 +2254,9 @@ mod tests {
         assert!(replay_gap(Some(100), Some(1), 20));
         assert!(!replay_gap(Some(99), Some(100), 200));
         assert!(!replay_gap(Some(200), Some(100), 200));
+        assert!(replay_gap(Some(199), None, 200));
+        assert!(!replay_gap(Some(200), None, 200));
+        assert!(!replay_gap(None, None, 200));
     }
     #[test]
     fn title_uses_first_non_empty_line() {
