@@ -440,6 +440,7 @@ impl Store {
         Ok(message)
     }
 
+    #[cfg(test)]
     pub fn read(&self, room: Uuid, token: Uuid, request: Read) -> Result<Page, Error> {
         self.read_anchored(room, token, request, None)
     }
