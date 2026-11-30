@@ -19,13 +19,15 @@ use rpi_node_core::{
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::{
-    sync::{watch, OwnedSemaphorePermit, Semaphore},
+    sync::{watch, Mutex, OwnedSemaphorePermit, Semaphore},
     time::Instant,
 };
 use url::Url;
 use uuid::Uuid;
 
+const MAX_EVENT_STREAMS: usize = 64;
 const EVENT_PAGE_SIZE: u32 = 16;
+const SHARED_EVENT_PAGE_SIZE: u32 = 4;
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(400);
 
 #[derive(Clone)]
@@ -33,7 +35,7 @@ struct App {
     store: Arc<Store>,
     shutdown: watch::Receiver<bool>,
     streams: Arc<Semaphore>,
-    event_reads: Arc<Semaphore>,
+    event_read: Arc<Mutex<()>>,
     operations: Arc<Semaphore>,
 }
 
@@ -102,21 +104,20 @@ impl App {
         after: i64,
         anchor: Option<Uuid>,
     ) -> Result<(Page, Instant), HttpError> {
-        // Let streams wait and limit how many database slots they can occupy.
-        let unavailable =
-            |_| HttpError(StatusCode::SERVICE_UNAVAILABLE, "room storage unavailable");
-        let event_read = self
-            .event_reads
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(unavailable)?;
-        let permit = self
-            .operations
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(unavailable)?;
+        // SQLite serializes operations on this connection. Queue only one
+        // replay read against it so ordinary requests do not join an SSE backlog.
+        let event_read = self.event_read.clone().lock_owned().await;
+        let permit =
+            self.operations.clone().acquire_owned().await.map_err(|_| {
+                HttpError(StatusCode::SERVICE_UNAVAILABLE, "room storage unavailable")
+            })?;
+        // Shorter batches with multiple connected streams limit bursts of
+        // ready SSE frames. A lone stream keeps the larger page.
+        let limit = if self.streams.available_permits() < MAX_EVENT_STREAMS - 1 {
+            SHARED_EVENT_PAGE_SIZE
+        } else {
+            EVENT_PAGE_SIZE
+        };
         self.database_with_permit(permit, move |store| {
             let _event_read = event_read;
             let page = store.read_anchored(
@@ -124,7 +125,7 @@ impl App {
                 token,
                 Read {
                     after,
-                    limit: Some(EVENT_PAGE_SIZE),
+                    limit: Some(limit),
                 },
                 anchor,
             )?;
@@ -177,8 +178,8 @@ pub fn router(
     let app = App {
         store,
         shutdown,
-        streams: Arc::new(Semaphore::new(64)),
-        event_reads: Arc::new(Semaphore::new(8)),
+        streams: Arc::new(Semaphore::new(MAX_EVENT_STREAMS)),
+        event_read: Arc::new(Mutex::new(())),
         operations: Arc::new(Semaphore::new(32)),
     };
     let api = Router::new()
@@ -667,6 +668,14 @@ mod tests {
                     .unwrap()
             })
             .collect();
+        let idle_path = format!(
+            "{}/rooms/{}/events?after={}",
+            wire::API,
+            room.id,
+            messages.last().unwrap().seq,
+        );
+        let idle = request(&router, "GET", &idle_path, Some(member.token), Value::Null).await;
+        assert_eq!(idle.status(), StatusCode::OK);
         let path = format!("{}/rooms/{}/events?after=0", wire::API, room.id);
         let replay = || {
             router.clone().oneshot(
@@ -710,6 +719,7 @@ mod tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&frame).contains("event: access_revoked"));
         assert!(body.next().await.is_none());
+        drop(idle);
     }
 
     #[tokio::test]
