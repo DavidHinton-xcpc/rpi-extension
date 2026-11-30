@@ -10,7 +10,7 @@ use crate::{McpServer, ServerOptions};
 use axum::{
     body::{Body, Bytes},
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade},
         DefaultBodyLimit, RawQuery, State,
     },
     http::{header, HeaderMap, StatusCode},
@@ -620,14 +620,6 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn id_key(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        other => other.to_string(),
-    }
-}
-
 /// Parse one POST body into JSON-RPC frames.
 fn parse_frames(body: &[u8]) -> Result<Vec<Value>, HttpError> {
     let value: Value = serde_json::from_slice(body)
@@ -717,10 +709,10 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
     };
     session.touch();
 
-    let ids: HashSet<String> = frames
+    let ids: HashSet<Value> = frames
         .iter()
         .filter(|frame| is_request(frame))
-        .map(|frame| id_key(&frame["id"]))
+        .map(|frame| frame["id"].clone())
         .collect();
     // A resumed POST replays the retained stream and must NOT execute its body:
     // forwarding first would start a second run and settle the original stream
@@ -783,7 +775,7 @@ fn with_cors(state: &AppState, headers: &HeaderMap, mut response: Response) -> R
 /// Wait for one response per requested id, ignoring unrelated frames.
 async fn gather(
     outbound: &mut broadcast::Receiver<Value>,
-    ids: HashSet<String>,
+    ids: HashSet<Value>,
 ) -> Result<Vec<Value>, String> {
     let mut pending = ids;
     let mut responses = Vec::new();
@@ -803,8 +795,7 @@ async fn gather(
         let Some(id) = frame.get("id") else {
             continue;
         };
-        let key = id_key(id);
-        if pending.remove(&key) {
+        if pending.remove(id) {
             responses.push(frame);
         }
     }
@@ -815,7 +806,7 @@ async fn gather(
 fn spawn_stream(
     stream: Arc<StreamState>,
     mut outbound: broadcast::Receiver<Value>,
-    ids: HashSet<String>,
+    ids: HashSet<Value>,
 ) {
     tokio::spawn(async move {
         let mut pending = ids;
@@ -847,7 +838,7 @@ fn spawn_stream(
             let Some(id) = frame.get("id") else {
                 continue;
             };
-            if pending.remove(&id_key(id)) {
+            if pending.remove(id) {
                 stream.append(frame);
             }
         }
@@ -1144,7 +1135,15 @@ async fn pump(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let _ = sink
+                        .send(Message::Close(Some(CloseFrame {
+                            code: close_code::ERROR,
+                            reason: format!("MCP outbound stream lost {skipped} frames").into(),
+                        })))
+                        .await;
+                    break;
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
         }
@@ -1489,6 +1488,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn websocket_closes_instead_of_skipping_lost_responses() {
+        use rpi_extcore::host::HostSession;
+        use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
+
+        let (stdin, _peer) = tokio::io::duplex(4096);
+        let (host, _injector) = HostSession::test_connection(stdin, 16);
+        let session = HttpSession::spawn(McpServer::from_session(host)).await;
+        let route_session = session.clone();
+        let app = Router::new().route(
+            WS_ENDPOINT,
+            get(move |upgrade: WebSocketUpgrade| {
+                let session = route_session.clone();
+                async move {
+                    let (sender, receiver) = broadcast::channel(2);
+                    for id in 1..=3 {
+                        sender
+                            .send(json!({"jsonrpc":"2.0","id":id,"result":{}}))
+                            .unwrap();
+                    }
+                    upgrade.on_upgrade(move |socket| async move {
+                        pump(
+                            socket,
+                            session.id.clone(),
+                            session.inbound.clone(),
+                            receiver,
+                            session,
+                        )
+                        .await;
+                        drop(sender);
+                    })
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, _) =
+                tokio_tungstenite::connect_async(format!("ws://{addr}{WS_ENDPOINT}"))
+                    .await
+                    .unwrap();
+            let hello = socket.next().await.unwrap().unwrap();
+            assert!(matches!(hello, Message::Text(text) if text.contains("rpi/session")));
+            socket.next().await.unwrap().unwrap()
+        })
+        .await;
+        server.abort();
+        session.shutdown().await;
+        let message = result.expect("websocket did not report the lost frames");
+        assert!(
+            matches!(&message, Message::Close(Some(close)) if close.code == CloseCode::Error),
+            "expected an explicit failure, received {message:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn non_loopback_binds_require_a_token() {
         let factory: SessionFactory = Arc::new(|| Box::pin(async { Err("unused".to_string()) }));
         let error = serve_with_factory(HttpOptions::new("0.0.0.0:0"), factory)
@@ -1527,6 +1582,32 @@ mod tests {
             ]))
             .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn outbound_lag_errors_preserve_request_id_types() {
+        let (sender, receiver) = broadcast::channel(1);
+        sender.send(json!({"id":1,"result":{}})).unwrap();
+        sender.send(json!({"id":2,"result":{}})).unwrap();
+        let stream = StreamState::new();
+        let ids = HashSet::from([json!(7), json!("7")]);
+        spawn_stream(stream.clone(), receiver, ids.clone());
+
+        let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let replies: HashSet<Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|line| {
+                let reply: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(reply["error"]["code"], -32603);
+                reply["id"].clone()
+            })
+            .collect();
+        assert_eq!(replies, ids);
     }
 
     #[test]
