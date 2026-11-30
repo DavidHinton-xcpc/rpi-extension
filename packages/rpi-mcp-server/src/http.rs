@@ -1431,15 +1431,15 @@ mod tests {
     }
 
     async fn get_with_notifications(count: usize) -> (AppState, Arc<HttpSession>, HeaderMap) {
-        let state = state(None, &[]);
-        let (stdin, _peer) = tokio::io::duplex(4096);
-        let (host, _events) = rpi_extcore::host::HostSession::test_connection(stdin, 4);
-        let session = HttpSession::spawn(McpServer::from_session(host)).await;
-        state
-            .sessions
-            .lock()
-            .unwrap()
-            .insert(session.id.clone(), Arc::clone(&session));
+        let mut state = state(None, &[]);
+        state.factory = Arc::new(|| {
+            Box::pin(async {
+                let (stdin, _peer) = tokio::io::duplex(4096);
+                let (host, _events) = rpi_extcore::host::HostSession::test_connection(stdin, 4);
+                Ok(McpServer::from_session(host))
+            })
+        });
+        let session = state.create().await.expect("fixture session");
         for index in 0..count {
             session.notifications.append(json!({
                 "method":"notifications/resources/updated",
