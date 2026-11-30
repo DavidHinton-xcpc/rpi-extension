@@ -44,8 +44,10 @@ test.beforeEach(() => {
 });
 
 const keys = () =>
-  Array.from({ length: store.length }, (_, index) => store.key(index) ?? "")
-    .filter((key) => key.startsWith("rpi-web-connection-error:"));
+  Array.from(
+    { length: store.length },
+    (_, index) => store.key(index) ?? "",
+  ).filter((key) => key.startsWith("rpi-web-connection-error:"));
 
 test("a repeated error is reported once per session and never stores its text", () => {
   expect(
