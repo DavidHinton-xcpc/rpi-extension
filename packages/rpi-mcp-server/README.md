@@ -80,6 +80,10 @@ A standalone GET without `Last-Event-ID` starts at the oldest retained
 notification. To resume, send the last event's `id` as `Last-Event-ID`.
 If that cursor has expired, re-read the resource and open a fresh GET.
 
+A standalone GET without `Last-Event-ID` starts at the oldest retained
+notification. To resume, send the last event's `id` as `Last-Event-ID`.
+If that cursor has expired, re-read the resource and open a fresh GET.
+
 `/mcp/ws` is a convenience channel for our own clients (one bidirectional socket
 on the same native session), not something an MCP client can use. It shares the
 access checks, session table and idle reaper with the HTTP transport. If a socket
