@@ -510,6 +510,12 @@ the final `message_end`. Missing text is sent before ACP reports completion,
 without duplicating chunks already delivered. Backend failures return an ACP
 request error; output length limits report `max_tokens` instead of `end_turn`.
 
+With a native host advertising `correlated-v1`, streamed text, tool calls and
+plan updates are attributed to the active prompt or compaction execution.
+Updates from autonomous work or another execution are excluded from that turn.
+Native UI dialogs keep their own request IDs. Older hosts retain the legacy
+uncorrelated stream.
+
 | rpi `--mode rpc` event | ACP `session/update` |
 | --- | --- |
 | `message_update` / `text_delta` | `agent_message_chunk` |
@@ -525,6 +531,12 @@ request error; output length limits report `max_tokens` instead of `end_turn`.
 | `agent_settled` with `outcome: aborted` | prompt `stopReason: cancelled` |
 | `agent_settled` with `outcome: completed` | prompt `stopReason: end_turn` (or `max_tokens` for length limits) |
 | rejected response or failed `agent_settled` | ACP request error |
+
+Cancellation targets the pending ACP prompt, including `/compact`. If it arrives
+before the prompt starts, the request returns `cancelled` without starting native
+work. Once the prompt has been queued to native, the adapter sends abort after
+that command and waits for settlement. `$/cancel_request` targets the supplied
+request ID, while `session/cancel` targets the session.
 
 ## Requirements
 
