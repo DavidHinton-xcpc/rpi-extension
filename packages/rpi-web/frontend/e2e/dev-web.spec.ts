@@ -19141,20 +19141,25 @@ test("settings replace shortcut hints with session auto-archive controls", async
     name: "自动归档不活跃的聊天",
     exact: true,
   });
-  await expect(trigger).toHaveText("30 天");
+  // A stored 15-day window is not a preset. The selector must show the window
+  // the sweep will act on, not the next preset above it.
+  await expect(trigger).toHaveText("15 天");
   await expect(settings.getByText("Ctrl / ⌘ N")).toHaveCount(0);
-
-  await trigger.click();
+  // The visible label must name the control: clicking it opens the menu.
+  await settings.getByText("自动归档不活跃的聊天", { exact: true }).click();
   const options = page.getByRole("listbox", {
     name: "自动归档不活跃的聊天",
     exact: true,
   });
+  await expect(options).toBeVisible();
+
   await expect(options.getByRole("option")).toHaveText([
     "永不",
     "1 天",
     "7 天",
     "14 天",
-    "30 天✓",
+    "15 天✓",
+    "30 天",
     "90 天",
   ]);
   await options.getByRole("option", { name: "30 天", exact: true }).click();

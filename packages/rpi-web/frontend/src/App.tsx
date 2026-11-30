@@ -77,9 +77,8 @@ import {
   type SessionRuntimeChoice,
 } from "./sessionRuntimePreference";
 import {
-  MAX_SESSION_AUTO_ARCHIVE_DAYS,
   normalizeSessionAutoArchiveDays,
-  SESSION_AUTO_ARCHIVE_DAYS,
+  sessionAutoArchiveOptions,
   readSessionAutoArchivePreference,
   staleSessionIds,
   writeSessionAutoArchivePreference,
@@ -6625,6 +6624,7 @@ export default function App() {
                   </span>
                 </div>
                 <MenuSelect
+                  id="settings-auto-archive-days"
                   label={
                     language === "zh"
                       ? "自动归档不活跃的聊天"
@@ -6633,9 +6633,7 @@ export default function App() {
                   value={
                     autoArchive.enabled && autoArchive.days > 0
                       ? String(
-                          SESSION_AUTO_ARCHIVE_DAYS.find(
-                            (option) => option >= autoArchive.days,
-                          ) ?? MAX_SESSION_AUTO_ARCHIVE_DAYS,
+                          normalizeSessionAutoArchiveDays(autoArchive.days),
                         )
                       : "never"
                   }
@@ -6654,13 +6652,15 @@ export default function App() {
                       value: "never",
                       label: language === "zh" ? "永不" : "Never",
                     },
-                    ...SESSION_AUTO_ARCHIVE_DAYS.map((days) => ({
-                      value: String(days),
-                      label:
-                        language === "zh"
-                          ? `${days} 天`
-                          : `${days} day${days === 1 ? "" : "s"}`,
-                    })),
+                    ...sessionAutoArchiveOptions(autoArchive.days).map(
+                      (days) => ({
+                        value: String(days),
+                        label:
+                          language === "zh"
+                            ? `${days} 天`
+                            : `${days} day${days === 1 ? "" : "s"}`,
+                      }),
+                    ),
                   ]}
                 />
               </div>
