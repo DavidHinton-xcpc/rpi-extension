@@ -2204,14 +2204,19 @@ mod tests {
         let read_snapshot = || {
             let service = Arc::clone(&service);
             let options = options.clone();
-            tokio::spawn(async move {
-                snapshot_with_options(&service, "history".into(), options).await
-            })
+            tokio::spawn(
+                async move { snapshot_with_options(&service, "history".into(), options).await },
+            )
         };
 
         let first_read = read_snapshot();
         let request: Value = serde_json::from_str(
-            &BufReader::new(first_peer).lines().next_line().await.unwrap().unwrap(),
+            &BufReader::new(first_peer)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap(),
         )
         .unwrap();
         service
@@ -2233,7 +2238,12 @@ mod tests {
             .await;
         let second_read = read_snapshot();
         let request: Value = serde_json::from_str(
-            &BufReader::new(second_peer).lines().next_line().await.unwrap().unwrap(),
+            &BufReader::new(second_peer)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap(),
         )
         .unwrap();
         second_replies
