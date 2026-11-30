@@ -2580,6 +2580,7 @@ version = "0.2.23"
 dependencies = [
  "rpi-extcore",
  "rpi-plugin-sdk",
+ "rpi-stdio",
  "serde",
  "serde_json",
  "tokio",
@@ -2844,6 +2845,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rpi-extcore",
  "rpi-plugin-sdk",
+ "rpi-stdio",
  "serde",
  "serde_json",
  "tokio",
@@ -3033,6 +3035,15 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.29.0",
  "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "rpi-stdio"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

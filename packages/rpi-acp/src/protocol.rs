@@ -24,12 +24,15 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use tokio::io::AsyncWrite;
 #[cfg(test)]
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::session::Session;
+
+const PROMPT_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+const OUTPUT_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[path = "configuration.rs"]
 mod configuration;
@@ -125,6 +128,7 @@ pub struct Writer {
     pending: std::sync::Mutex<HashMap<u64, ClientPending>>,
     file_io: std::sync::Mutex<rpi_extcore::file_io::FileIOCapabilities>,
     terminal: watch::Sender<bool>,
+    input_eof: watch::Sender<bool>,
     closed: std::sync::atomic::AtomicBool,
     next_id: AtomicU64,
     questions: std::sync::atomic::AtomicBool,
@@ -149,16 +153,7 @@ struct ClientPending {
 
 impl Writer {
     pub fn new() -> Self {
-        Self {
-            out: Mutex::new(Box::new(tokio::io::stdout())),
-            file_io: std::sync::Mutex::default(),
-            terminal: watch::channel(false).0,
-            pending: std::sync::Mutex::new(HashMap::new()),
-            closed: std::sync::atomic::AtomicBool::new(false),
-            next_id: AtomicU64::new(1),
-            questions: std::sync::atomic::AtomicBool::new(false),
-            elicitation: std::sync::atomic::AtomicBool::new(false),
-        }
+        Self::from_output(Box::new(tokio::io::stdout()))
     }
 
     pub(crate) async fn terminal(&self) {
@@ -182,8 +177,16 @@ impl Writer {
             if self.closed.load(Ordering::Acquire) {
                 return Err(std::io::ErrorKind::BrokenPipe.into());
             }
-            out.write_all(line.as_bytes()).await?;
-            out.flush().await?;
+            rpi_stdio::write_frame(
+                &mut **out,
+                line.as_bytes(),
+                &mut self.input_eof.subscribe(),
+                rpi_stdio::WriteTimeouts {
+                    live: None,
+                    after_eof: OUTPUT_DRAIN_GRACE,
+                },
+            )
+            .await?;
             frame.complete = true;
             Ok(())
         };
@@ -370,18 +373,23 @@ impl Writer {
         self.elicitation.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_output(out: impl AsyncWrite + Unpin + Send + 'static) -> Self {
+    fn from_output(out: rpi_stdio::Output) -> Self {
         Self {
-            out: Mutex::new(Box::new(out)),
+            out: Mutex::new(out),
             file_io: std::sync::Mutex::default(),
             terminal: watch::channel(false).0,
+            input_eof: watch::channel(false).0,
             pending: std::sync::Mutex::new(HashMap::new()),
             closed: std::sync::atomic::AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             questions: std::sync::atomic::AtomicBool::new(false),
             elicitation: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_output(out: impl AsyncWrite + Unpin + Send + 'static) -> Self {
+        Self::from_output(Box::new(out))
     }
 
     #[cfg(test)]
@@ -714,25 +722,48 @@ fn request_key(id: &Value) -> String {
 struct PromptTask {
     session_id: String,
     session: Arc<Session>,
+    cancellation: watch::Sender<bool>,
     handle: tokio::task::JoinHandle<()>,
+    writer: Arc<Writer>,
+}
+
+impl PromptTask {
+    fn cancel(&self) {
+        self.cancellation.send_replace(true);
+    }
 }
 
 async fn wait_prompt_task(task: PromptTask) {
     let PromptTask {
-        session,
-        mut handle,
-        ..
+        session, handle, ..
     } = task;
+    wait_prompt_handle(&session, handle, &task.writer).await;
+}
+
+async fn wait_prompt_handle(
+    session: &Session,
+    mut handle: tokio::task::JoinHandle<()>,
+    writer: &Writer,
+) {
     // Cancellation is a protocol/native operation, not a Rust task abort. Give
     // the native host time to emit agent_settled and let Session::prompt retire
     // dialogs and its run lease. A stalled native peer is force-terminated only
     // after that graceful window.
-    if tokio::time::timeout(std::time::Duration::from_secs(30), &mut handle)
+    if tokio::time::timeout(PROMPT_CLOSE_GRACE, &mut handle)
         .await
         .is_err()
     {
         session.kill().await;
-        let _ = handle.await;
+        if tokio::time::timeout(OUTPUT_DRAIN_GRACE, &mut handle)
+            .await
+            .is_err()
+        {
+            // A task can still be blocked writing the prompt outcome. Close
+            // the stream before dropping any potentially partial frame.
+            writer.close();
+            handle.abort();
+            let _ = handle.await;
+        }
     }
 }
 
@@ -749,7 +780,7 @@ async fn stop_live_session(
     let mut tasks = Vec::new();
     for key in task_keys {
         if let Some(task) = prompt_tasks.remove(&key) {
-            let _ = task.session.abort().await;
+            task.cancel();
             tasks.push(task);
         }
     }
@@ -768,7 +799,7 @@ async fn stop_live_session(
 async fn stop_all_prompt_tasks(prompt_tasks: &mut HashMap<String, PromptTask>) {
     let tasks: Vec<_> = prompt_tasks.drain().map(|(_, task)| task).collect();
     for task in &tasks {
-        let _ = task.session.abort().await;
+        task.cancel();
     }
     for task in tasks {
         wait_prompt_task(task).await;
@@ -789,11 +820,18 @@ pub(crate) async fn run_with_bypass(
     pending: Option<String>,
     bypass: bool,
 ) -> i32 {
+    let output = match rpi_stdio::stdout() {
+        Ok(output) => output,
+        Err(error) => {
+            diagln!("[rpi-acp] cannot open stdout: {error}");
+            return 2;
+        }
+    };
     run_connection_with_opener(
         stop,
         || input.poll_line(),
         pending,
-        Arc::new(Writer::new()),
+        Arc::new(Writer::from_output(output)),
         crate::history::session_root(),
         Arc::new(Mutex::new(HashMap::new())),
         move |id, cwd, saved, servers| async move {
@@ -910,9 +948,12 @@ async fn route_connection_input(
         };
         let line = match next {
             Ok(rpi_plugin_sdk::stdio::InputLine::Line(line)) => line,
-            // Do not close Writer on EOF: the dispatcher must first drain the
-            // queued requests and perform its existing prompt/list cleanup.
-            Ok(rpi_plugin_sdk::stdio::InputLine::Eof) => return Ok(()),
+            // A half-closed client can still read pending replies. Bound
+            // output stalls after EOF without racing normal drain or cleanup.
+            Ok(rpi_plugin_sdk::stdio::InputLine::Eof) => {
+                writer.input_eof.send_replace(true);
+                return Ok(());
+            }
             Ok(rpi_plugin_sdk::stdio::InputLine::Pending) => {
                 tokio::select! {
                     biased;
@@ -1293,13 +1334,20 @@ where
                 let session = sessions.lock().await.get(&session_id).cloned();
                 match session {
                     Some(session) => {
+                        let task_writer = Arc::clone(&writer);
                         let writer = Arc::clone(&writer);
                         let task_session = session.clone();
                         let task_session_id = session_id.clone();
                         let task_id = id.clone();
+                        let (cancellation, cancelled) = watch::channel(false);
                         let handle = tokio::spawn(async move {
                             match task_session
-                                .prompt(&writer, &task_session_id, &prompt)
+                                .prompt_with_cancellation(
+                                    &writer,
+                                    &task_session_id,
+                                    &prompt,
+                                    Some(cancelled),
+                                )
                                 .await
                             {
                                 Ok(stop_reason) => {
@@ -1320,7 +1368,9 @@ where
                             PromptTask {
                                 session_id,
                                 session,
+                                cancellation,
                                 handle,
+                                writer: task_writer,
                             },
                         );
                     }
@@ -1665,7 +1715,7 @@ where
                 };
                 let key = request_key(&request_id);
                 let prompt_found = if let Some(task) = prompt_tasks.get(&key) {
-                    let _ = task.session.abort().await;
+                    task.cancel();
                     true
                 } else {
                     false
@@ -1701,13 +1751,18 @@ where
                 };
                 query_tasks.cancel_session(&session_id).await;
                 live_tasks.cancel_session(&session_id).await;
-                let sessions_session = sessions.lock().await.get(&session_id).cloned();
-                if let Some(session) = sessions_session {
-                    let _ = session.abort().await;
+                let mut prompt_found = false;
+                for task in prompt_tasks
+                    .values()
+                    .filter(|task| task.session_id == session_id)
+                {
+                    task.cancel();
+                    prompt_found = true;
                 }
-                for task in prompt_tasks.values() {
-                    if task.session_id == session_id {
-                        let _ = task.session.abort().await;
+                if !prompt_found {
+                    let session = sessions.lock().await.get(&session_id).cloned();
+                    if let Some(session) = session {
+                        let _ = session.abort().await;
                     }
                 }
                 if let Some(id) = id {

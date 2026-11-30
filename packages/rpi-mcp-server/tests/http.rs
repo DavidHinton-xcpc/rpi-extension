@@ -1105,6 +1105,71 @@ mod resumption {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_oversized_reply_ends_sse_and_expires_earlier_cursors() {
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let sse = start_logged(Arc::clone(&commands)).await;
+        let response = client()
+            .post(&sse.url)
+            .header("mcp-session-id", &sse.session)
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({
+                "jsonrpc":"2.0",
+                "id":"x".repeat(9 * 1024 * 1024),
+                "method":"tools/call",
+                "params":{
+                    "name":"rpi_prompt",
+                    "arguments":{"message":"hi"},
+                    "_meta":{"progressToken":"p1"},
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+
+        let mut body = response.bytes_stream();
+        let mut buffer = String::new();
+        let mut last_id = None;
+        let mut disconnected = false;
+        while let Some(chunk) = body.next().await {
+            match chunk {
+                Ok(chunk) => {
+                    buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+                    for (id, event) in parse(&mut buffer) {
+                        assert_eq!(event["method"], "notifications/progress");
+                        last_id = Some(id);
+                    }
+                }
+                Err(_) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            disconnected,
+            "oversized SSE reply must produce a body error"
+        );
+        let last_id = last_id.expect("progress before the reply was visible");
+        assert_eq!(
+            prompt_request(&sse, Some(("last-event-id", &last_id)))
+                .await
+                .status(),
+            404
+        );
+        assert_eq!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|value| value["type"] == "prompt")
+                .count(),
+            1,
+            "resuming after a discarded reply must not rerun the prompt"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unknown_last_event_id_is_rejected() {
         let sse = start().await;
         let response = prompt_request(&sse, Some(("last-event-id", "deadbeef:1"))).await;
@@ -1219,7 +1284,8 @@ mod standalone_stream {
         .await
         .expect("resource update on the standalone stream");
         assert_eq!(update.1["params"]["uri"], "rpi://session/transcript");
-        let seq: u64 = update.0.rsplit_once(':').unwrap().1.parse().unwrap();
+        let (stream_id, seq) = update.0.rsplit_once(':').unwrap();
+        let seq: u64 = seq.parse().unwrap();
         assert!(seq >= 1, "{update:?}");
         prompt.abort();
 
@@ -1228,7 +1294,7 @@ mod standalone_stream {
             .get(format!("{base}/mcp"))
             .header("mcp-session-id", &session)
             .header("accept", "text/event-stream")
-            .header("last-event-id", format!("{session}:0"))
+            .header("last-event-id", format!("{stream_id}:0"))
             .send()
             .await
             .expect("replay");
