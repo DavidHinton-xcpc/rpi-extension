@@ -59,6 +59,15 @@ fixture through `HostSession` and `ProcessTree` to verify inherited named-pipe
 writes reach startup-failure diagnostics, failed launches permit retry, and ready
 children reject duplicates but can shut down and reopen.
 
+## Session event replay
+
+The streaming subscription captures the retained replay boundary after
+subscribing to the live queue. It shares references to retained events,
+materializes each event when polled, and releases outstanding references when
+the subscriber disconnects. Live queue lag requests resync only if it leaves a
+gap after the last replayed or delivered sequence. The HTTP adapter encodes the
+same sequence and resync markers as SSE.
+
 ## Transport-neutral native resources
 
 `resources::ResourceSelection`, `Service::apply_resources`,
