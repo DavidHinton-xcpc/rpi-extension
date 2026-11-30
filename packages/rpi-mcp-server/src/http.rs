@@ -573,14 +573,6 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn id_key(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        other => other.to_string(),
-    }
-}
-
 /// Parse one POST body into JSON-RPC frames.
 fn parse_frames(body: &[u8]) -> Result<Vec<Value>, HttpError> {
     let value: Value = serde_json::from_slice(body)
@@ -670,10 +662,10 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
     };
     session.touch();
 
-    let ids: HashSet<String> = frames
+    let ids: HashSet<Value> = frames
         .iter()
         .filter(|frame| is_request(frame))
-        .map(|frame| id_key(&frame["id"]))
+        .map(|frame| frame["id"].clone())
         .collect();
     // A resumed POST replays the retained stream and must NOT execute its body:
     // forwarding first would start a second run and settle the original stream
@@ -736,7 +728,7 @@ fn with_cors(state: &AppState, headers: &HeaderMap, mut response: Response) -> R
 /// Wait for one response per requested id, ignoring unrelated frames.
 async fn gather(
     outbound: &mut broadcast::Receiver<Value>,
-    ids: HashSet<String>,
+    ids: HashSet<Value>,
 ) -> Result<Vec<Value>, String> {
     let mut pending = ids;
     let mut responses = Vec::new();
@@ -756,8 +748,7 @@ async fn gather(
         let Some(id) = frame.get("id") else {
             continue;
         };
-        let key = id_key(id);
-        if pending.remove(&key) {
+        if pending.remove(id) {
             responses.push(frame);
         }
     }
@@ -768,7 +759,7 @@ async fn gather(
 fn spawn_stream(
     stream: Arc<StreamState>,
     mut outbound: broadcast::Receiver<Value>,
-    ids: HashSet<String>,
+    ids: HashSet<Value>,
 ) {
     tokio::spawn(async move {
         let mut pending = ids;
@@ -800,7 +791,7 @@ fn spawn_stream(
             let Some(id) = frame.get("id") else {
                 continue;
             };
-            if pending.remove(&id_key(id)) {
+            if pending.remove(id) {
                 stream.append(frame);
             }
         }
@@ -1403,6 +1394,32 @@ mod tests {
             ]))
             .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn outbound_lag_errors_preserve_request_id_types() {
+        let (sender, receiver) = broadcast::channel(1);
+        sender.send(json!({"id":1,"result":{}})).unwrap();
+        sender.send(json!({"id":2,"result":{}})).unwrap();
+        let stream = StreamState::new();
+        let ids = HashSet::from([json!(7), json!("7")]);
+        spawn_stream(stream.clone(), receiver, ids.clone());
+
+        let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let replies: HashSet<Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|line| {
+                let reply: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(reply["error"]["code"], -32603);
+                reply["id"].clone()
+            })
+            .collect();
+        assert_eq!(replies, ids);
     }
 
     #[test]
