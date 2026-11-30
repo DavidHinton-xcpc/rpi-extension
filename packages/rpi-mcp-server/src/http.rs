@@ -421,12 +421,19 @@ struct SessionSlot(Arc<AtomicUsize>);
 
 impl SessionSlot {
     fn reserve(occupied: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
-        occupied
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < limit).then(|| count + 1)
-            })
-            .ok()?;
-        Some(Self(Arc::clone(occupied)))
+        let mut count = occupied.load(Ordering::Relaxed);
+        while count < limit {
+            match occupied.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self(Arc::clone(occupied))),
+                Err(observed) => count = observed,
+            }
+        }
+        None
     }
 }
 
