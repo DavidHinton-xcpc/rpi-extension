@@ -14,7 +14,8 @@ rpi --node=help
 ```
 
 The built-in discovery node emits one validated `node_ready` JSONL frame on
-stdout and runs until stdin closes or the host stops. Diagnostics go to stderr.
+stdout and runs until piped stdin closes or the host stops. In a terminal, use
+Ctrl+C to stop. Diagnostics go to stderr.
 Its manifest advertises stdio discovery with an empty capability list. The
 plugin opens no network listeners and exposes no Work, tool, or agent RPC.
 Each start generates a fresh owner epoch and reuses the node ID stored in
@@ -29,8 +30,9 @@ The Rust library exposes `NodeHost`, `NodeIdentityStore`, bounded ready-frame
 encoding and decoding, protocol adapter registration, and discovery providers.
 Implement `NodeExtension` and `NodeInstance` to supply domain behavior. Keep
 one `NodeHost` per node and pass its instance to the required protocol adapters.
-Use `default-features = false` when linking the library into another native
-rpi extension so the dependency's plugin ABI exports are disabled.
+Use `default-features = false` for library-only builds. When building several
+plugins together, Cargo can unify the `plugin` feature across their dependencies.
+Other plugins that only need discovery can depend directly on `rpi-node-discovery`.
 
 ## LAN discovery for Rust callers
 

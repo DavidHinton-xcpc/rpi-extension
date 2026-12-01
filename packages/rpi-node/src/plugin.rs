@@ -164,6 +164,14 @@ fn identity_path() -> Result<PathBuf, NodeError> {
 
 async fn serve(node: &NodeHost, stop: &mut watch::Receiver<bool>) -> Result<(), WorkerError> {
     write_stdout(&node.ready_line()?, stop).await?;
+    // The SDK can poll Windows pipes and files, while a console read can block.
+    #[cfg(windows)]
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        if !*stop.borrow() {
+            let _ = stop.changed().await;
+        }
+        return Ok(());
+    }
     loop {
         if *stop.borrow() {
             return Ok(());
