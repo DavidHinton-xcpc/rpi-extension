@@ -197,6 +197,9 @@ pub struct Service {
     /// Live host instances with a settlement watcher already attached. A
     /// reopened session uses a new host and must get its own watcher.
     turn_end_watchers: Arc<std::sync::Mutex<HashMap<usize, TurnEndWatcher>>>,
+    /// Weak handle to this service so watcher tasks can reach it without
+    /// keeping the session map alive. Set once, right after construction.
+    owner: std::sync::OnceLock<std::sync::Weak<Service>>,
     run_timing_cache: Arc<std::sync::Mutex<crate::run_timing::RunTimingCache>>,
     run_timing_workers: Arc<tokio::sync::Semaphore>,
     resource_workers: Arc<tokio::sync::Semaphore>,
@@ -248,6 +251,19 @@ impl Service {
         }
     }
 
+    /// Build a service that already owns a local Host socket.
+    ///
+    /// Retirement fixtures pick their socket path after construction, and
+    /// `Arc::get_mut` cannot rewrite it once the service holds a `Weak` to
+    /// itself, so they build the final shape directly instead.
+    #[cfg(test)]
+    pub(crate) fn new_with_local_host_socket_for_test(
+        config: BackendConfig,
+        socket: PathBuf,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        Self::build(config, Some(socket))
+    }
+
     fn build(
         config: BackendConfig,
         local_host_socket: Option<PathBuf>,
@@ -274,7 +290,7 @@ impl Service {
         )?;
         let registry = Registry::load(config.registry.clone())?;
         let title_generator = title::generator_for(&config);
-        Ok(Arc::new(Self {
+        let service = Arc::new(Self {
             config,
             local_host_socket,
             projects: Arc::new(RwLock::new(projects)),
@@ -288,6 +304,7 @@ impl Service {
             session_lifecycle: Arc::new(Mutex::new(())),
             registry: Arc::new(RwLock::new(registry)),
             turn_end_watchers: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            owner: std::sync::OnceLock::new(),
             run_timing_cache: Arc::new(std::sync::Mutex::new(Default::default())),
             run_timing_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             resource_workers: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -304,7 +321,9 @@ impl Service {
             title_named_compactions: Arc::new(std::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
-        }))
+        });
+        let _ = service.owner.set(Arc::downgrade(&service));
+        Ok(service)
     }
     async fn start_native_session(
         &self,
@@ -468,7 +487,7 @@ impl Service {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        let state = self.clone();
+        let owner = self.owner.get().cloned();
         let registry = Arc::clone(&self.registry);
         let watchers = Arc::clone(&self.turn_end_watchers);
         tokio::spawn(async move {
@@ -490,7 +509,9 @@ impl Service {
                     // Manual `/compact` and threshold compaction both append a
                     // compaction entry before settlement, so one probe covers
                     // both anchors and never invents a third trigger.
-                    state.note_compaction_anchor(&session_id, attached_ms).await;
+                    if let Some(state) = owner.as_ref().and_then(|owner| owner.upgrade()) {
+                        state.note_compaction_anchor(&session_id, attached_ms).await;
+                    }
                 }
                 if observation.closed || observations.changed().await.is_err() {
                     break;

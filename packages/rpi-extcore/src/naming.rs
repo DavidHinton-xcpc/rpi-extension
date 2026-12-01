@@ -336,10 +336,9 @@ fn read_tail(path: &Path) -> Option<CompactionSummary> {
     let body = if start == 0 {
         text.as_ref()
     } else {
-        match text.find('\n') {
-            Some(index) => &text[index + 1..],
-            None => return None,
-        }
+        // A partial tail always starts mid-line, so a record boundary follows.
+        let index = text.find('\n')?;
+        &text[index + 1..]
     };
     for line in body.lines().rev().take(SUMMARY_TAIL_LINES) {
         if !line.contains("\"compaction\"") {
