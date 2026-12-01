@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.1.106](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.101...rpi-web-v0.1.106) - 2026-12-01
+
+### Added
+
+- *(web)* smart session naming at prompt, compact and fork anchors ([#169](https://github.com/pi-rust/rpi-extension/pull/169))
+- *(web)* convert auto-archive setting to a dropdown ([#168](https://github.com/pi-rust/rpi-extension/pull/168))
+
+### Fixed
+
+- *(web)* bound remembered connection-error records ([#183](https://github.com/pi-rust/rpi-extension/pull/183))
+
 ## [0.1.101](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.100...rpi-web-v0.1.101) - 2026-11-30
 
 ### Fixed
