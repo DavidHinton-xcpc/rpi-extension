@@ -247,6 +247,9 @@ installed-extension qualification, Unix native execution or deployment.
   candidate is stopped or detached, and native retains ownership of transcript
   files created during startup.
 - Acceptance acknowledges a command; `agent_end` does not complete a run. `agent_settled` determines the outcome. Reconcile cumulative/final text snapshots before responding to clients.
+- Prompt-based naming anchors use a successful native acknowledgement. A
+  rejected prompt leaves the first naming opportunity available. A registry
+  write failure after acceptance leaves the native command response intact.
 - Subscribe before sending an operation whose events you need, or before
   taking a replay boundary. Core publishes the projected state, replay entry
   and live event in sequence order after acquiring both guards. Cancellation
