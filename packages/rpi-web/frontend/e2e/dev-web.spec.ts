@@ -5498,6 +5498,34 @@ test("an empty snapshot event list still seeds the live event deduplication curs
   expect(cursors[0]).toBe("4");
 });
 
+test("a rejected write is not replayed when the transport fails", async ({
+  page,
+}) => {
+  await mockHost(page);
+  // #301: reads are replayed after a transport failure, writes are not. The
+  // host has no request deduplication, so replaying `prompt` would append a
+  // second turn. This guards the shared retry helper against growing a write
+  // path.
+  let prompts = 0;
+  await page.route(`**/api/v1/sessions/${sessionId}/commands`, (route) => {
+    if ((route.request().postDataJSON() as { type?: string }).type !== "prompt")
+      return route.fallback();
+    prompts += 1;
+    return route.abort("failed");
+  });
+  await page.goto("/");
+  const input = page.getByRole("textbox", {
+    name: "Send a prompt, or type / for commands…",
+  });
+  await expect(input).toBeEnabled();
+  await input.fill("a prompt that never reached the host");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.locator(".error-banner")).toBeVisible();
+  // Give the read backoff (300ms + 600ms) time to fire if writes were retried.
+  await page.waitForTimeout(1500);
+  expect(prompts).toBe(1);
+});
+
 test("a failed snapshot is visible and retry restores history before connecting", async ({
   page,
 }) => {
@@ -9087,6 +9115,77 @@ test("model menu runtime entry uses the weight of an unselected model row", asyn
   expect(runtimeWeight).toBe(await weight(unselected));
   expect(runtimeWeight).toBeLessThanOrEqual(500);
   expect(await weight(selected)).toBeGreaterThan(runtimeWeight);
+});
+
+test("runtime settings section headings stay subordinate to the panel title", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        supportedCommands: [
+          ...capabilities.supportedCommands,
+          "get_available_models",
+          "get_available_thinking_levels",
+          "get_available_tools",
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/sessions/*/commands", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === "get_available_models")
+      return route.fulfill({
+        json: response(
+          {
+            models: [
+              { id: "alpha-id", name: "Model Alpha", provider: "alpha" },
+            ],
+          },
+          body.type,
+        ),
+      });
+    if (body.type === "get_available_thinking_levels")
+      return route.fulfill({
+        json: response({ levels: ["off", "high"] }, body.type),
+      });
+    if (body.type === "get_available_tools")
+      return route.fulfill({
+        json: response(
+          { tools: ["read", "bash"], activeTools: ["read"] },
+          body.type,
+        ),
+      });
+    return route.fallback();
+  });
+  await page.goto("/");
+  await openRuntimeSettings(page);
+
+  // #302: the section headings are navigation labels. Without a rule they
+  // fall back to the user agent's 18.72px/700 h3, which outranks the panel's
+  // own 12px/600 title. They must stay regular weight, no larger than the
+  // title, and carry the muted colour instead of the document's ink.
+  const panel = page.locator("aside.inspector");
+  const metrics = (target: typeof panel) =>
+    target.evaluate((node) => {
+      const style = window.getComputedStyle(node);
+      return {
+        weight: Number(style.fontWeight),
+        size: Number.parseFloat(style.fontSize),
+      };
+    });
+  const headings = panel.locator("h3.panel-heading");
+  await expect(headings.first()).toBeVisible();
+  const count = await headings.count();
+  expect(count).toBeGreaterThan(0);
+  const title = await metrics(panel.locator("h2").first());
+  for (let index = 0; index < count; index += 1) {
+    const section = await metrics(headings.nth(index));
+    expect(section.size).toBeLessThanOrEqual(title.size);
+    expect(section.weight).toBeLessThan(title.weight);
+  }
 });
 
 test("edit tool renders a file diff and powershell renders as a terminal", async ({

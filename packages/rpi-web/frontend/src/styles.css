@@ -3884,6 +3884,18 @@ details[open] > summary:before {
 .inspector .panel-heading {
   margin-top: 18px;
 }
+/* Section headings inside the right-hand panel are navigation labels, not
+   document headings (#302). Splitting runtime settings from session details
+   left these `h3.panel-heading` elements without a typography rule, so they
+   fell back to the user agent's 18.72px/700 — larger and heavier than the
+   panel's own 12px/600 title. Match the muted 12px/500 the Settings dialog
+   uses for the same kind of section row. */
+.inspector h3.panel-heading {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  text-transform: none;
+}
 .inspector .panel-heading:first-child {
   margin-top: 0;
 }

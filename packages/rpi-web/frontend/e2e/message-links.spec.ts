@@ -1131,6 +1131,33 @@ test("PDF links stream bytes into the browser viewer", async ({ page }) => {
   expect(mock.unexpected).toEqual([]);
 });
 
+test("a dropped document read is replayed instead of dead-ending the preview", async ({
+  page,
+}) => {
+  const mock = await host(page, "[Report](docs/report.pdf)", project.path);
+  // #301: the byte routes answer with opaque bodies, so they bypassed the JS
+  // request helper and had no timeout or retry at all. A link that drops
+  // before any answer must be replayed like the JSON reads are.
+  let attempts = 0;
+  await page.route(
+    (url) => url.pathname === `/api/v1/projects/${project.id}/document`,
+    (route) => {
+      attempts += 1;
+      if (attempts === 1) return route.abort("failed");
+      return route.fallback();
+    },
+  );
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Report", exact: true }).click();
+  const dialog = preview(page);
+  await expect(dialog.locator("embed.file-preview-pdf")).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(mock.documents).toEqual([
+    { project: project.id, path: "docs/report.pdf", root: null },
+  ]);
+  expect(mock.unexpected).toEqual([]);
+});
+
 test("an older host offers a local copy instead of a dead end", async ({
   page,
 }) => {

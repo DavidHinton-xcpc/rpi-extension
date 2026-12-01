@@ -577,48 +577,72 @@ async function fetchOnce(
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // Only reads are retried, and only on transport failures (`fetch` rejects
-  // before any server answer, including the read timeout). An `ApiError` is a
-  // definitive server answer; a caller abort must surface immediately.
-  const read = !init?.method || init.method.toUpperCase() === "GET";
+/**
+ * Run one logical request under the read-resilience policy. Reads get the
+ * response timeout and a bounded exponential backoff; everything else runs
+ * once. Only transport failures are retried (`fetch` rejects before any
+ * server answer, including the read timeout). An `ApiError` is a definitive
+ * server answer and a caller abort must surface immediately, so neither is
+ * replayed.
+ */
+async function withReadRetry<T>(
+  read: boolean,
+  signal: AbortSignal | null | undefined,
+  attempt: (timeoutMs: number | undefined) => Promise<T>,
+): Promise<T> {
   const attempts = read ? READ_RETRY_ATTEMPTS : 1;
   let lastCause: unknown = null;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    if (attempt > 1) {
+  for (let index = 1; index <= attempts; index++) {
+    if (index > 1) {
       await new Promise((resolve) =>
-        setTimeout(resolve, READ_RETRY_BASE_DELAY_MS * 2 ** (attempt - 2)),
+        setTimeout(resolve, READ_RETRY_BASE_DELAY_MS * 2 ** (index - 2)),
       );
-      if (init?.signal?.aborted) throw lastCause;
+      if (signal?.aborted) throw lastCause;
     }
     try {
-      const response = await fetchOnce(
-        path,
-        init,
-        read ? READ_TIMEOUT_MS : undefined,
-      );
-      if (response.status === 204) return undefined as T;
-      const value: unknown = await response.json().catch((cause) => {
-        if (init?.signal?.aborted) throw cause;
-        return null;
-      });
-      if (!response.ok) {
-        const error = value as { error?: unknown; code?: unknown } | null;
-        throw new ApiError(
-          typeof error?.error === "string"
-            ? error.error
-            : `HTTP ${response.status}`,
-          response.status,
-          typeof error?.code === "string" ? error.code : undefined,
-        );
-      }
-      return value as T;
+      return await attempt(read ? READ_TIMEOUT_MS : undefined);
     } catch (cause) {
-      if (init?.signal?.aborted || cause instanceof ApiError) throw cause;
+      if (signal?.aborted || cause instanceof ApiError) throw cause;
       lastCause = cause;
     }
   }
   throw lastCause;
+}
+
+/**
+ * A read whose body the caller consumes itself (bytes, blobs, downloads). The
+ * request sits under the same policy as `request()`: a response timeout plus a
+ * bounded backoff, applied only while the answer has not arrived. Error
+ * mapping and body handling stay with the caller, so a server answer (or a
+ * body that turns out unusable) is never replayed.
+ */
+function readBytes(path: string, init: RequestInit | undefined) {
+  return withReadRetry(true, init?.signal, (timeoutMs) =>
+    fetchOnce(path, init, timeoutMs),
+  );
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const read = !init?.method || init.method.toUpperCase() === "GET";
+  return withReadRetry(read, init?.signal, async (timeoutMs) => {
+    const response = await fetchOnce(path, init, timeoutMs);
+    if (response.status === 204) return undefined as T;
+    const value: unknown = await response.json().catch((cause) => {
+      if (init?.signal?.aborted) throw cause;
+      return null;
+    });
+    if (!response.ok) {
+      const error = value as { error?: unknown; code?: unknown } | null;
+      throw new ApiError(
+        typeof error?.error === "string"
+          ? error.error
+          : `HTTP ${response.status}`,
+        response.status,
+        typeof error?.code === "string" ? error.code : undefined,
+      );
+    }
+    return value as T;
+  });
 }
 
 export function sendCommand<T = Record<string, unknown>>(
@@ -837,8 +861,8 @@ export const api = {
   ) => {
     const query = new URLSearchParams({ path });
     if (options.root) query.set("root", options.root);
-    const response = await fetch(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/download?${query}`,
+    const response = await readBytes(
+      `/projects/${encodeURIComponent(projectId)}/download?${query}`,
       {
         signal: options.signal,
         headers: { "x-rpi-web": "1" },
@@ -866,8 +890,8 @@ export const api = {
   ) => {
     const query = new URLSearchParams({ path });
     if (options.root) query.set("root", options.root);
-    const response = await fetch(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/document?${query}`,
+    const response = await readBytes(
+      `/projects/${encodeURIComponent(projectId)}/document?${query}`,
       {
         signal: options.signal,
         headers: { "x-rpi-web": "1" },
@@ -895,8 +919,8 @@ export const api = {
   ) => {
     const query = new URLSearchParams({ path });
     if (options.root) query.set("root", options.root);
-    const response = await fetch(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/image?${query}`,
+    const response = await readBytes(
+      `/projects/${encodeURIComponent(projectId)}/image?${query}`,
       {
         signal: options.signal,
         headers: { "x-rpi-web": "1" },
@@ -1334,10 +1358,9 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
   sessionPreview: (id: string, signal?: AbortSignal) =>
-    request<{ sessionId: string; messages: unknown[]; hasMore: boolean } | undefined>(
-      `/sessions/${id}/preview`,
-      { signal },
-    ),
+    request<
+      { sessionId: string; messages: unknown[]; hasMore: boolean } | undefined
+    >(`/sessions/${id}/preview`, { signal }),
   openSession: (id: string, signal?: AbortSignal) =>
     request<SessionSummary>(`/sessions/${id}/open`, { method: "POST", signal }),
   runtimeState: (id: string, signal?: AbortSignal) =>
