@@ -182,6 +182,12 @@ async fn serve(node: &NodeHost, stop: &mut watch::Receiver<bool>) -> Result<(), 
             Ok(InputLine::Eof) => return Ok(()),
             Ok(InputLine::Pending | InputLine::Line(_)) => {}
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {}
+            // macOS poll reports POLLNVAL for /dev/null, and closed stdin also
+            // has no stream to read. Windows NUL has no pollable input either.
+            #[cfg(unix)]
+            Err(error) if error.raw_os_error() == Some(libc::EBADF) => return Ok(()),
+            #[cfg(windows)]
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => return Ok(()),
             Err(error) => return Err(error.into()),
         }
         tokio::select! {

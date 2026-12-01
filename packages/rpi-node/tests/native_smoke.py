@@ -66,6 +66,10 @@ def main():
         if os.name == "posix":
             check_node([*command, "--node"], root, env, interrupt=True)
         assert json.loads((agent / "node" / "identity.json").read_text())["node_id"] == first["nodeId"]
+        redirected = subprocess.run([*command, "--node"], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=20)
+        assert redirected.returncode == 0, redirected.stderr
+        assert json.loads(redirected.stdout)["type"] == "node_ready", redirected.stdout
         invalid = subprocess.run([*command, "--node=unknown"], cwd=root, env=env, capture_output=True,
                                  text=True, timeout=20)
         assert invalid.returncode == 2, invalid

@@ -2887,6 +2887,7 @@ version = "0.1.2"
 dependencies = [
  "futures-core",
  "futures-util",
+ "libc",
  "rpi-node-core",
  "rpi-node-discovery",
  "rpi-plugin-sdk",
