@@ -2,7 +2,7 @@ use crate::{access::Admission, security::Security};
 use axum::{middleware::from_fn_with_state, Router};
 use rpi_extcore::service::{BackendConfig, Service};
 use rpi_node_core::NodeDiscoveryDocument;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{io::Write, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 mod auth;
@@ -195,7 +195,7 @@ async fn serve_with_native(
             result
         }
         _ = stop => {
-            println!("  Status      Stopping...");
+            let _ = writeln!(std::io::stdout(), "  Status      Stopping...");
             graceful_stop(&state, &shutdown, serving, HTTP_SHUTDOWN_GRACE).await
         }
     };
@@ -204,7 +204,7 @@ async fn serve_with_native(
         let _ = reaper.await;
     }
     result?;
-    println!("  Status      Stopped");
+    let _ = writeln!(std::io::stdout(), "  Status      Stopped");
     Ok(())
 }
 
