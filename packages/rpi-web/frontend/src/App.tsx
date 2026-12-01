@@ -4148,36 +4148,53 @@ export default function App() {
     const controller = new AbortController();
     const clearStaleStats = compactSettlement.current;
     compactSettlement.current = false;
-    void api
-      .runtimeState(sessionId, controller.signal)
-      .then((state) => {
-        if (
-          !controller.signal.aborted &&
-          activeSessionRef.current === sessionId
-        ) {
-          setRuntime(
-            clearStaleStats
-              ? {
-                  ...state,
-                  stats: {
-                    messageCount: 0,
-                    cachedTokens: 0,
-                    uncachedTokens: 0,
-                    totalTokens: 0,
-                    inputTokens: 0,
-                    outputTokens: 0,
-                    cacheWrite: 0,
-                    cacheHitRatio: null,
-                    costTotal: 0,
-                  },
-                }
-              : state,
-          );
-        }
-        if (clearStaleStats) setMessageStats({ sessionId, stats: null });
-      })
-      .catch(() => {});
-    return () => controller.abort();
+    let retry: number | undefined;
+    const applyRuntime = (state: RuntimeState) => {
+      if (controller.signal.aborted || activeSessionRef.current !== sessionId)
+        return;
+      setRuntime(
+        clearStaleStats
+          ? {
+              ...state,
+              stats: {
+                messageCount: 0,
+                cachedTokens: 0,
+                uncachedTokens: 0,
+                totalTokens: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                cacheWrite: 0,
+                cacheHitRatio: null,
+                costTotal: 0,
+              },
+            }
+          : state,
+      );
+      if (clearStaleStats) setMessageStats({ sessionId, stats: null });
+    };
+    // This read can race the native host committing a `/compact`, and the
+    // settlement that follows a failed read is the only one that would recover
+    // it. Without a second attempt the footer keeps the pre-compact cache-hit
+    // and context until an unrelated run settles (#307). One retry only: the
+    // session may also be gone, and a permanent failure must not loop.
+    const readRuntime = (allowRetry: boolean) => {
+      void api
+        .runtimeState(sessionId, controller.signal)
+        .then(applyRuntime)
+        .catch(() => {
+          if (!allowRetry || controller.signal.aborted) return;
+          retry = window.setTimeout(() => {
+            retry = undefined;
+            if (controller.signal.aborted) return;
+            readRuntime(false);
+          }, 1500);
+        });
+    };
+    readRuntime(true);
+    return () => {
+      controller.abort();
+      if (retry !== undefined) window.clearTimeout(retry);
+    };
   }, [refreshSessions, sessionId, settleTick]);
 
   function note(text: string) {

@@ -9456,6 +9456,96 @@ test("automatic compaction resets footer CH and context without a new prompt", a
   await expect(inspector).toContainText("\u2014");
 });
 
+test("a compact settlement retries a transient runtime read (#307)", async ({
+  page,
+}) => {
+  const before = {
+    sessionId,
+    leafId: "leaf-before-compact",
+    context: { tokens: 900_000, window: 1_000_000, percent: 90 },
+    stats: {
+      messageCount: 1,
+      input: 100,
+      output: 252,
+      cacheRead: 20,
+      cacheWrite: 0,
+      totalTokens: 352,
+      cachedTokens: 20,
+      uncachedTokens: 80,
+      cost: 0.01,
+      costTotal: 0.01,
+    },
+  };
+  const after = {
+    ...before,
+    leafId: "leaf-after-compact",
+    context: { tokens: 12_000, window: 1_000_000, percent: 1.2 },
+  };
+  await mockHost(page);
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        supportedCommands: [...capabilities.supportedCommands, "compact"],
+      },
+    }),
+  );
+  let compacted = false;
+  let settled = false;
+  // The first read after the compaction settlement fails while the native host
+  // is still committing it; only the retry may apply the compacted context.
+  let failNextRead = false;
+  let releaseSse!: () => void;
+  const sseReady = new Promise<void>((resolve) => {
+    releaseSse = resolve;
+  });
+  await page.route(`**/api/v1/sessions/${sessionId}/commands`, (route) => {
+    const { type } = route.request().postDataJSON();
+    if (type === "get_state") {
+      if (failNextRead) {
+        failNextRead = false;
+        return route.fulfill({ status: 503, json: { error: "compacting" } });
+      }
+      return route.fulfill({
+        json: response(compacted ? after : before, type),
+      });
+    }
+    if (type === "get_stats")
+      return route.fulfill({ json: response(before.stats, type) });
+    return route.fallback();
+  });
+  await page.route(
+    `**/api/v1/sessions/${sessionId}/events?*`,
+    async (route) => {
+      await sseReady;
+      compacted = true;
+      settled = true;
+      failNextRead = true;
+      return route.fulfill({
+        contentType: "text/event-stream",
+        body: 'id: 5\nevent: agent_settled\ndata: {"type":"agent_settled","runId":"compact-run","outcome":"compacted","summary":"Conversation compacted"}\n\n',
+      });
+    },
+  );
+  await page.goto("/");
+
+  const metrics = page.locator(".composer-metrics");
+  await expect(
+    metrics.getByLabel("Context: 900k / 1.0M", { exact: true }),
+  ).toBeVisible();
+  releaseSse();
+  await expect.poll(() => settled).toBe(true);
+
+  // The settlement read failed; the bounded retry still lands the compacted
+  // context without waiting for another run to settle.
+  await expect(
+    metrics.getByLabel("Context: 12k / 1.0M", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    metrics.getByLabel("Cache hit: \u2014", { exact: true }),
+  ).toBeVisible();
+});
+
 test("mobile composer footer keeps model picker usable beside session metrics", async ({
   page,
 }) => {
