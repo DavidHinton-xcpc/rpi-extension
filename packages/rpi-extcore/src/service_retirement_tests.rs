@@ -531,12 +531,11 @@ async fn local_host_shutdown_persists_correlated_settlement_received_after_write
     use std::os::unix::fs::PermissionsExt;
     use tokio::{io::AsyncWriteExt, net::UnixListener};
 
-    let mut f = Fixture::new().await;
     let socket_dir = tempfile::Builder::new().prefix("rh").tempdir().unwrap();
     std::fs::set_permissions(socket_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket_path = socket_dir.path().join("rpc.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
-    Arc::get_mut(&mut f.service).unwrap().local_host_socket = Some(socket_path);
+    let f = Fixture::with_local_host_socket(socket_path).await;
     let id = f.id.clone();
     let native = tokio::spawn(async move {
         let mut socket = BufReader::new(listener.accept().await.unwrap().0);
