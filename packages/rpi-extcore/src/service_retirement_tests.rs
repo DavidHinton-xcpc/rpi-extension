@@ -14,7 +14,8 @@ impl Fixture {
 
     /// Retirement cases that need a local Host pick their socket path first:
     /// the service holds a `Weak` to itself, so the field cannot be rewritten
-    /// through `Arc::get_mut` afterwards.
+    /// through `Arc::get_mut` afterwards. Local Host sockets are Unix-only.
+    #[cfg(unix)]
     async fn with_local_host_socket(socket: PathBuf) -> Self {
         Self::build(Some(socket)).await
     }
