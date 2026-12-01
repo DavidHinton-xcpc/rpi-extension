@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-web"
-version = "0.1.101"
+version = "0.1.106-preview"
 dependencies = [
  "axum",
  "rpi-httpcore",
