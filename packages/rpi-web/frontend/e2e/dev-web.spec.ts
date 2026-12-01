@@ -19247,7 +19247,7 @@ test("changing auto-archive settings never re-runs startup or moves the chat", a
   expect(sessionMutations).toEqual(afterStartup);
 });
 
-test("settings describe a service that turned smart names off", async ({
+test("settings describe the default service with smart names off", async ({
   page,
 }) => {
   await page.addInitScript(() => {

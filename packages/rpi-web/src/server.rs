@@ -29,6 +29,9 @@ pub struct AppConfig {
     /// Idle timeout for live native hosts, in seconds. Zero/None disables it.
     pub session_timeout_seconds: Option<u64>,
     /// Ask a bounded native child for smart session names.
+    ///
+    /// Off by default: each name is one extra model call, so enabling it is an
+    /// explicit choice through `autoName: true` or `--auto-name`.
     pub auto_name: bool,
 }
 
@@ -47,7 +50,7 @@ impl Default for AppConfig {
             local_host_socket: None,
             registry: rpi_httpcore::config::default_registry_path(),
             session_timeout_seconds: Some(30 * 60),
-            auto_name: true,
+            auto_name: false,
         }
     }
 }

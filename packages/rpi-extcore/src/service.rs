@@ -134,7 +134,8 @@ pub struct BackendConfig {
     /// Where the bridge remembers session ids across restarts.
     pub registry: PathBuf,
     /// Ask a bounded native child for a short session name at each naming
-    /// anchor. The prompt-derived placeholder is written either way.
+    /// anchor. The prompt-derived placeholder is written either way, and this
+    /// stays off unless a caller opts in: every name is one extra model call.
     pub auto_names: bool,
     /// Test/adapter seam for the naming call. `None` uses one `rpi --print`
     /// child per anchor. Retained even when `auto_names` is false so a caller
@@ -168,7 +169,7 @@ impl Default for BackendConfig {
             rpi_bin: PathBuf::from("rpi"),
             session_dir: None,
             registry: crate::registry::default_path(),
-            auto_names: true,
+            auto_names: false,
             title_generator: None,
         }
     }

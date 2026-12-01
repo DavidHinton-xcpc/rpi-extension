@@ -72,13 +72,16 @@ fn append_service_flags(host: Host, args: &mut Vec<String>) {
         flag_value(host, "port"),
         flag_value(host, "session-timeout"),
     ));
-    // An unregistered host flag is boolean true (or a value string), so this
-    // forwards the opt-out without ever inventing it.
-    if host
-        .flag("no-auto-name")
-        .is_some_and(|value| enabled(Some(&value)))
-    {
-        args.push("--no-auto-name".into());
+    // Naming is opt-in, so both directions must be forwarded: `--auto-name`
+    // turns it on for this run and `--no-auto-name` overrides an enabled
+    // `web.json`. An unregistered host flag is boolean true, never invented.
+    for (flag, forwarded) in [
+        ("auto-name", "--auto-name"),
+        ("no-auto-name", "--no-auto-name"),
+    ] {
+        if host.flag(flag).is_some_and(|value| enabled(Some(&value))) {
+            args.push(forwarded.into());
+        }
     }
     if let Some(area) = host.flag("host-area").filter(|value| enabled(Some(value))) {
         args.push("--host-area".into());
@@ -331,9 +334,15 @@ fn register(api: &PluginApi) -> i32 {
             ),
         );
         let _ = register_flag(
+            StbStringRef::from_str("auto-name"),
+            StbStringRef::from_str(
+                "Let a model name chats (overrides web.json), used with --webserver",
+            ),
+        );
+        let _ = register_flag(
             StbStringRef::from_str("no-auto-name"),
             StbStringRef::from_str(
-                "Disable smart session names (overrides web.json), used with --webserver",
+                "Keep prompt placeholders instead of model names (overrides web.json), used with --webserver",
             ),
         );
     }
@@ -503,17 +512,25 @@ mod tests {
     }
 
     #[test]
-    fn the_host_flag_disables_smart_names_for_the_web_service() {
-        // `--no-auto-name` is registered by this plugin, so the host keeps the
-        // value here; the service reads the same opt-out from its own config.
+    fn smart_names_stay_opt_in_from_the_host_flag() {
         for value in [json!(true), json!("true")] {
             assert!(enabled(Some(&value)), "{value}");
         }
         for value in [json!(false), json!("false"), json!(""), json!(null)] {
             assert!(!enabled(Some(&value)), "{value}");
         }
+        // Both flags parse, and the default stays off.
+        let Launch::Run(config) = crate::config::from_args(["--auto-name".to_string()]).unwrap()
+        else {
+            panic!("expected a run launch")
+        };
+        assert!(config.auto_name);
         let Launch::Run(config) = crate::config::from_args(["--no-auto-name".to_string()]).unwrap()
         else {
+            panic!("expected a run launch")
+        };
+        assert!(!config.auto_name);
+        let Launch::Run(config) = crate::config::from_args(Vec::<String>::new()).unwrap() else {
             panic!("expected a run launch")
         };
         assert!(!config.auto_name);

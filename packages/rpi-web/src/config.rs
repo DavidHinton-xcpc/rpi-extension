@@ -10,7 +10,7 @@ pub const HELP: &str = "rpi-web [--config PATH] [--init]
        [--project PATH] [--rpi-bin PATH] [--bind IP] [--port N]
        [--add-project PATH]... [--projects-root PATH] [--assets PATH]
        [--session-dir PATH] [--registry PATH] [--session-timeout SECONDS]
-       [--no-auto-name] [--host-area [NAME]] [--version]
+       [--auto-name | --no-auto-name] [--host-area [NAME]] [--version]
 
 Reads ~/.rpi/agent/web.json ($RPI_CODING_AGENT_DIR/web.json), then
 <startup-project>/.rpi/web.json. A legacy ~/.rpi/web.json is read first and
@@ -21,7 +21,9 @@ Paths in JSON are relative to the config file; a bare rpiBin uses PATH.
 --host-area joins the native default area, or NAME if specified (macOS).
 Use hostArea: true or hostArea: \"NAME\" in web.json. Use false for ordinary sessions.
 Set localHostSocket and sessionDir in web.json to use a local Host for every session.
---no-auto-name keeps the prompt placeholder instead of asking a model for a chat name.";
+--auto-name lets a model name each chat at its first prompt, a compaction, or a
+fork's first prompt; it is off by default because every name is one model call.
+--no-auto-name states the default explicitly.";
 
 pub const AGENT_DIR_ENV: &str = "RPI_CODING_AGENT_DIR";
 
@@ -263,6 +265,7 @@ fn configure_with_agent(
                     HostArea::Default(true)
                 });
             }
+            "--auto-name" => cli.auto_name = Some(true),
             "--no-auto-name" => cli.auto_name = Some(false),
             _ => {
                 if ![
@@ -351,7 +354,8 @@ fn configure_with_agent(
             }),
             session_timeout_seconds: (config.session_timeout_seconds != Some(30 * 60))
                 .then_some(config.session_timeout_seconds.unwrap_or_default()),
-            auto_name: (!config.auto_name).then_some(false),
+            // Off is the default, so only an explicit opt-in needs recording.
+            auto_name: config.auto_name.then_some(true),
         };
         std::fs::create_dir_all(file.parent().ok_or("config requires a parent directory")?)
             .map_err(|e| format!("{}: {e}", file.display()))?;
@@ -502,13 +506,16 @@ mod tests {
     }
 
     #[test]
-    fn smart_names_default_on_and_can_be_turned_off() {
+    fn smart_names_are_off_by_default_and_opt_in_from_json_or_the_flag() {
         let f = Fixture::new();
-        assert!(f.run(&[]).auto_name);
-        f.write("work/.rpi/web.json", r#"{"autoName":false}"#);
+        // Naming spends a model call, so the service must not do it by default.
         assert!(!f.run(&[]).auto_name);
-        // The flag always wins over JSON, regardless of ordering.
-        assert!(f.run(&["--no-auto-name"]).auto_name == false);
+        f.write("work/.rpi/web.json", r#"{"autoName":true}"#);
+        assert!(f.run(&[]).auto_name);
+        // The flag wins over JSON in both directions.
+        assert!(!f.run(&["--no-auto-name"]).auto_name);
+        f.write("work/.rpi/web.json", r#"{"autoName":false}"#);
+        assert!(f.run(&["--auto-name"]).auto_name);
     }
 
     #[test]
