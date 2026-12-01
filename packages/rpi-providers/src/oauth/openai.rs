@@ -108,15 +108,26 @@ fn device_id(dir: &Path) -> io::Result<Uuid> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error),
     }
-    fs::create_dir_all(dir)?;
-    let id = Uuid::new_v4();
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(file, "{id}")?;
-    match file.persist_noclobber(&path) {
-        Ok(_) => Ok(id),
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => read_device_id(&path),
-        Err(error) => Err(error.error),
-    }
+    let dir = dir.to_owned();
+    // tempfile seeds a thread-local RNG through std::thread::current(). Join the
+    // worker so its thread-local destructors run before the host can unload the DLL.
+    std::thread::Builder::new()
+        .name("rpi-openai-device-id".into())
+        .spawn(move || {
+            fs::create_dir_all(&dir)?;
+            let id = Uuid::new_v4();
+            let mut file = tempfile::NamedTempFile::new_in(dir)?;
+            writeln!(file, "{id}")?;
+            match file.persist_noclobber(&path) {
+                Ok(_) => Ok(id),
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    read_device_id(&path)
+                }
+                Err(error) => Err(error.error),
+            }
+        })?
+        .join()
+        .map_err(|_| io::Error::other("device ID worker stopped"))?
 }
 
 struct Callback {
