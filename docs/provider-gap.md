@@ -23,13 +23,14 @@ PY
 
 ## What the extension ships today
 
-One dynamic library (`rpi-providers`, SDK pinned to `=0.8.3`), six providers,
-14 catalog entries:
+One dynamic library (`rpi-providers`, SDK pinned to `=0.8.3`), seven providers,
+47 catalog entries:
 
 | provider | models | wire API | auth | implementation |
 | --- | --- | --- | --- | --- |
 | `deepseek` | 2 | `openai-completions` | `DEEPSEEK_API_KEY` | SDK protocol + DeepSeek compat defaults |
-| `openrouter` | 1 (`openrouter/auto`) | `openai-completions` | `OPENROUTER_API_KEY` | SDK protocol + referer/title headers |
+| `openrouter` | 1 (`openrouter/auto`) | `openai-completions` | `OPENROUTER_API_KEY` or browser authorization | SDK protocol + referer/title headers |
+| `opencode-go` | 33 chat models | `openai-completions` | `OPENCODE_API_KEY` or browser authorization | SDK protocol + session routing header |
 | `llama-cpp` | 1 (`local`) | `openai-completions` | optional | local server + `/v1/models` management |
 | `proxy` | 1 (`default`) | `openai-completions` | optional | generic OpenAI-compatible proxy |
 | `antigravity` | 6 | `google-generative-ai` (Cloud Code Assist envelope) | OAuth only | own conversion, SSE, project discovery |
@@ -38,8 +39,8 @@ One dynamic library (`rpi-providers`, SDK pinned to `=0.8.3`), six providers,
 The host core already implements three wire protocols without any extension:
 `anthropic-messages`, `openai-completions`, `openai-responses`
 (`rpi_ai::providers`), plus a built-in catalog of 7 Claude and 1 GPT model.
-Everything else in the table above is either the SDK bridge or extension-owned
-protocol work.
+The extension also registers ChatGPT subscription OAuth for the host's built-in
+`openai` provider.
 
 ## Upstream baseline (pi-ai 1.6.0)
 
@@ -67,13 +68,12 @@ Cloud-credential providers (3) live outside the API-key/OAuth split:
 Two host rules shape this bucket. `ExtensionSnapshot::provider_manifest` returns
 a manifest only for an id that also registered an implementation, and
 `manifests_from_session` iterates that registered list — a declaration alone is
-invisible. Once an id is registered, `RuntimeFactories::configure_with_oauth`
-resolves it through the host protocol factory, so the registration only has to
-delegate to the built-in protocol; no per-vendor request or stream code is
-needed. In practice: one catalog entry plus a shared passthrough factory per
-wire API (`completions` already exists in the SDK; `responses` and
-`anthropic-messages` need a short wrapper over the public `rpi_ai::providers`
-types).
+invisible. `RuntimeFactories::configure_with_oauth` prefers the extension factory
+registered for the provider and API, and falls back to the host protocol factory
+when there is no match. For models that only need the built-in wire behavior,
+the extension factory can delegate to the SDK. The SDK has a `completions`
+bridge, and `responses` and `anthropic-messages` can use wrappers around the
+public `rpi_ai::providers` types.
 
 | provider | models | wire API | env |
 | --- | --- | --- | --- |
@@ -126,7 +126,7 @@ Three import constraints apply to this bucket:
 | protocol | upstream providers | entries | notes |
 | --- | --- | --- | --- |
 | `bedrock-converse-stream` | `amazon-bedrock` | 208 | AWS SigV4 + credential chain; largest single port |
-| `google-generative-ai` | `google` (26), `opencode` (9), `opencode-go` (1) | 26+ | Antigravity's Gemini conversion is Cloud Code Assist specific, not reusable as-is |
+| `google-generative-ai` | `google` (26), `opencode` (9) | 35 | Antigravity's Gemini conversion uses the Cloud Code Assist envelope |
 | `google-vertex` | `google-vertex` | 17 | GCP credentials on top of a Vertex request shape |
 | `azure-openai-responses` | `azure` | 47 | deployment names, endpoint config, one `openai-completions` entry |
 | `mistral-conversations` | `mistral` | 34 | native chat protocol, 9-char tool-call ids |
@@ -141,21 +141,23 @@ Three import constraints apply to this bucket:
 
 | missing | providers | shape |
 | --- | --- | --- |
-| OAuth (9 upstream flows) | `anthropic`, `github-copilot`, `kimi-coding`, `meta`, `openai`, `openrouter`, `radius`, `xai` | 4x device code, 3x loopback callback + manual paste, 2 overlap |
+| OAuth | `github-copilot`, `kimi-coding`, `meta`, `radius`, `xai` | Device-code and browser authorization flows |
 | AWS credentials | `amazon-bedrock` | credential chain, named profile, bearer token |
 | GCP credentials | `google-vertex` | API key, ADC, service-account file |
 | Azure configuration | `azure` | endpoint, deployment, `api-version`, key or Entra token |
 | Cloudflare account scoping | `cloudflare-ai-gateway`, `cloudflare-workers-ai` | account id + gateway name folded into the base URL |
 | Dynamic model filtering | `github-copilot` | catalog filtered by `availableModelIds` carried in the OAuth credential |
 
-The extension currently registers two OAuth providers (`antigravity`,
-`openai-codex`), both PKCE + paste. The host OAuth ABI exposes
-`begin`/`exchange`/`refresh`/`revoke` actions and an `interaction` response, so a
-device-code flow has to poll inside `exchange`, and the upstream loopback
-callback server cannot be reached through a tunnel — the paste form is the only
-portable shape. `github-copilot` additionally exchanges a GitHub token for a
-Copilot token and derives the API base URL from `proxy-ep`, neither of which the
-host models.
+The extension registers five OAuth providers. `antigravity`, `openai-codex`,
+and `openai` use PKCE with manual paste. `openrouter` exchanges the displayed
+code for an API key. `opencode-go` checks device authorization after the user
+confirms and respects the server's polling interval. `github-copilot` also
+needs to exchange a GitHub token for a Copilot token and derive its API base
+URL from `proxy-ep`.
+
+Anthropic limits Claude subscription OAuth to its native apps. The host
+continues to support Anthropic's API-key authentication.
+[Anthropic authentication terms](https://code.claude.com/docs/en/legal-and-compliance)
 
 ## Gap D — host/ABI structural gaps
 
@@ -170,7 +172,7 @@ providers without them means inventing per-API provider ids.
    filters models to `m.api == selected_api`
    (`crates/rpi-runtime/src/provider.rs`). A vendor that ships models on several
    APIs — `fireworks` (27), `cloudflare-ai-gateway` (63), `opencode` (86),
-   `opencode-go` (33), `github-copilot` (36), `vercel-ai-gateway` (332),
+   `github-copilot` (36), `vercel-ai-gateway` (332),
    `openrouter` (535 across four APIs) — cannot be declared faithfully today.
 2. **No dynamic catalog refresh.** Upstream providers expose `getModels()` /
    `refreshModels()` and persist results; the plugin ABI only declares a static
@@ -189,8 +191,7 @@ providers without them means inventing per-API provider ids.
 ## Gap E — depth of the providers that do exist
 
 - `openrouter`: 1 of 535 entries (missing 397 `openai-completions`, 20
-  `anthropic-messages`, 74 images, 44 classifiers). Also missing upstream's
-  OAuth login.
+  `anthropic-messages`, 74 images, 44 classifiers). Browser authorization uses OpenRouter's copy-code flow.
 - `openai-codex`: 3 of 10 entries, and none of the upstream `compat` flags
   (`supportsOpenAIGrammarTools`, `supportsToolSearch`, `supportsAdditionalTools`).
   The README already states `compat`/`inputLimits` were not ported.
@@ -198,37 +199,37 @@ providers without them means inventing per-API provider ids.
   `api.deepseek.com/v1`).
 - `antigravity`: no longer present upstream in 1.6.0; it is extension-only and
   should stay.
-- All four OpenAI-compatible providers wrap the SDK `completions` bridge
-  themselves. That code is only required for provider-specific request shaping
-  (DeepSeek compat, OpenRouter headers); a catalog-only provider needs none.
+- `opencode-go` routes all 33 pinned chat models through Console's shared
+  Chat Completions endpoint. Console translates across the models' native APIs.
+  The extension ships a static catalog and sends `x-opencode-session` for
+  routing. [OpenCode Console base URLs](https://opencode.ai/docs/console/harnesses/#base-urls)
 
 ## Suggested port order
 
 1. **P0 — catalog batch (Gap A).** 27 ids / ~635 entries, no new protocol and no
-   host change: 11 ids / 135 entries ride the SDK `completions` bridge, the rest
+   host change: 11 ids / 133 entries ride the SDK `completions` bridge, the rest
    need the two extra passthrough factories. Acceptance: `rpi --list-models`
    shows every provider once, `auth check` stays provider-scoped, no
    cross-provider key reuse, an offline bundle test asserts the declarations and
    that a `thinkingFormat` outside `openai`/`deepseek` never ships.
-2. **P1 — auth (Gap C).** `xai`, `meta`, `kimi-coding` device code and
-   `anthropic`/`openrouter` PKCE paste. `anthropic` also lifts the core catalog
-   from 7 to 18 models. Acceptance: login/refresh/logout against loopback
-   fixtures, token redaction in errors, credential isolation per provider.
+2. **P1 — auth (Gap C).** `xai`, `meta`, and `kimi-coding` device-code login.
+   Check login, refresh and logout with local fixtures. Check that error messages
+   exclude tokens and each provider uses its own credential.
 3. **P2 — protocols (Gap B, cheap half).** `google-generative-ai` (standard
    endpoint, sharing Antigravity's event mapping but not its envelope),
    `mistral-conversations`, `azure-openai-responses`.
 4. **P3 — protocols + cloud credentials.** `bedrock-converse-stream`,
    `google-vertex`. Largest surface, no shortcut around credential plumbing.
 5. **Deferred until Gap D-1..D-3 land:** `radius`/`pi-messages`,
-   `typesafe-system-one`, `opencode*`, `cloudflare-*`, image generation, and the
+   `typesafe-system-one`, `opencode`, `cloudflare-*`, image generation, and the
    multi-API parts of providers that are otherwise ported.
 
 ## Risks and open questions
 
 - Growing the catalog to ~600 entries needs a check on `rpi --list-models` and
   TUI selector cost, dedupe behavior, and diagnostics volume before landing.
-- Device-code OAuth inside the host's `exchange` action must be verified against
-  the cancellable control path; only the paste flow is proven in this package.
+- A future device-code flow that polls in a single `exchange` call needs to verify
+  cancellation against the host's cancellable OAuth control path.
 - Split provider ids (`github-copilot-anthropic`, …) would leak into
   `models.json`, credential isolation and docs. Prefer fixing Gap D-1 over
   shimming ids.
