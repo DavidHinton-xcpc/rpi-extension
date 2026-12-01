@@ -95,6 +95,37 @@ async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
     }));
 }
 
+#[tokio::test]
+async fn oauth_attempt_is_bound_to_its_library_registration() {
+    use rpi_extensions::request_oauth;
+    use serde_json::json;
+
+    let (first, _) = load();
+    let (second, _) = load();
+    let first = first.snapshot_arc().expect("first bundle loaded");
+    let second = second.snapshot_arc().expect("second bundle loaded");
+    let agent = tempfile::tempdir().unwrap();
+    let previous = std::env::var_os("RPI_CODING_AGENT_DIR");
+    std::env::set_var("RPI_CODING_AGENT_DIR", agent.path());
+    let begin = request_oauth(&first, "openai", "begin", json!({}));
+    if let Some(previous) = previous {
+        std::env::set_var("RPI_CODING_AGENT_DIR", previous);
+    } else {
+        std::env::remove_var("RPI_CODING_AGENT_DIR");
+    }
+    assert_eq!(begin.unwrap()["kind"], "interaction");
+
+    // A fabricated state guarantees exchange uses no network, even if state is shared.
+    let error = request_oauth(
+        &second,
+        "openai",
+        "exchange",
+        json!({"value": "http://127.0.0.1:1455/auth/callback?code=fixture&state=invalid&client_id=fixture"}),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Start a new OAuth login first"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn simultaneous_requests_use_each_providers_own_factory_and_credentials() {
     let (_session, providers) = load();

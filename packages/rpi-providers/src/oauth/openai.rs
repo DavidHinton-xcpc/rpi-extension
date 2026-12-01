@@ -49,14 +49,14 @@ pub(super) fn action(
 
 fn begin(pending: &Mutex<Option<Pending>>) -> Result<Value, String> {
     let device = device_id(&agent_dir()?).map_err(|error| format!("ChatGPT device ID: {error}"))?;
-    let pending = Pending {
+    let login = Pending {
         login: Login::new()?,
         state: random_value()?,
     };
-    let url = authorize_url(device, &pending, &random_value()?);
+    let url = authorize_url(device, &login, &random_value()?);
     *pending
         .lock()
-        .map_err(|_| "OpenAI OAuth login state unavailable")? = Some(pending);
+        .map_err(|_| "OpenAI OAuth login state unavailable")? = Some(login);
     Ok(interaction(
         "Sign in with ChatGPT",
         &url,
