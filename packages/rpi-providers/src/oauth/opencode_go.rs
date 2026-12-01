@@ -17,7 +17,7 @@ const JSON: &str = "application/json";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const SLOW_DOWN: Duration = Duration::from_secs(5);
 
-struct DeviceLogin {
+pub(super) struct DeviceLogin {
     device_code: String,
     user_code: String,
     url: Url,
@@ -26,19 +26,18 @@ struct DeviceLogin {
     interval: Duration,
 }
 
-static PENDING: Mutex<Option<DeviceLogin>> = Mutex::new(None);
-
-pub(super) fn action(action: &str, input: &Value) -> Result<Value, String> {
+pub(super) fn action(
+    pending: &Mutex<Option<DeviceLogin>>,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
     match action {
-        "begin" => begin(&PENDING, DEVICE_URL),
-        "exchange"
-            if input["value"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case("yes")) =>
-        {
-            exchange(&PENDING, TOKEN_URL)
-        }
-        "exchange" => Err("Confirm authorization with yes, or restart OpenCode Go sign-in".into()),
+        "begin" => begin(pending, DEVICE_URL),
+        "exchange" => exchange(
+            pending,
+            input["value"].as_str().unwrap_or_default(),
+            TOKEN_URL,
+        ),
         "refresh" => refresh(&input["credential"], TOKEN_URL),
         "revoke" => Ok(envelope("success", json!({}))),
         _ => Err("Unknown OpenCode Go OAuth action".into()),
@@ -96,7 +95,7 @@ impl DeviceLogin {
             "Sign in to OpenCode Go",
             &self.url,
             &format!(
-                "{status} Confirm code {} in Console, select a Go workspace, then type yes here.",
+                "{status} Confirm code {} in Console, select a Go workspace, then paste the same code here.",
                 self.user_code
             ),
         )
@@ -122,13 +121,20 @@ fn begin(pending: &Mutex<Option<DeviceLogin>>, device_url: &str) -> Result<Value
 
 /// The host waits for stdin before `exchange`. One eligible poll per submission keeps that
 /// callback bounded. Unfinished approvals return another interaction with the same code.
-fn exchange(pending: &Mutex<Option<DeviceLogin>>, token_url: &str) -> Result<Value, String> {
+fn exchange(
+    pending: &Mutex<Option<DeviceLogin>>,
+    user_code: &str,
+    token_url: &str,
+) -> Result<Value, String> {
     let mut pending = pending
         .lock()
         .map_err(|_| "OpenCode OAuth login state unavailable")?;
     let login = pending
         .as_mut()
         .ok_or("Start a new OpenCode Go sign-in first")?;
+    if !login.user_code.eq_ignore_ascii_case(user_code.trim()) {
+        return Err("Enter the OpenCode verification code shown for this sign-in".into());
+    }
     let now = Instant::now();
     if now >= login.deadline {
         *pending = None;

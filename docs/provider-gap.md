@@ -23,7 +23,7 @@ PY
 
 ## What the extension ships today
 
-One dynamic library (`rpi-providers`, SDK pinned to `=0.8.3`), seven providers,
+One dynamic library (`rpi-providers`, SDK pinned to `=0.31.0`), seven providers,
 47 catalog entries:
 
 | provider | models | wire API | auth | implementation |
@@ -38,7 +38,8 @@ One dynamic library (`rpi-providers`, SDK pinned to `=0.8.3`), seven providers,
 
 The host core already implements three wire protocols without any extension:
 `anthropic-messages`, `openai-completions`, `openai-responses`
-(`rpi_ai::providers`), plus a built-in catalog of 7 Claude and 1 GPT model.
+(`rpi_ai::providers`). The built-in catalog includes 7 Claude models,
+1 GPT model and 2 Magpie routes.
 The extension also registers ChatGPT subscription OAuth for the host's built-in
 `openai` provider.
 
@@ -181,7 +182,7 @@ providers without them means inventing per-API provider ids.
    carry `type: chat|image|classifier`, `inputLimits`, and compat flags such as
    `supportsToolSearch`, `supportsAdditionalTools`, `supportsMidConvoSystemMessages`.
    `rpi_ai::Model` has no `type`/`inputLimits`, and
-   `StreamingProtocolCompat` models a smaller compat set, so a faithful catalog
+   `StreamingProtocolCompat` covers a smaller set of flags, so a faithful catalog
    import loses information.
 4. **No models.dev pipeline.** Upstream generates catalogs with
    `catalog/generate.ts --strict`; this package hand-maintains `catalog.json`.

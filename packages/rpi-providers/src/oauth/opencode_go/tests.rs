@@ -49,7 +49,11 @@ fn poll_respects_interval_resumes_and_refreshes_rotated_credentials() {
     let pending = Mutex::new(Some(
         DeviceLogin::from_response(&device_response(), now).unwrap(),
     ));
-    assert_eq!(exchange(&pending, "unused").unwrap()["kind"], "interaction");
+    assert!(exchange(&pending, "WXYZ-1234", "unused").is_err());
+    assert_eq!(
+        exchange(&pending, "abcd-efgh", "unused").unwrap()["kind"],
+        "interaction"
+    );
     let (url, worker) = server_with_status("400 Bad Request", |request| {
         check_request(
             request,
@@ -58,7 +62,7 @@ fn poll_respects_interval_resumes_and_refreshes_rotated_credentials() {
         json!({"error": "slow_down", "message": "secret-fixture"})
     });
     pending.lock().unwrap().as_mut().unwrap().next_poll = now;
-    let result = exchange(&pending, &url).unwrap();
+    let result = exchange(&pending, "ABCD-EFGH", &url).unwrap();
     assert_eq!(result["kind"], "interaction");
     assert!(!result.to_string().contains("secret-fixture"));
     assert_eq!(
@@ -75,7 +79,7 @@ fn poll_respects_interval_resumes_and_refreshes_rotated_credentials() {
         json!({"access_token": "issued-access", "refresh_token": "issued-refresh", "expires_in": 3600})
     });
     pending.lock().unwrap().as_mut().unwrap().next_poll = now;
-    let result = exchange(&pending, &url).unwrap();
+    let result = exchange(&pending, "ABCD-EFGH", &url).unwrap();
     assert_eq!(result["payload"]["access"], "issued-access");
     assert!(pending.lock().unwrap().is_none());
     worker.join().unwrap();

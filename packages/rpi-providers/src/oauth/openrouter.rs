@@ -6,14 +6,17 @@ use url::Url;
 
 const AUTHORIZE_URL: &str = "https://openrouter.ai/auth";
 const TOKEN_URL: &str = "https://openrouter.ai/api/v1/auth/keys";
-static PENDING: Mutex<Option<Login>> = Mutex::new(None);
 
-pub(super) fn action(action: &str, input: &Value) -> Result<Value, String> {
+pub(super) fn action(
+    pending: &Mutex<Option<Login>>,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
     match action {
-        "begin" => begin(),
+        "begin" => begin(pending),
         "exchange" => exchange(
             input["value"].as_str().unwrap_or_default(),
-            &PENDING,
+            pending,
             TOKEN_URL,
         ),
         "refresh" => Err("OpenRouter issues an API key. Sign in again to create a new key.".into()),
@@ -23,7 +26,7 @@ pub(super) fn action(action: &str, input: &Value) -> Result<Value, String> {
     }
 }
 
-fn begin() -> Result<Value, String> {
+fn begin(pending: &Mutex<Option<Login>>) -> Result<Value, String> {
     let login = Login::new()?;
     let mut url = Url::parse(AUTHORIZE_URL).expect("static authorize URL");
     url.query_pairs_mut().extend_pairs([
@@ -31,7 +34,7 @@ fn begin() -> Result<Value, String> {
         ("code_challenge_method", "S256"),
         ("key_label", "rpi"),
     ]);
-    *PENDING
+    *pending
         .lock()
         .map_err(|_| "OpenRouter OAuth login state unavailable")? = Some(login);
     Ok(interaction(

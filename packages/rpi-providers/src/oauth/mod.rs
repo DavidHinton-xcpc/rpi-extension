@@ -6,7 +6,7 @@ mod openrouter;
 mod tests;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rpi_plugin_sdk::{callbacks::free_string, StbString, StbStringRef};
+use rpi_plugin_sdk::{callbacks::free_string, StbStringRef};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,9 +19,34 @@ const LOGIN_TTL: Duration = Duration::from_secs(10 * 60);
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
 
+#[derive(Default)]
+struct State {
+    openai: Mutex<Option<openai::Pending>>,
+    openrouter: Mutex<Option<Login>>,
+    opencode_go: Mutex<Option<opencode_go::DeviceLogin>>,
+}
+
+static REGISTRATIONS: crate::registration::Registrations<State> =
+    crate::registration::Registrations::new();
+
+extern "C" fn begin_shutdown(data: *mut c_void) {
+    rpi_plugin_sdk::guard_or((), || REGISTRATIONS.begin_shutdown(data));
+}
+
+extern "C" fn finish_shutdown(data: *mut c_void) -> i32 {
+    rpi_plugin_sdk::guard_or(1, || {
+        REGISTRATIONS.finish_shutdown(data);
+        0
+    })
+}
+
 pub(crate) fn register(api: &rpi_plugin_sdk::PluginApi) -> i32 {
     let Some(register_oauth) = api.register_oauth_provider else {
         return 0;
+    };
+    let data = match REGISTRATIONS.attach(api, begin_shutdown, finish_shutdown) {
+        Ok(data) => data,
+        Err(status) => return status,
     };
     for manifest in [
         json!({"id": "openai", "displayName": "OpenAI (ChatGPT subscription)",
@@ -36,7 +61,7 @@ pub(crate) fn register(api: &rpi_plugin_sdk::PluginApi) -> i32 {
             StbStringRef::from_str(&manifest),
             oauth_request,
             free_string,
-            std::ptr::null_mut(),
+            data,
         );
         if status != 0 {
             return status;
@@ -45,34 +70,37 @@ pub(crate) fn register(api: &rpi_plugin_sdk::PluginApi) -> i32 {
     0
 }
 
-extern "C" fn oauth_request(request: StbStringRef, out: *mut StbString, _: *mut c_void) -> i32 {
-    if out.is_null() {
-        return 2;
-    }
-    let result = std::panic::catch_unwind(|| {
-        // SAFETY: the host keeps this request buffer valid for the duration of the call.
-        let request: Value = serde_json::from_str(unsafe { request.as_str() })
-            .map_err(|_| "Invalid OAuth request".to_owned())?;
-        let input = &request["input"];
-        let action = request["action"].as_str().unwrap_or_default();
-        match request["providerId"].as_str() {
-            Some("openai") => openai::action(action, input),
-            Some("openrouter") => openrouter::action(action, input),
-            Some(crate::opencode_go::PROVIDER_ID) => opencode_go::action(action, input),
-            _ => Err("Unknown OAuth provider".into()),
+rpi_plugin_sdk::string_handler! {
+    fn oauth_request(request, out, user_data) {
+        if !out.is_available() {
+            return 2;
         }
-    });
-    let (status, body) = match result {
-        Ok(Ok(body)) => (0, body),
-        Ok(Err(message)) => (1, envelope("error", json!({"message": message}))),
-        Err(_) => (
-            1,
-            envelope("error", json!({"message": "OAuth callback failed"})),
-        ),
-    };
-    // SAFETY: the host owns the exclusive output slot, checked non-null above.
-    unsafe { *out = StbString::from_string(body.to_string()) };
-    status
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let state = REGISTRATIONS.state(user_data)?;
+            let request: Value = serde_json::from_str(request)
+                .map_err(|_| "Invalid OAuth request".to_owned())?;
+            let input = &request["input"];
+            let action = request["action"].as_str().unwrap_or_default();
+            match request["providerId"].as_str() {
+                Some("openai") => openai::action(&state.openai, action, input),
+                Some("openrouter") => openrouter::action(&state.openrouter, action, input),
+                Some(crate::opencode_go::PROVIDER_ID) => {
+                    opencode_go::action(&state.opencode_go, action, input)
+                }
+                _ => Err("Unknown OAuth provider".into()),
+            }
+        }));
+        let (status, body) = match result {
+            Ok(Ok(body)) => (0, body),
+            Ok(Err(message)) => (1, envelope("error", json!({"message": message}))),
+            Err(_) => (
+                1,
+                envelope("error", json!({"message": "OAuth callback failed"})),
+            ),
+        };
+        out.write(body.to_string());
+        status
+    }
 }
 
 fn random_value() -> Result<String, String> {

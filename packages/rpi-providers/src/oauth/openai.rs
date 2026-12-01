@@ -24,19 +24,21 @@ const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt
 const FORM: &str = "application/x-www-form-urlencoded";
 const DEVICE_ID_FILE: &str = "openai-chatgpt-device-id";
 
-struct Pending {
+pub(super) struct Pending {
     login: Login,
     state: String,
 }
 
-static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
-
-pub(super) fn action(action: &str, input: &Value) -> Result<Value, String> {
+pub(super) fn action(
+    pending: &Mutex<Option<Pending>>,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
     match action {
-        "begin" => begin(),
+        "begin" => begin(pending),
         "exchange" => exchange(
             input["value"].as_str().unwrap_or_default(),
-            &PENDING,
+            pending,
             TOKEN_URL,
         ),
         "refresh" => refresh(&input["credential"], TOKEN_URL),
@@ -45,14 +47,14 @@ pub(super) fn action(action: &str, input: &Value) -> Result<Value, String> {
     }
 }
 
-fn begin() -> Result<Value, String> {
+fn begin(pending: &Mutex<Option<Pending>>) -> Result<Value, String> {
     let device = device_id(&agent_dir()?).map_err(|error| format!("ChatGPT device ID: {error}"))?;
     let pending = Pending {
         login: Login::new()?,
         state: random_value()?,
     };
     let url = authorize_url(device, &pending, &random_value()?);
-    *PENDING
+    *pending
         .lock()
         .map_err(|_| "OpenAI OAuth login state unavailable")? = Some(pending);
     Ok(interaction(
