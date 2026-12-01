@@ -2,20 +2,24 @@ use crate::{access::Admission, security::Security};
 use axum::{middleware::from_fn_with_state, Router};
 use rpi_extcore::service::{BackendConfig, Service};
 use rpi_node_core::NodeDiscoveryDocument;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{io::Write, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 mod auth;
 mod children;
 mod delegations;
 mod events;
+mod listener;
 mod middleware;
 mod projects;
 mod response;
 mod sessions;
+#[cfg(test)]
+mod shutdown_tests;
 mod system;
 
 use auth::{allowed_hosts, configured_password};
+use listener::serve_http;
 use middleware::{admit_owner, image_cache_control, touch_session_activity};
 use response::HttpReply;
 
@@ -181,21 +185,19 @@ async fn serve_with_native(
             .backend
             .spawn_idle_reaper(Duration::from_secs(seconds))
     });
-    let mut shutdown_receiver = state.shutdown.clone();
-    let mut serving = std::future::IntoFuture::into_future(
-        axum::serve(listener, router).with_graceful_shutdown(async move {
-            if !*shutdown_receiver.borrow_and_update() {
-                let _ = shutdown_receiver.changed().await;
-            }
-        }),
-    );
+    let mut serving = Box::pin(serve_http(
+        listener,
+        router,
+        state.shutdown.clone(),
+        HTTP_SHUTDOWN_GRACE,
+    ));
     let result = tokio::select! {
         result = &mut serving => {
             state.backend.shutdown().await;
             result
         }
         _ = stop => {
-            println!("  Status      Stopping...");
+            let _ = writeln!(std::io::stdout(), "  Status      Stopping...");
             graceful_stop(&state, &shutdown, serving, HTTP_SHUTDOWN_GRACE).await
         }
     };
@@ -204,7 +206,7 @@ async fn serve_with_native(
         let _ = reaper.await;
     }
     result?;
-    println!("  Status      Stopped");
+    let _ = writeln!(std::io::stdout(), "  Status      Stopped");
     Ok(())
 }
 
@@ -217,16 +219,16 @@ async fn graceful_stop(
     state.admission.begin_drain().await;
     shutdown.send_replace(true);
     let deadline = tokio::time::Instant::now() + grace;
-    // Keep polling Axum so it closes the listener while admitted handlers
-    // finish. The HTTP deadline cannot skip or cancel native owner cleanup.
+    // Keep polling the listener through transport cleanup while the backend
+    // drains admitted operations. The HTTP deadline cannot cancel native cleanup.
     let ((), transport) = tokio::join!(
         async {
             let _ = tokio::time::timeout_at(deadline, state.admission.wait_drained()).await;
             state.backend.shutdown().await;
         },
-        tokio::time::timeout_at(deadline, serving),
+        serving,
     );
-    transport.unwrap_or(Ok(()))
+    transport
 }
 
 /// Build only the API routes around an existing shared service.
@@ -350,7 +352,7 @@ mod tests {
         super::graceful_stop(
             &state,
             &shutdown,
-            std::future::pending(),
+            std::future::ready(Ok(())),
             std::time::Duration::ZERO,
         )
         .await
@@ -410,7 +412,7 @@ done
         let release = root.join("release");
         let serving = async {
             std::fs::write(&release, "")?;
-            std::future::pending().await
+            Ok(())
         };
         super::graceful_stop(&state, &shutdown, serving, std::time::Duration::ZERO)
             .await
