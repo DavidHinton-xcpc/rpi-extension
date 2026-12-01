@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["plugin"]
-plugin = ["dep:rpi-plugin-sdk", "dep:rpi-stdio", "tokio/macros"]
+plugin = ["dep:futures-util", "dep:rpi-plugin-sdk", "dep:rpi-stdio", "tokio/macros"]
 
 [package.metadata.rpi.prebuilt]
 supported-targets = [
@@ -30,7 +30,7 @@ supported-targets = [
 
 [dependencies]
 futures-core = "0.3"
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, optional = true }
 rpi-node-core = { path = "../rpi-node-core", version = "0.1.1" }
 rpi-node-discovery = { path = "../rpi-node-discovery", version = "0.1.0" }
 rpi-plugin-sdk = { workspace = true, features = ["stdio"], optional = true }
@@ -42,6 +42,7 @@ tokio = { version = "1", features = ["sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]
