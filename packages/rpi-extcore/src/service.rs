@@ -251,7 +251,7 @@ struct TurnEndWatcher {
 pub struct Service {
     pub config: BackendConfig,
     local_host_socket: Option<PathBuf>,
-    client_tools: Option<&'static [crate::external_tools::ClientTool]>,
+    client_tools: Option<crate::external_tools::ClientTools>,
     projects: Arc<RwLock<Projects>>,
     project_worktree_workers: Arc<tokio::sync::Semaphore>,
     project_creation: Arc<Mutex<()>>,
@@ -305,7 +305,7 @@ impl Service {
     pub async fn with_client_tools(
         config: BackendConfig,
         socket: Option<PathBuf>,
-        tools: Option<&'static [crate::external_tools::ClientTool]>,
+        tools: Option<crate::external_tools::ClientTools>,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         let Some(socket) = socket else {
             return Self::build(config, None, tools);
@@ -346,7 +346,7 @@ impl Service {
     fn build(
         config: BackendConfig,
         local_host_socket: Option<PathBuf>,
-        client_tools: Option<&'static [crate::external_tools::ClientTool]>,
+        client_tools: Option<crate::external_tools::ClientTools>,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         let mut projects = vec![Project::new(&config.project)?];
         for path in &config.projects {
@@ -405,6 +405,7 @@ impl Service {
     async fn start_native_session(
         &self,
         options: crate::host::SessionOptions,
+        project: &Project,
         fork_cut: Option<&str>,
         reopening: bool,
     ) -> Result<Arc<HostSession>, String> {
@@ -426,7 +427,7 @@ impl Service {
             HostSession::spawn_options_with_fork_cut(options, fork_cut).await?
         };
         if let Some(tools) = client_tools {
-            if let Err(error) = session.configure_client_tools(tools).await {
+            if let Err(error) = session.configure_client_tools(tools, project).await {
                 // Explicit native rejection leaves the original session usable.
                 // An ambiguous registration closes the connection in extcore.
                 if *session.closed_receiver().borrow() {
@@ -1120,7 +1121,9 @@ async fn spawn_host(
         .await
         .map_err(|e| e.to_string())?;
     options.saved_session = saved_session;
-    let session = state.start_native_session(options, None, reopening).await?;
+    let session = state
+        .start_native_session(options, project, None, reopening)
+        .await?;
     match resources::prepare_open_observation(state, id, &session).await {
         Ok(record) => Ok((session, record)),
         Err(error) => {
@@ -1341,7 +1344,7 @@ async fn fork_session_owned(
     fork_options.session_id = requested_id.clone();
     fork_options.fork_source = Some(source_id.to_owned());
     let session = match state
-        .start_native_session(fork_options, entry_id.as_deref(), false)
+        .start_native_session(fork_options, &project, entry_id.as_deref(), false)
         .await
     {
         Ok(session) => session,

@@ -217,6 +217,67 @@ pub async fn browse_root(project: &Project, root: &str) -> Result<PathBuf, (Repl
     ))
 }
 
+/// A verified regular file addressed within a project or linked checkout.
+#[derive(Debug)]
+pub struct ProjectFileReference {
+    pub worktree: Option<String>,
+    pub relative: String,
+}
+
+/// Resolve a relative or absolute path using the same policy as file downloads.
+/// This checks metadata without reading the contents.
+pub async fn resolve_project_file(
+    project: &Project,
+    input: &str,
+) -> Result<ProjectFileReference, (ReplyKind, Value)> {
+    let mut root = project.root.clone();
+    let mut worktree = None;
+    let relative = if Path::new(input).is_absolute() {
+        let mut roots = worktrees(project).await;
+        roots.push(project.root.clone());
+        let (matched, relative) = roots
+            .into_iter()
+            .filter_map(|root| {
+                let mut display = display_root(&root);
+                if cfg!(windows) {
+                    display = display.replace('\\', "/");
+                }
+                let prefix = display.trim_end_matches('/');
+                let (found, suffix) = input.split_at_checked(prefix.len())?;
+                let matches = if cfg!(windows) {
+                    found.eq_ignore_ascii_case(prefix)
+                } else {
+                    found == prefix
+                };
+                let relative = suffix.strip_prefix('/')?;
+                matches.then_some((root, relative))
+            })
+            .min_by_key(|(_, relative)| relative.len())
+            .ok_or_else(|| {
+                failure(
+                    ReplyKind::AccessDenied,
+                    "path is outside the browsable project",
+                )
+            })?;
+        if matched != root {
+            worktree = Some(display_root(&matched));
+            root = matched;
+        }
+        relative
+    } else {
+        input.trim_start_matches("./")
+    };
+    let path = resolve(&root, relative)?;
+    let metadata = tokio::fs::metadata(path)
+        .await
+        .map_err(|_| failure(ReplyKind::NotFound, "file not found"))?;
+    check_download(&metadata)?;
+    Ok(ProjectFileReference {
+        worktree,
+        relative: relative.to_owned(),
+    })
+}
+
 pub async fn files(project: &Project, relative: &str) -> Reply {
     files_at(project, "", relative).await
 }
@@ -367,6 +428,19 @@ pub struct ProjectDownload {
     pub file_name: String,
 }
 
+fn check_download(metadata: &std::fs::Metadata) -> Result<(), (ReplyKind, Value)> {
+    if !metadata.is_file() {
+        return Err(failure(ReplyKind::InvalidInput, "select a regular file"));
+    }
+    if metadata.len() > DOCUMENT_LIMIT {
+        return Err(failure(
+            ReplyKind::LimitExceeded,
+            "downloads are limited to 40 MiB",
+        ));
+    }
+    Ok(())
+}
+
 /// Read any regular project file as an opaque attachment.
 ///
 /// Unlike the inline document route this accepts every extension, because the
@@ -378,22 +452,10 @@ pub async fn download_at(
     relative: &str,
 ) -> Result<ProjectDownload, (ReplyKind, Value)> {
     let path = resolve(&browse_root(project, root).await?, relative)?;
-    fn check(metadata: &std::fs::Metadata) -> Result<(), (ReplyKind, Value)> {
-        if !metadata.is_file() {
-            return Err(failure(ReplyKind::InvalidInput, "select a regular file"));
-        }
-        if metadata.len() > DOCUMENT_LIMIT {
-            return Err(failure(
-                ReplyKind::LimitExceeded,
-                "downloads are limited to 40 MiB",
-            ));
-        }
-        Ok(())
-    }
     let metadata = tokio::fs::metadata(&path)
         .await
         .map_err(|_| failure(ReplyKind::NotFound, "file not found"))?;
-    check(&metadata)?;
+    check_download(&metadata)?;
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -402,7 +464,7 @@ pub async fn download_at(
     let handle = tokio::fs::File::open(path)
         .await
         .map_err(|_| failure(ReplyKind::NotFound, "file not found"))?;
-    check(
+    check_download(
         &handle
             .metadata()
             .await

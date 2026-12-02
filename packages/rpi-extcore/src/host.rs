@@ -665,7 +665,7 @@ impl HostSession {
             _ = cancellation.changed() => return Err("external tool configuration cancelled".into()),
             result = candidate.discover() => result?,
         };
-        self.install_tool_catalog(Some(candidate), catalog, cancellation)
+        self.install_tool_catalog(Some(candidate), catalog, None, cancellation)
             .await?;
         *configured = Some(configuration);
         Ok(())
@@ -680,7 +680,8 @@ impl HostSession {
 
     pub(crate) async fn configure_client_tools(
         &self,
-        tools: &[crate::external_tools::ClientTool],
+        client: crate::external_tools::ClientTools,
+        project: &crate::workspace::Project,
     ) -> Result<(), String> {
         if !self.supports_external_tools()
             || self.ready["resourceState"]["configureExternalTools"] == "unsupported"
@@ -689,9 +690,14 @@ impl HostSession {
         }
         let _lease = self.try_run_lease()?;
         self.ensure_running().await?;
+        let prompt = self.ready["externalTools"]["maxAppendSystemPromptBytes"]
+            .as_u64()
+            .filter(|limit| *limit >= client.system_prompt.len() as u64)
+            .and_then(|_| (!client.system_prompt.is_empty()).then_some(client.system_prompt));
         self.install_tool_catalog(
             None,
-            crate::external_tools::Catalog::for_client(tools),
+            crate::external_tools::Catalog::for_client(client.tools, project),
+            prompt,
             self.cancellation.subscribe(),
         )
         .await
@@ -701,6 +707,7 @@ impl HostSession {
         &self,
         candidate: Option<crate::external_tools::Candidate>,
         catalog: crate::external_tools::Catalog,
+        prompt: Option<&str>,
         mut cancellation: tokio::sync::watch::Receiver<u64>,
     ) -> Result<(), String> {
         let mut closed = self.runtime.closed_signal.subscribe();
@@ -710,7 +717,10 @@ impl HostSession {
             runtime: self.runtime.clone(),
             armed: true,
         };
-        let request = json!({"type":"configure_external_tools","tools":catalog.definitions});
+        let mut request = json!({"type":"configure_external_tools","tools":catalog.definitions});
+        if let Some(prompt) = prompt {
+            request["appendSystemPrompt"] = json!(prompt);
+        }
         let response = tokio::select! {
             biased;
             _ = closed.wait_for(|v| *v) => return Err("native host closed during tool configuration".into()),

@@ -691,7 +691,7 @@ impl Service {
                 resources: Some(ResourceStartup::Transition(transition.clone())),
             };
             let candidate = self
-                .start_native_session(options, None, false)
+                .start_native_session(options, &project, None, false)
                 .await
                 .map_err(ResourceError::unavailable)?;
             let verified = async {

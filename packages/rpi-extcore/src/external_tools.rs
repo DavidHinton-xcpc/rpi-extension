@@ -1,4 +1,5 @@
 //! Session-owned tools supplied by a native RPC client.
+use crate::workspace::Project;
 use rpi_mcp_core::{
     ConfiguredHttp, ConfiguredStdio, Control, CoreRequestContext, DiscoveryLimits, HttpServer,
     McpRuntime, StdioServer,
@@ -194,18 +195,34 @@ impl Configuration {
     }
 }
 
-/// A tool implemented by the adapter. Callbacks must be nonblocking.
+/// An adapter tool runs against the project bound to its session.
+pub type ClientToolFuture<'a> = futures_util::future::BoxFuture<'a, Result<Value, &'static str>>;
+
+/// A tool implemented by the adapter. The returned future must be cancellation-safe.
 #[derive(Clone, Copy)]
 pub struct ClientTool {
     pub name: &'static str,
     pub description: &'static str,
     pub schema: fn() -> Value,
-    pub call: fn(Value) -> Result<Value, &'static str>,
+    pub call: fn(&Project, Value) -> ClientToolFuture<'_>,
+}
+
+/// Tools and optional system instructions supplied by the session owner.
+#[derive(Clone, Copy)]
+pub struct ClientTools {
+    pub tools: &'static [ClientTool],
+    pub system_prompt: &'static str,
 }
 
 enum Binding {
-    Mcp { target: Target, tool: String },
-    Client(ClientTool),
+    Mcp {
+        target: Target,
+        tool: String,
+    },
+    Client {
+        tool: ClientTool,
+        project: Arc<Project>,
+    },
 }
 pub(crate) struct Catalog {
     pub definitions: Vec<Value>,
@@ -213,12 +230,15 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(crate) fn for_client(tools: &[ClientTool]) -> Self {
+    pub(crate) fn for_client(tools: &[ClientTool], project: &Project) -> Self {
+        let project = Arc::new(project.clone());
         Self {
             definitions: tools.iter().map(|tool| {
                 json!({"name":tool.name,"description":tool.description,"inputSchema":(tool.schema)()})
             }).collect(),
-            bindings: tools.iter().map(|tool| (tool.name.into(), Binding::Client(*tool))).collect(),
+            bindings: tools.iter().map(|tool| {
+                (tool.name.into(), Binding::Client { tool: *tool, project: project.clone() })
+            }).collect(),
         }
     }
 }
@@ -520,7 +540,13 @@ async fn invoke(
     }
     let outcome = match bindings.get(&tool) {
         _ if !arguments.is_object() => Err("external tool arguments must be an object"),
-        Some(Binding::Client(tool)) => (tool.call)(arguments).and_then(validate_result),
+        Some(Binding::Client { tool, project }) => tokio::select! {
+            biased;
+            _ = control.cancelled() => return,
+            result = tokio::time::timeout(Duration::from_secs(15), (tool.call)(project, arguments)) => {
+                result.unwrap_or(Err("external tool call timed out")).and_then(validate_result)
+            }
+        },
         Some(Binding::Mcp { target, tool }) => {
             let runtime = runtime.expect("MCP binding requires its runtime");
             let target = target.clone();

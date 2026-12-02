@@ -103,13 +103,22 @@ preference is retained. Choose an available model in Runtime settings before
 sending, or clear the preference for future sessions. No retry or prompt is
 sent automatically.
 
-### Web presentation and `web-docs`
+### Web presentation tools
 
-On hosts that support external tools, Web registers `web-docs` as a read-only
-model tool for the sessions it opens with the default resource selection.
-The tool description gives the model baseline guidance for browser replies,
-including Markdown file links, inline images, tables, and Mermaid. The model can
-call the tool for examples of paths, previews, downloads, and other formats.
+Web-owned sessions using the default resource selection can use two read-only
+tools. On compatible hosts, a short system prompt section identifies rpi Web
+as the current platform and tells the model when to use each tool.
+
+- `web-docs` takes `{}` and returns examples for browser-friendly Markdown,
+  previews, inline images, tables, and Mermaid.
+- `webfile` takes `{"path":"artifacts/report.pdf"}` and returns Markdown for an
+  existing file in the session's project or linked Git worktree. Supply `label`
+  for the link text or image alt text. The default `display` of `auto` embeds
+  verified raster images. Use `"display":"link"` for a clickable file link.
+  The browser opens that link with its usual preview and download controls.
+
+Hosts with external tool support can still expose both tools through their
+Web-specific tool descriptions when they lack the system-prompt capability.
 
 Run the loopback smoke test with the built binaries:
 
@@ -120,6 +129,9 @@ python3 packages/rpi-web/scripts/verify-web-docs.py \
   --web /absolute/path/to/rpi-web \
   --extension /absolute/path/to/built/librpi_web_extension.dylib
 ```
+
+Add `--legacy-host` when testing a host that supports external tools without
+advertising `maxAppendSystemPromptBytes`.
 
 ### File-reference guidance for model replies
 

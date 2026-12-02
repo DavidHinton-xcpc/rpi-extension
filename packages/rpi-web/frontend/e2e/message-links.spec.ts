@@ -907,6 +907,33 @@ const imageAudit = (page: Page) =>
     () => (window as unknown as { imageAudit: ImageAudit }).imageAudit,
   );
 
+test("an inline image uses its linked worktree with an encoded path", async ({
+  page,
+}) => {
+  const worktree = "/workspace/linked checkout";
+  const source = `${worktree}/${imagePath}`
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/");
+  const mock = await host(page, `![Plot](${source})`, project.path, "en", [
+    worktree,
+  ]);
+  const request = page.waitForRequest((request) =>
+    new URL(request.url()).pathname.endsWith(`/projects/${project.id}/image`),
+  );
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const { searchParams } = new URL((await request).url());
+  expect(searchParams.get("root")).toBe(worktree);
+  expect(searchParams.get("path")).toBe(imagePath);
+  const image = page.getByRole("button", { name: "Enlarge image: Plot" });
+  await expect
+    .poll(() =>
+      image.evaluate((element: HTMLImageElement) => element.naturalWidth),
+    )
+    .toBe(1);
+  expect(mock.unexpected).toEqual([]);
+});
+
 for (const width of [1280, 390])
   test(`message image preview decodes, copies and zooms at ${width}px`, async ({
     page,

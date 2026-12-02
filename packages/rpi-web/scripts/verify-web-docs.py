@@ -1,5 +1,6 @@
 """Verify Web presentation and web-docs with real native sessions and a loopback model."""
 import argparse
+from base64 import b64decode
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -12,12 +13,30 @@ import tempfile
 import threading
 import time
 from urllib.error import URLError
+from urllib.parse import quote, urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
+WEB_MARKER = "<rpi_web_presentation>"
 FILE_LINKS_MARKER = "<rpi_web_file_links_v1>"
 BASE = "WEB_DOCS_EXISTING_PROJECT_INSTRUCTIONS"
 QUESTION = "What does the Web presentation guide say?"
 DEFAULT_REQUEST = "Summarize the project artifacts."
+REPORT_REQUEST = "Link to the report."
+ABSOLUTE_REPORT_REQUEST = "Link to the report using its absolute path."
+IMAGE_REQUEST = "Show the image inline."
+IMAGE_LINK_REQUEST = "Link to the image without embedding it."
+HIDDEN_REQUEST = "Try to link the hidden file."
+WORKTREE_REQUEST = "Link to the linked checkout artifact."
+WORKTREE_IMAGE_REQUEST = "Show the linked checkout image inline."
+ESCAPE_REQUEST = "Try to link a file through an outside symlink."
+FILE_CASES = {
+    REPORT_REQUEST: ({"path": "artifacts/Draft report (1).md", "label": "Report", "display": "link"},
+                     "[Report](artifacts/Draft%20report%20%281%29.md)"),
+    IMAGE_REQUEST: ({"path": "artifacts/pixel.png", "label": "Pixel"}, "![Pixel](artifacts/pixel.png)"),
+    IMAGE_LINK_REQUEST: ({"path": "artifacts/pixel.png", "label": "Pixel", "display": "link"},
+                         "[Pixel](artifacts/pixel.png)"),
+    HIDDEN_REQUEST: ({"path": ".env.fixture"}, "file is unavailable"),
+}
 
 
 class Rpc:
@@ -83,10 +102,13 @@ class Model(BaseHTTPRequestHandler):
         delta = {"role": "assistant", "content": "Fixture complete."}
         finish = "stop"
         last_user = max(i for i, role in enumerate(roles) if role == "user")
-        if ("web-docs" in tools and request["messages"][last_user]["content"] == QUESTION
-                and "tool" not in roles[last_user + 1:]):
-            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_web_docs_{len(self.requests)}",
-                "type": "function", "function": {"name": "web-docs", "arguments": "{}"}}]}
+        question = request["messages"][last_user]["content"]
+        name, args = "web-docs", {}
+        if question in FILE_CASES:
+            name, args = "webfile", FILE_CASES[question][0]
+        if (question == QUESTION or question in FILE_CASES) and name in tools and "tool" not in roles[last_user + 1:]:
+            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_web_{len(self.requests)}",
+                "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
             finish = "tool_calls"
         events = [
             {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
@@ -136,29 +158,37 @@ def wait_for(check, process):
     raise TimeoutError("test service did not become ready")
 
 
-def assert_requests(start, enabled, calls, question=QUESTION, file_links=False):
+def assert_requests(start, enabled, calls, question=QUESTION, file_links=False, platform=False):
     requests = Model.requests[start:]
     assert len(requests) == calls, requests
     for request in requests:
         messages = request["messages"]
         system = "\n".join(m["content"] for m in messages if m["role"] in ("system", "developer"))
         assert BASE in system and system.count(FILE_LINKS_MARKER) == int(file_links), system
-        assert "<rpi_web_presentation>" not in system, system
+        assert system.count(WEB_MARKER) == int(platform), system
+        if platform:
+            assert system.index(BASE) < system.index(WEB_MARKER)
+            assert "The current platform is rpi Web" in system
+            assert "`web-docs` and `webfile` only on rpi Web" in system
+            assert "Call `web-docs` with `{}`" in system
+            assert '`webfile` with `{"path":"artifacts/report.pdf"}`' in system
         users = [message["content"] for message in messages if message["role"] == "user"]
         assert users and users[-1] == question, users
         tools = {tool["function"]["name"]: tool["function"] for tool in request.get("tools", [])}
-        assert ("web-docs" in tools) is enabled, tools
-        if enabled:
-            description = tools["web-docs"]["description"]
-            for guidance in ("Markdown", "images inline", "Mermaid", "Call this tool"):
-                assert guidance in description, description
+        for name in ("web-docs", "webfile"):
+            assert (name in tools) is enabled, tools
+            if enabled:
+                assert "Only for rpi Web" in tools[name]["description"], tools[name]
     if calls == 2:
         result = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-1]
-        for example in ("[Setup](README.md)", "artifacts/chart.png", "`mermaid`", "downloads"):
-            assert example in result, result
+        if question in FILE_CASES:
+            assert FILE_CASES[question][1] in result, result
+        else:
+            for example in ("[Setup](README.md)", "artifacts/chart.png", "`mermaid`", "downloads"):
+                assert example in result, result
 
 
-def web_case(rpi, web_command, env, project, root, endpoint=None):
+def web_case(rpi, web_command, env, project, root, expect_platform, endpoint=None):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -199,13 +229,27 @@ def web_case(rpi, web_command, env, project, root, endpoint=None):
                     break
             else:
                 raise AssertionError("session event stream closed before settlement")
-        assert_requests(start, enabled, calls, question)
+        assert_requests(start, enabled, calls, question, platform=enabled and expect_platform)
 
     with process(command, project, env, root / "web.log") as server:
         wait_for(lambda: api("/health")["ok"], server)
-        session = api("/sessions", {})["sessionId"]
+        opened = api("/sessions", {})
+        session = opened["sessionId"]
+        project_api = f"/projects/{opened['projectId']}"
         turn(session, True, 1, DEFAULT_REQUEST)
         turn(session, True, 2)
+        for question in FILE_CASES:
+            turn(session, True, 2, question)
+        report = urlencode({"path": FILE_CASES[REPORT_REQUEST][0]["path"]})
+        assert api(project_api + "/file?" + report)["content"] == "# Example"
+        with request(project_api + "/download?" + report) as response:
+            assert response.read() == b"# Example"
+        image = urlencode({"path": FILE_CASES[IMAGE_REQUEST][0]["path"]})
+        with request(project_api + "/image?" + image) as response:
+            assert response.headers.get_content_type() == "image/png"
+        linked = Path(FILE_CASES[WORKTREE_REQUEST][0]["path"])
+        checkout = urlencode({"root": str(linked.parent), "path": linked.name})
+        assert api(project_api + "/file?" + checkout)["content"] == "# Linked checkout"
         fork = api(f"/sessions/{session}/fork", {})["sessionId"]
         turn(fork, True, 2)
         exact = api("/sessions", {"resources": {"version": 1, "instructions": ["AGENTS.md"],
@@ -218,7 +262,7 @@ def web_case(rpi, web_command, env, project, root, endpoint=None):
         turn(session, True, 2)
 
 
-def smoke(rpi, web, extension):
+def smoke(rpi, web, extension, expect_platform):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     serving = threading.Thread(target=server.serve_forever, daemon=True)
     serving.start()
@@ -230,6 +274,39 @@ def smoke(rpi, web, extension):
             agent.mkdir()
             project.mkdir()
             (project / "AGENTS.md").write_text(BASE, encoding="utf-8")
+            artifacts = project / "artifacts"
+            artifacts.mkdir()
+            report = artifacts / "Draft report (1).md"
+            report.write_text("# Example", encoding="utf-8")
+            FILE_CASES[ABSOLUTE_REPORT_REQUEST] = (
+                {"path": report.resolve().as_posix(), "label": "Report"}, FILE_CASES[REPORT_REQUEST][1])
+            (artifacts / "pixel.png").write_bytes(b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="))
+            (project / ".env.fixture").write_text("test-only hidden text", encoding="utf-8")
+            linked = root / "linked checkout"
+            for args in (
+                ["init"],
+                ["-c", "user.email=fixture@example.com", "-c", "user.name=Fixture",
+                 "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture"],
+                ["worktree", "add", "--detach", str(linked)],
+            ):
+                subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
+            linked_file = linked / "notes.md"
+            linked_file.write_text("# Linked checkout", encoding="utf-8")
+            linked_path = linked_file.resolve().as_posix()
+            linked_link = quote(linked_path, safe="/:")
+            FILE_CASES[WORKTREE_REQUEST] = ({"path": linked_path, "label": "Notes"}, f"[Notes]({linked_link})")
+            linked_image = linked / "pixel.png"
+            linked_image.write_bytes((artifacts / "pixel.png").read_bytes())
+            image_path = linked_image.resolve().as_posix()
+            image_link = quote(image_path, safe="/:")
+            FILE_CASES[WORKTREE_IMAGE_REQUEST] = ({"path": image_path, "label": "Pixel"}, f"![Pixel]({image_link})")
+            if os.name == "posix":
+                outside = root / "outside.txt"
+                outside.write_text("outside the project", encoding="utf-8")
+                (project / "escape.txt").symlink_to(outside)
+                FILE_CASES[ESCAPE_REQUEST] = ({"path": "escape.txt"}, "file is unavailable")
+
             (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
                 "api": "openai-completions", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
                 "apiKey": "loopback-fixture", "models": [{"id": "fixture", "name": "fixture",
@@ -244,8 +321,8 @@ def smoke(rpi, web, extension):
 
             standalone = root / "standalone"
             standalone.mkdir()
-            web_case(rpi, [web, "--config"], env, project, standalone)
-            print("PASS standalone Web: default tool guidance, on-demand calls, fork, reopen, and exact selection")
+            web_case(rpi, [web, "--config"], env, project, standalone, expect_platform)
+            print("PASS standalone Web: platform scope, guide, file previews, fork, reopen, and exact selection")
 
             if os.name == "posix":
                 shared = root / "shared"
@@ -254,7 +331,7 @@ def smoke(rpi, web, extension):
                 with process([rpi, "__rpi_local_host", "t"], project, env, root / "host.log") as host:
                     wait_for(endpoint.exists, host)
                     web_case(rpi, [rpi, "--local-only", "--extension", extension, "--webserver"],
-                             env, project, shared, endpoint)
+                             env, project, shared, expect_platform, endpoint)
                 print("PASS Web extension with Local Host socket: same session behavior")
 
             start = len(Model.requests)
@@ -266,7 +343,7 @@ def smoke(rpi, web, extension):
             finally:
                 rpc.close()
             assert rpc.process.returncode == 0, "".join(rpc.errors)
-            print("PASS independent native RPC retains the existing file-link hook and does not receive web-docs")
+            print("PASS independent native RPC retains the existing file-link hook and does not receive Web tools or the platform prompt")
     finally:
         server.shutdown()
         server.server_close()
@@ -277,8 +354,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("rpi", "web", "extension"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--legacy-host", action="store_true", help="Test a host without the platform prompt capability")
     args = parser.parse_args()
     paths = (args.rpi, args.web, args.extension)
     if any(not path.is_absolute() or not path.is_file() for path in paths):
         parser.error("supply explicit absolute paths to existing trusted artifacts")
-    smoke(*(path.resolve() for path in paths))
+    smoke(*(path.resolve() for path in paths), expect_platform=not args.legacy_host)
