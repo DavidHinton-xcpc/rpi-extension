@@ -78,8 +78,7 @@ export async function lookupProjectPath(
     listed += 1;
     let entries;
     try {
-      entries =
-        (await api.files(projectId, next.path, next.root)).entries ?? [];
+      entries = (await api.files(projectId, next.path, next.root)).entries ?? [];
     } catch {
       continue;
     }
