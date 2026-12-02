@@ -3,9 +3,11 @@ mod admission;
 mod child;
 #[cfg(unix)]
 pub(crate) mod local_socket;
+mod replay;
 mod resources;
 mod startup;
 use admission::{ExecutionAdmission, ExecutionProjection, ExecutionTicket};
+use replay::ReplayHistory;
 pub(crate) use resources::{ExitConfirmation, ResourceFence};
 use std::{
     collections::{HashMap, VecDeque},
@@ -20,10 +22,6 @@ use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{broadcast, mpsc, oneshot, Mutex, RwLock},
 };
-
-/// How many projected events a session keeps so a page reload can rebuild the
-/// transcript without asking the native host for history.
-const HISTORY_LIMIT: usize = 512;
 
 async fn read_startup_frame(
     reader: &mut (impl AsyncBufRead + Unpin),
@@ -335,6 +333,16 @@ pub struct HostSnapshot {
     pub last_seq: u64,
 }
 
+pub(crate) struct HostListSnapshot {
+    pub(crate) status: String,
+    pub(crate) last_error: Option<String>,
+    pub(crate) latest_settlement: Option<Value>,
+    pub(crate) last_turn_ended_at: Option<u64>,
+    pub(crate) title: Option<String>,
+    pub(crate) updated_at: u64,
+    pub(crate) last_seq: u64,
+}
+
 /// One projected event tagged with its session-local sequence number.
 #[derive(Debug, Clone)]
 pub struct BufferedEvent {
@@ -365,6 +373,32 @@ pub struct SessionOptions {
     pub resources: Option<crate::resources::ResourceStartup>,
 }
 
+enum TransportStartError {
+    Failed(String),
+    AreaFlagUnsupported(String),
+}
+
+impl From<String> for TransportStartError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for TransportStartError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_owned())
+    }
+}
+
+impl From<TransportStartError> for String {
+    fn from(error: TransportStartError) -> Self {
+        match error {
+            TransportStartError::Failed(message)
+            | TransportStartError::AreaFlagUnsupported(message) => message,
+        }
+    }
+}
+
 /// Why a session could not be safely retired without interrupting native work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdleCloseError {
@@ -389,6 +423,7 @@ pub struct HostSession {
     worker: Worker,
     shutdown_gate: Mutex<()>,
     ready: Value,
+    event_epoch: uuid::Uuid,
     runtime: Arc<HostRuntime>,
     run_gate: Arc<Mutex<()>>,
     admission_gate: Arc<RwLock<()>>,
@@ -414,7 +449,8 @@ struct HostRuntime {
     events: broadcast::Sender<BufferedEvent>,
     pending: Pending,
     state: Arc<RwLock<HostState>>,
-    history: Arc<Mutex<VecDeque<BufferedEvent>>>,
+    turn_end_observer: tokio::sync::watch::Receiver<TurnEndObservation>,
+    history: Arc<Mutex<ReplayHistory>>,
     seq: Arc<AtomicU64>,
     timings: StdMutex<Option<crate::timing::ToolTimings>>,
     closed: Mutex<bool>,
@@ -541,13 +577,19 @@ impl Drop for ExternalConfigurationGuard {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TurnEndObservation {
+    pub ended_at: Option<u64>,
+    pub closed: bool,
+}
+
 #[derive(Debug)]
 struct HostState {
     live_message: crate::message::LiveMessageProjection,
     status: String,
     last_error: Option<String>,
     latest_settlement: Option<Value>,
-    last_turn_ended_at: Option<u64>,
+    turn_end: tokio::sync::watch::Sender<TurnEndObservation>,
     pending_dialogs: Vec<Value>,
     resource_unsettled: bool,
     title: Option<String>,
@@ -825,11 +867,15 @@ impl HostSession {
         fork_cut: Option<&str>,
     ) -> Result<Arc<Self>, String> {
         let reopening = options.saved_session.is_some();
-        Self::spawn_transport(options, fork_cut, None, reopening).await
+        Self::spawn_transport(options, fork_cut, None, reopening)
+            .await
+            .map_err(Into::into)
     }
 
     pub(crate) async fn reopen_options(options: SessionOptions) -> Result<Arc<Self>, String> {
-        Self::spawn_transport(options, None, None, true).await
+        Self::spawn_transport(options, None, None, true)
+            .await
+            .map_err(Into::into)
     }
 
     #[cfg(unix)]
@@ -851,34 +897,38 @@ impl HostSession {
         timings_dir: PathBuf,
         area: &str,
     ) -> Result<Arc<Self>, String> {
-        Self::spawn_transport(
-            SessionOptions {
-                executable,
-                project,
-                session_id: String::new(),
-                session_dir: None,
-                saved_session: None,
-                fork_source: None,
-                timings_dir,
-                model: None,
-                provider: None,
-                permission_gate: false,
-                bypass: false,
-                resources: None,
-            },
-            None,
-            Some(area),
-            false,
-        )
-        .await
+        let options = SessionOptions {
+            executable,
+            project,
+            session_id: String::new(),
+            session_dir: None,
+            saved_session: None,
+            fork_source: None,
+            timings_dir,
+            model: None,
+            provider: None,
+            permission_gate: false,
+            bypass: false,
+            resources: None,
+        };
+        match Self::spawn_transport(options.clone(), None, Some((area, "--native-host")), false)
+            .await
+        {
+            Err(TransportStartError::AreaFlagUnsupported(_)) => {
+                Self::spawn_transport(options, None, Some((area, "--host")), false)
+                    .await
+                    .map_err(Into::into)
+            }
+            result => result.map_err(Into::into),
+        }
     }
 
     async fn spawn_transport(
         mut options: SessionOptions,
         fork_cut: Option<&str>,
-        area: Option<&str>,
+        area: Option<(&str, &str)>,
         reopening: bool,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, TransportStartError> {
         let launch_guard = if area.is_none() {
             Some(startup::LaunchGuard::acquire(&options)?)
         } else {
@@ -886,10 +936,11 @@ impl HostSession {
         };
         let resource_file = resources::StartupFile::prepare(&options).await?;
         let mut command = crate::process::background_command(&options.executable);
-        if let Some(area) = area {
-            command.arg("--host");
-            if !area.is_empty() {
-                command.arg(area);
+        if let Some((name, flag)) = area {
+            if name.is_empty() {
+                command.arg(flag);
+            } else {
+                command.arg(format!("{flag}={name}"));
             }
         }
         command.arg("--mode").arg("rpc");
@@ -986,21 +1037,23 @@ impl HostSession {
         };
         let mut ready = match read_ready(&mut reader, timeout).await {
             Ok(ready) => ready,
-            Err(error) => return Err(diagnostics.failure(error, &child_owner).await),
+            Err(error) => return Err(diagnostics.failure(error, &child_owner).await.into()),
         };
-        if area.is_some() {
-            // An installed native that predates `rpi --host` ignores the
-            // unknown flag and answers as an ordinary RPC child. Without this
-            // check the join would sit on the long area deadline and then
-            // attach a session that no Host owns, so name the real problem and
-            // stop as soon as the ready frame proves the bridge is absent.
-            if ready["sharedHostArea"].as_str().is_none() {
-                return Err(diagnostics
-                    .failure(
-                        "the configured native rpi does not support `rpi --host`; upgrade it, or start Web without --host-area".into(),
+        if let Some((_, flag)) = area {
+            // Old native CLI versions may ignore an unknown flag and start
+            // ordinary RPC. Only retry after confirming that child has stopped.
+            if ready.get("sharedHostArea").is_none() {
+                let (message, stopped) = diagnostics
+                    .failure_with_cleanup(
+                        format!("the configured native rpi did not attach an area with `rpi {flag}`; upgrade it, or start Web without --host-area"),
                         &child_owner,
                     )
-                    .await);
+                    .await;
+                return Err(if stopped {
+                    TransportStartError::AreaFlagUnsupported(message)
+                } else {
+                    message.into()
+                });
             }
             let Some(id) = ready["sessionId"]
                 .as_str()
@@ -1011,7 +1064,8 @@ impl HostSession {
                         "native area bridge did not report a Session id".into(),
                         &child_owner,
                     )
-                    .await);
+                    .await
+                    .into());
             };
             if ready["hostId"]
                 .as_str()
@@ -1023,7 +1077,8 @@ impl HostSession {
                         "native area bridge did not report a Host id".into(),
                         &child_owner,
                     )
-                    .await);
+                    .await
+                    .into());
             }
             if !ready["sharedHostArea"]
                 .as_str()
@@ -1034,7 +1089,8 @@ impl HostSession {
                         "native area bridge did not report an area name".into(),
                         &child_owner,
                     )
-                    .await);
+                    .await
+                    .into());
             }
             options.session_id = id.into();
             let transcript_path = ready
@@ -1057,10 +1113,13 @@ impl HostSession {
                         "native area bridge did not report its transcript path".into(),
                         &child_owner,
                     )
-                    .await);
+                    .await
+                    .into());
             }
         }
-        Self::start_rpc(options, ready, reader, stdin, Some(child_owner), None).await
+        Self::start_rpc(options, ready, reader, stdin, Some(child_owner), None)
+            .await
+            .map_err(Into::into)
     }
 
     async fn start_rpc(
@@ -1084,12 +1143,14 @@ impl HostSession {
         let (commands, outbound) = mpsc::channel::<Outbound>(32);
         let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
         let created_at = now_ms();
+        let (turn_end, turn_end_observer) =
+            tokio::sync::watch::channel(TurnEndObservation::default());
         let state = Arc::new(RwLock::new(HostState {
             live_message: Default::default(),
             status: "ready".into(),
             last_error: None,
             latest_settlement: None,
-            last_turn_ended_at: None,
+            turn_end,
             pending_dialogs: Vec::new(),
             resource_unsettled: false,
             title: None,
@@ -1097,7 +1158,7 @@ impl HostSession {
             updated_at: created_at,
             last_seq: 0,
         }));
-        let history: Arc<Mutex<VecDeque<BufferedEvent>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let history: Arc<Mutex<ReplayHistory>> = Arc::new(Mutex::new(ReplayHistory::default()));
         let seq = Arc::new(AtomicU64::new(0));
         let runtime = Arc::new(HostRuntime {
             execution: Arc::new(StdMutex::new(ExecutionAdmission::from_ready(&ready))),
@@ -1105,6 +1166,7 @@ impl HostSession {
             events: events.clone(),
             pending: pending.clone(),
             state: state.clone(),
+            turn_end_observer,
             history: history.clone(),
             seq: seq.clone(),
             timings: StdMutex::new(Some(timings)),
@@ -1120,6 +1182,7 @@ impl HostSession {
             .as_ref()
             .map(|_| Arc::new(AtomicBool::new(false)));
         let session = Arc::new(Self {
+            event_epoch: uuid::Uuid::new_v4(),
             child_owner,
             socket_eof: socket_eof.clone(),
             worker: Arc::new(Mutex::new(None)),
@@ -1194,10 +1257,14 @@ impl HostSession {
                         Err(_) => break,
                     }
                 };
-                if writer_done || *closed.borrow() {
+                let draining = writer_done || *closed.borrow();
+                if draining && socket_eof.is_none() {
                     continue;
                 }
                 let Ok(mut value) = serde_json::from_str::<Value>(&line) else {
+                    if draining {
+                        continue;
+                    }
                     publish(
                         &events_reader,
                         &history_reader,
@@ -1208,7 +1275,9 @@ impl HostSession {
                     .await;
                     continue;
                 };
-                if runtime.route_external(&value).is_err() || runtime.route_file_io(&value).is_err()
+                if !draining
+                    && (runtime.route_external(&value).is_err()
+                        || runtime.route_file_io(&value).is_err())
                 {
                     if socket_eof.is_none() {
                         break;
@@ -1221,6 +1290,23 @@ impl HostSession {
                     .lock()
                     .expect("execution admission")
                     .observe(&value);
+                let _finalization = if draining {
+                    // A local Host can finish accepted work after our write
+                    // half closes. Keep observing execution correlation, but
+                    // publish only authoritative settlements before EOF.
+                    if value["type"] != "agent_settled"
+                        || execution_projection.is_some_and(|projection| !projection.settlement)
+                    {
+                        continue;
+                    }
+                    let finished = runtime.closed.lock().await;
+                    if *finished {
+                        continue;
+                    }
+                    Some(finished)
+                } else {
+                    None
+                };
                 if value["type"] == "response" {
                     runtime
                         .timings
@@ -1500,7 +1586,10 @@ impl HostSession {
         let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
         let (raw_events, _) = broadcast::channel(capacity);
         let execution = ExecutionAdmission::from_ready(&ready);
+        let (turn_end, turn_end_observer) =
+            tokio::sync::watch::channel(TurnEndObservation::default());
         let session = Arc::new(Self {
+            event_epoch: uuid::Uuid::new_v4(),
             child_owner: None,
             socket_eof: None,
             worker: Arc::new(Mutex::new(None)),
@@ -1529,7 +1618,7 @@ impl HostSession {
                     status: "ready".into(),
                     last_error: None,
                     latest_settlement: None,
-                    last_turn_ended_at: None,
+                    turn_end,
                     pending_dialogs: vec![],
                     resource_unsettled: false,
                     title: None,
@@ -1537,7 +1626,8 @@ impl HostSession {
                     updated_at: 0,
                     last_seq: 0,
                 })),
-                history: Arc::new(Mutex::new(VecDeque::new())),
+                turn_end_observer,
+                history: Arc::new(Mutex::new(ReplayHistory::default())),
                 seq: Arc::new(AtomicU64::new(0)),
                 timings: StdMutex::new(None),
                 closed: Mutex::new(false),
@@ -1621,6 +1711,16 @@ impl HostSession {
             .and_then(Value::as_array)
             .is_some_and(|events| events.iter().any(|value| value.as_str() == Some(event)))
     }
+    /// Identifies the native host lifetime to which projected cursors belong.
+    pub fn event_epoch(&self) -> uuid::Uuid {
+        self.event_epoch
+    }
+
+    pub(crate) async fn replay_head(&self) -> (u64, bool) {
+        let history = self.runtime.history.lock().await;
+        (history.latest(), history.is_terminal())
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<BufferedEvent> {
         self.runtime.events.subscribe()
     }
@@ -1630,7 +1730,7 @@ impl HostSession {
     pub async fn history_boundary(&self) -> Result<u64, String> {
         let history = self.runtime.history.lock().await;
         let latest = self.runtime.seq.load(Ordering::SeqCst);
-        if history.back().map_or(0, |event| event.seq) != latest {
+        if history.latest() != latest {
             return Err("history event publication in flight; retry load".into());
         }
         Ok(latest)
@@ -1640,7 +1740,7 @@ impl HostSession {
         self.cancellation.subscribe()
     }
 
-    /// Replayable projection of everything this session has emitted.
+    /// Retained projected events in sequence order.
     pub async fn history(&self, after: Option<u64>) -> Vec<BufferedEvent> {
         self.buffered_replay(after).await.2
     }
@@ -1651,14 +1751,19 @@ impl HostSession {
         &self,
         after: Option<u64>,
     ) -> (u64, bool, Vec<BufferedEvent>) {
-        let history = self.runtime.history.lock().await;
-        let latest = history.back().map_or(0, |event| event.seq);
-        let gap = crate::service::replay_gap(after, history.front().map(|event| event.seq), latest);
-        let first = after.map_or(0, |after| {
-            history.partition_point(|event| event.seq <= after)
-        });
-        let replay = history.range(first..).cloned().collect();
+        let (latest, gap, replay, _) = self.buffered_subscription(after).await;
         (latest, gap, replay)
+    }
+
+    pub(crate) async fn buffered_subscription(
+        &self,
+        after: Option<u64>,
+    ) -> (u64, bool, Vec<BufferedEvent>, bool) {
+        let history = self.runtime.history.lock().await;
+        let latest = history.latest();
+        let gap = history.has_gap(after);
+        let replay = history.after(after.unwrap_or_default()).cloned().collect();
+        (latest, gap, replay, history.is_terminal())
     }
 
     /// Select bounded metadata without first cloning arbitrary message/tool bodies.
@@ -1670,13 +1775,13 @@ impl HostSession {
         mut project: impl FnMut(&BufferedEvent) -> Result<Option<T>, E>,
     ) -> Result<(u64, Vec<T>), ReplayError<E>> {
         let history = self.runtime.history.lock().await;
-        let last = history.back().map_or(0, |event| event.seq);
-        if crate::service::replay_gap(after.into(), history.front().map(|e| e.seq), last) {
+        let last = history.latest();
+        if history.has_gap(Some(after)) {
             return Err(ReplayError::Gap);
         }
         let mut cursor = after;
         let mut selected = Vec::new();
-        for event in history.iter().filter(|event| event.seq > after) {
+        for event in history.after(after) {
             if cursor.checked_add(1) != Some(event.seq) {
                 return Err(ReplayError::Gap);
             }
@@ -1970,23 +2075,33 @@ impl HostSession {
         Ok(())
     }
 
-    pub(crate) fn runtime_snapshot_last_turn_ended_at(&self) -> Option<u64> {
-        self.runtime
-            .state
-            .try_read()
-            .map(|state| state.last_turn_ended_at)
-            .ok()
-            .flatten()
+    pub(crate) fn observe_turn_ends(&self) -> tokio::sync::watch::Receiver<TurnEndObservation> {
+        self.runtime.turn_end_observer.clone()
+    }
+
+    pub(crate) async fn list_snapshot(&self) -> HostListSnapshot {
+        let state = self.runtime.state.read().await;
+        let last_turn_ended_at = state.turn_end.borrow().ended_at;
+        HostListSnapshot {
+            status: state.status.clone(),
+            last_error: state.last_error.clone(),
+            latest_settlement: state.latest_settlement.clone(),
+            last_turn_ended_at,
+            title: state.title.clone(),
+            updated_at: state.updated_at,
+            last_seq: state.last_seq,
+        }
     }
 
     pub async fn snapshot(&self) -> HostSnapshot {
         let state = self.runtime.state.read().await;
+        let last_turn_ended_at = state.turn_end.borrow().ended_at;
         HostSnapshot {
             ready: self.ready(),
             status: state.status.clone(),
             last_error: state.last_error.clone(),
             latest_settlement: state.latest_settlement.clone(),
-            last_turn_ended_at: state.last_turn_ended_at,
+            last_turn_ended_at,
             pending_dialog: state.pending_dialogs.first().cloned(),
             pending_dialogs: state.pending_dialogs.clone(),
             title: state.title.clone(),
@@ -2179,6 +2294,14 @@ impl Drop for HostSession {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+impl HostSession {
+    /// Test-only handle for publishing native frames without a transport.
+    pub fn test_events(self: &Arc<Self>) -> TestEvents {
+        TestEvents(self.clone())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
 pub struct TestEvents(Arc<HostSession>);
 #[cfg(any(test, feature = "test-support"))]
@@ -2242,7 +2365,7 @@ impl TestEvents {
 /// derived status, then fan it out to live subscribers.
 async fn publish(
     events: &broadcast::Sender<BufferedEvent>,
-    history: &Arc<Mutex<VecDeque<BufferedEvent>>>,
+    history: &Arc<Mutex<ReplayHistory>>,
     state: &Arc<RwLock<HostState>>,
     seq: &AtomicU64,
     value: Value,
@@ -2252,7 +2375,7 @@ async fn publish(
 
 async fn publish_with_execution(
     events: &broadcast::Sender<BufferedEvent>,
-    history: &Arc<Mutex<VecDeque<BufferedEvent>>>,
+    history: &Arc<Mutex<ReplayHistory>>,
     state: &Arc<RwLock<HostState>>,
     seq: &AtomicU64,
     mut value: Value,
@@ -2264,6 +2387,7 @@ async fn publish_with_execution(
     let mut history = history.lock().await;
     let mut state = state.write().await;
     let next = seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut turn_end = None;
     {
         state.live_message.project(&mut value);
         let kind = value["type"].as_str().unwrap_or("message");
@@ -2313,16 +2437,21 @@ async fn publish_with_execution(
                     .get("timestamp")
                     .and_then(Value::as_u64)
                     .unwrap_or_else(now_ms);
-                if state
-                    .last_turn_ended_at
-                    .map_or(true, |previous| ended_at > previous)
-                {
-                    state.last_turn_ended_at = Some(ended_at);
+                let current = *state.turn_end.borrow();
+                if current.ended_at.is_none_or(|previous| ended_at > previous) {
+                    turn_end = Some(TurnEndObservation {
+                        ended_at: Some(ended_at),
+                        ..current
+                    });
                 }
             }
             "host_closed" => {
                 state.status = "closed".into();
                 state.pending_dialogs.clear();
+                turn_end = Some(TurnEndObservation {
+                    closed: true,
+                    ..*state.turn_end.borrow()
+                });
             }
             "host_error" => {
                 state.last_error = value
@@ -2345,11 +2474,11 @@ async fn publish_with_execution(
         }
     }
     let buffered = BufferedEvent { seq: next, value };
-    if history.len() >= HISTORY_LIMIT {
-        history.pop_front();
-    }
-    history.push_back(buffered.clone());
+    history.push(&buffered);
     let _ = events.send(buffered);
+    if let Some(observation) = turn_end {
+        state.turn_end.send_replace(observation);
+    }
 }
 
 #[cfg(test)]
@@ -2784,13 +2913,13 @@ mod tests {
     #[tokio::test]
     async fn dialog_closure_matches_the_current_request_and_restores_running_status() {
         let (events, _) = broadcast::channel(16);
-        let history = Arc::new(Mutex::new(VecDeque::new()));
+        let history = Arc::new(Mutex::new(ReplayHistory::default()));
         let state = Arc::new(RwLock::new(HostState {
             live_message: Default::default(),
             status: "ready".into(),
             last_error: None,
             latest_settlement: None,
-            last_turn_ended_at: None,
+            turn_end: tokio::sync::watch::channel(TurnEndObservation::default()).0,
             pending_dialogs: Vec::new(),
             resource_unsettled: false,
             title: None,
@@ -3091,5 +3220,75 @@ mod tests {
             .await
             .unwrap_err()
             .contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn oversized_replay_event_is_live_and_advances_the_boundary() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (host, events) = HostSession::test_connection(writer, 8);
+        events.send_projected(json!({"type":"message_start"})).await;
+        let mut live = host.subscribe();
+        events
+            .send_projected(json!({"type":"message_end","text":"x".repeat(replay::BYTE_BUDGET)}))
+            .await;
+        assert_eq!(live.recv().await.unwrap().seq, 2);
+        assert_eq!(host.history_boundary().await.unwrap(), 2);
+
+        let stale = crate::events::Subscription::new(&host, Some(1)).await;
+        assert!(stale.gap && stale.replay.is_empty());
+        assert!(matches!(
+            host.map_history(1, |event| Ok::<_, ()>(Some(event.seq)))
+                .await,
+            Err(ReplayError::Gap)
+        ));
+
+        let resumed = crate::events::Subscription::new(&host, Some(2)).await;
+        assert!(!resumed.gap && resumed.replay.is_empty());
+        events.send_projected(json!({"type":"host_closed"})).await;
+        let stream = crate::events::replay_stream(resumed.replay, resumed.receiver, resumed.after);
+        futures_util::pin_mut!(stream);
+        use futures_util::StreamExt as _;
+        match stream.next().await {
+            Some(crate::events::StreamItem::Event(event)) => {
+                assert_eq!(event.seq, 3);
+                assert_eq!(event.value["type"], "host_closed");
+            }
+            _ => panic!("expected the next live event after the oversized one"),
+        }
+        let (latest, gap, history) = host.buffered_replay(Some(2)).await;
+        assert_eq!(latest, 3);
+        assert!(!gap);
+        assert_eq!(history[0].seq, 3);
+    }
+
+    #[tokio::test]
+    async fn replay_history_bounds_retained_text_bytes() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (host, events) = HostSession::test_connection(writer, 8);
+        let chunk = "x".repeat(128 * 1024);
+        for _ in 0..256 {
+            events
+                .send_projected(
+                    json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
+                )
+                .await;
+            events
+                .send_projected(
+                    json!({"type":"message_update","eventType":"text_delta","delta":chunk}),
+                )
+                .await;
+        }
+        let (latest, gap, history) = host.buffered_replay(Some(0)).await;
+        assert_eq!(latest, 512);
+        assert!(gap);
+        let bytes: usize = history
+            .iter()
+            .filter_map(|event| event.value["delta"].as_str().map(str::len))
+            .sum();
+        assert!(
+            bytes <= 8 * 1024 * 1024,
+            "replay retained {bytes} bytes of text across {} events",
+            history.len()
+        );
     }
 }

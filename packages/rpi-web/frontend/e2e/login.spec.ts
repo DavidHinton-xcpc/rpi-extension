@@ -28,6 +28,10 @@ test("login supports retry, password reveal, pending state and successful access
       });
     if (path === "/api/v1/projects")
       return route.fulfill({ json: { projects: [], defaultProjectId: "" } });
+    if (path === "/api/v1/sessions" && route.request().method() === "POST")
+      return route.fulfill({
+        json: { sessionId: "signed-in-session", status: "ready" },
+      });
     return route.fulfill({ json: { sessions: [] } });
   });
   const errors: string[] = [];
@@ -56,6 +60,32 @@ test("login supports retry, password reveal, pending state and successful access
   await expect.poll(() => !!finishLogin).toBe(true);
   finishLogin!();
   await expect(page.locator(".workspace")).toBeVisible();
+  await expect(page).toHaveURL(/session=signed-in-session/);
+  expect(errors).toEqual([]);
+});
+
+test("a session creation reply without an ID keeps the workspace reachable", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/api/v1/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/v1/auth")
+      return route.fulfill({ json: { required: false, authenticated: true } });
+    if (path === "/api/v1/capabilities")
+      return route.fulfill({
+        json: { supportedCommands: [], supportedActions: [] },
+      });
+    return route.fulfill({ json: { sessions: [] } });
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".workspace")).toBeVisible();
+  await expect(page.locator(".error-banner")).toContainText(
+    "Invalid session creation response",
+  );
+  expect(new URL(page.url()).searchParams.get("session")).toBeNull();
   expect(errors).toEqual([]);
 });
 

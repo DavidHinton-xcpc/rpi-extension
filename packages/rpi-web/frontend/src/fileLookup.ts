@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { api, type FileEntry } from "./api";
 
 /** Directories that never hold a message-linked source file and are expensive. */
 const SKIPPED = new Set([
@@ -49,7 +49,12 @@ export async function lookupProjectPath(
   } = {},
 ): Promise<ProjectPathLookup> {
   const target = wanted.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
-  if (!target || target.startsWith("/") || target.split("/").includes(".."))
+  if (
+    options.signal?.aborted ||
+    !target ||
+    target.startsWith("/") ||
+    target.split("/").includes("..")
+  )
     return { match: null, candidates: [] };
   const suffix = `/${target}`;
   // A message can name the wrong directory (`src/x.pdf` for `docs/x.pdf`), so
@@ -69,19 +74,20 @@ export async function lookupProjectPath(
   while (
     queue.length > 0 &&
     listed < maxDirs &&
-    matches.length < maxCandidates &&
-    byName.length < maxCandidates
+    matches.length < maxCandidates
   ) {
     const next = queue.shift()!;
     const key = `${next.root ?? ""}\u0000${next.path}`;
     if (seen.has(key)) continue;
     seen.add(key);
     listed += 1;
-    let entries;
+    let entries: FileEntry[];
     try {
-      entries = (await api.files(projectId, next.path, next.root)).entries ?? [];
+      entries =
+        (await api.files(projectId, next.path, next.root, options.signal))
+          .entries ?? [];
     } catch {
-      continue;
+      entries = [];
     }
     if (options.signal?.aborted) return { match: null, candidates: [] };
     for (const entry of entries) {
@@ -90,9 +96,10 @@ export async function lookupProjectPath(
         const found: ProjectFileMatch = next.root
           ? { path, root: next.root }
           : { path };
-        if (path.endsWith(suffix)) matches.push(found);
+        if (path === target || path.endsWith(suffix)) matches.push(found);
         else if (
-          path.endsWith(nameSuffix) &&
+          byName.length < maxCandidates &&
+          (path === basename || path.endsWith(nameSuffix)) &&
           !byName.some((item) => item.path === path && item.root === next.root)
         )
           byName.push(found);

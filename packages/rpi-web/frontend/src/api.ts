@@ -51,6 +51,12 @@ export interface Capabilities {
    * requests that target the session, so browser-local typing does not count.
    */
   sessionIdleTimeoutSeconds?: number | null;
+  /**
+   * Whether the service asks a model for session names. It is a service
+   * setting (`autoName` / `--no-auto-name`), not a browser preference, so the
+   * page can describe it but never toggle it. Absent on older services.
+   */
+  autoName?: boolean;
   parityComplete: boolean;
 }
 
@@ -354,6 +360,7 @@ export interface SnapshotFrame {
   total: number;
   truncated: boolean;
   lastSeq: number;
+  eventEpoch?: string;
   leafId?: string | null;
   pendingResume?: boolean;
   pendingDialog?: {
@@ -530,20 +537,22 @@ export class ApiError extends Error {
 }
 
 /**
- * Read resilience for flaky links (#301): idempotent GET requests get a
- * response timeout and a small backoff retry. Mutating requests are never
- * retried — the host has no request deduplication, so replaying a POST could
- * append a duplicate prompt or queue entry.
+ * Idempotent GET requests have a timeout that covers the response body and
+ * a small backoff between retries.
+ * Mutating requests are never retried because replaying a POST could append a
+ * duplicate prompt or queue entry.
  */
 const READ_TIMEOUT_MS = 30_000;
 const READ_RETRY_ATTEMPTS = 3;
 const READ_RETRY_BASE_DELAY_MS = 300;
+/** A 20 MiB attachment over a slow phone link must not hang the composer. */
+const UPLOAD_TIMEOUT_MS = 120_000;
 
-async function fetchOnce(
+async function requestOnce<T>(
   path: string,
   init: RequestInit | undefined,
   timeoutMs: number | undefined,
-): Promise<Response> {
+): Promise<T> {
   const controller = new AbortController();
   const onOuterAbort = () => controller.abort();
   init?.signal?.addEventListener("abort", onOuterAbort, { once: true });
@@ -553,7 +562,7 @@ async function fetchOnce(
       : setTimeout(() => controller.abort(), timeoutMs);
   try {
     if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    return await fetch(`/api/v1${path}`, {
+    const response = await fetch(`/api/v1${path}`, {
       ...init,
       signal: controller.signal,
       headers: {
@@ -564,6 +573,26 @@ async function fetchOnce(
         ...init?.headers,
       },
     });
+    if (response.status === 204) return undefined as T;
+    const value: unknown = await response.json().catch((cause) => {
+      if (init?.signal?.aborted) throw cause;
+      if (!response.ok) return null;
+      if (cause instanceof SyntaxError) {
+        throw new ApiError("Invalid JSON response", response.status);
+      }
+      throw cause;
+    });
+    if (!response.ok) {
+      const error = value as { error?: unknown; code?: unknown } | null;
+      throw new ApiError(
+        typeof error?.error === "string"
+          ? error.error
+          : `HTTP ${response.status}`,
+        response.status,
+        typeof error?.code === "string" ? error.code : undefined,
+      );
+    }
+    return value as T;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     init?.signal?.removeEventListener("abort", onOuterAbort);
@@ -571,9 +600,8 @@ async function fetchOnce(
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // Only reads are retried, and only on transport failures (`fetch` rejects
-  // before any server answer, including the read timeout). An `ApiError` is a
-  // definitive server answer; a caller abort must surface immediately.
+  // Retry reads on transport failures and timeouts. An ApiError is a
+  // definitive server answer, and caller cancellation ends the request.
   const read = !init?.method || init.method.toUpperCase() === "GET";
   const attempts = read ? READ_RETRY_ATTEMPTS : 1;
   let lastCause: unknown = null;
@@ -585,27 +613,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       if (init?.signal?.aborted) throw lastCause;
     }
     try {
-      const response = await fetchOnce(
+      return await requestOnce<T>(
         path,
         init,
         read ? READ_TIMEOUT_MS : undefined,
       );
-      if (response.status === 204) return undefined as T;
-      const value: unknown = await response.json().catch((cause) => {
-        if (init?.signal?.aborted) throw cause;
-        return null;
-      });
-      if (!response.ok) {
-        const error = value as { error?: unknown; code?: unknown } | null;
-        throw new ApiError(
-          typeof error?.error === "string"
-            ? error.error
-            : `HTTP ${response.status}`,
-          response.status,
-          typeof error?.code === "string" ? error.code : undefined,
-        );
-      }
-      return value as T;
     } catch (cause) {
       if (init?.signal?.aborted || cause instanceof ApiError) throw cause;
       lastCause = cause;
@@ -731,6 +743,78 @@ export async function commandData<T>(
   return (response.data ?? {}) as T;
 }
 
+/**
+ * Upload one file with real byte progress and a bounded send.
+ *
+ * `fetch` reports no upload progress, so this is the one XHR call in the
+ * client: a large attachment otherwise looks frozen until the server answers.
+ * The host rejects bodies over 20 MiB; a stalled proxy must fail the same way
+ * a stalled read does instead of leaving the composer busy forever.
+ */
+function uploadFile(
+  projectId: string,
+  file: File,
+  signal?: AbortSignal,
+  onProgress?: (sent: number, total: number) => void,
+): Promise<{ name: string; path: string; size: number }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted)
+      return reject(new DOMException("Aborted", "AbortError"));
+    const request = new XMLHttpRequest();
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const fail = (cause: unknown) => {
+      cleanup();
+      reject(cause);
+    };
+    const onAbort = () => {
+      request.abort();
+      fail(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      request.abort();
+      fail(new ApiError("upload timed out", 0, "upload_timeout"));
+    }, UPLOAD_TIMEOUT_MS);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    request.open(
+      "POST",
+      `/api/v1/projects/${encodeURIComponent(projectId)}/upload`,
+    );
+    request.setRequestHeader("x-rpi-web", "1");
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+    };
+    request.onerror = () => fail(new ApiError("upload failed", 0));
+    request.onload = () => {
+      let value: unknown = null;
+      try {
+        value = JSON.parse(request.responseText || "null");
+      } catch {
+        value = null;
+      }
+      if (request.status < 200 || request.status >= 300) {
+        const error = value as { error?: unknown; code?: unknown } | null;
+        return fail(
+          new ApiError(
+            typeof error?.error === "string"
+              ? error.error
+              : `HTTP ${request.status}`,
+            request.status,
+            typeof error?.code === "string" ? error.code : undefined,
+          ),
+        );
+      }
+      cleanup();
+      resolve(value as { name: string; path: string; size: number });
+    };
+    const body = new FormData();
+    body.append("file", file, file.name);
+    request.send(body);
+  });
+}
+
 const gitRequests = new Map<string, Promise<GitStatus>>();
 function gitStatus(projectId: string) {
   const existing = gitRequests.get(projectId);
@@ -802,11 +886,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ sessionIds, patch: metadata }),
     }),
-  files: (projectId: string, path = "", root?: string) => {
+  files: (
+    projectId: string,
+    path = "",
+    root?: string,
+    signal?: AbortSignal,
+  ) => {
     const query = new URLSearchParams({ path });
     if (root) query.set("root", root);
     return request<{ path: string; entries: FileEntry[] }>(
       `/projects/${projectId}/files?${query}`,
+      { signal },
     );
   },
   /** `root` selects a linked worktree; it defaults to the project root. */
@@ -941,14 +1031,12 @@ export const api = {
       `/projects/${projectId}/resources?${new URLSearchParams({ scope })}`,
       { signal },
     ),
-  upload: (projectId: string, file: File, signal?: AbortSignal) => {
-    const body = new FormData();
-    body.append("file", file, file.name);
-    return request<{ name: string; path: string; size: number }>(
-      `/projects/${projectId}/upload`,
-      { method: "POST", body, signal },
-    );
-  },
+  upload: (
+    projectId: string,
+    file: File,
+    signal?: AbortSignal,
+    onProgress?: (sent: number, total: number) => void,
+  ) => uploadFile(projectId, file, signal, onProgress),
   gitStatus: (projectId: string) => gitStatus(projectId),
   diff: (projectId: string, path: string, staged: boolean) =>
     request<{ path: string; patch: string }>(
@@ -1004,11 +1092,15 @@ export const api = {
       `/sessions${query ? `?${query}` : ""}`,
     );
   },
-  createSession: (projectId?: string) =>
-    request<{ sessionId: string; status: string }>("/sessions", {
-      method: "POST",
-      body: JSON.stringify({ projectId }),
-    }),
+  createSession: async (projectId?: string) => {
+    const created = await request<{ sessionId: string; status: string }>(
+      "/sessions",
+      { method: "POST", body: JSON.stringify({ projectId }) },
+    );
+    if (typeof created?.sessionId !== "string" || !created.sessionId.trim())
+      throw new Error("Invalid session creation response");
+    return created;
+  },
   deleteSession: (id: string) =>
     request<void>(`/sessions/${id}`, { method: "DELETE" }),
   getSession: (id: string) => request<SessionSummary>(`/sessions/${id}`),
@@ -1327,10 +1419,9 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
   sessionPreview: (id: string, signal?: AbortSignal) =>
-    request<{ sessionId: string; messages: unknown[]; hasMore: boolean } | undefined>(
-      `/sessions/${id}/preview`,
-      { signal },
-    ),
+    request<
+      { sessionId: string; messages: unknown[]; hasMore: boolean } | undefined
+    >(`/sessions/${id}/preview`, { signal }),
   openSession: (id: string, signal?: AbortSignal) =>
     request<SessionSummary>(`/sessions/${id}/open`, { method: "POST", signal }),
   runtimeState: (id: string, signal?: AbortSignal) =>

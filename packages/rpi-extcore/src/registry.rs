@@ -25,6 +25,15 @@ pub struct RegistryEntry {
     pub project_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    /// Where `title` came from. `None` on older registries means the title was
+    /// written before provenance existed, so it is treated like an automatic
+    /// placeholder: only a user rename is final.
+    #[serde(
+        rename = "titleSource",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub title_source: Option<String>,
     #[serde(rename = "parentSessionId", default)]
     pub parent_session_id: Option<String>,
     #[serde(rename = "forkEntryId", default)]
@@ -61,6 +70,8 @@ pub struct Registry {
     preferences: HashMap<String, SessionPreferences>,
     resources: HashMap<String, crate::resources::ResourceConfiguration>,
     deletions: HashMap<String, crate::deletion::DeletionPlan>,
+    /// Latest authoritative turn end per session whose local save failed.
+    pending_turn_ends: HashMap<String, u64>,
 }
 
 /// Default registry location, outside the project tree.
@@ -108,6 +119,7 @@ impl Registry {
             preferences: data.preferences,
             resources: data.resources,
             deletions: data.deletions,
+            pending_turn_ends: HashMap::new(),
         })
     }
 
@@ -201,12 +213,8 @@ impl Registry {
         pinned: Option<bool>,
         archived: Option<bool>,
         tags: Option<Vec<String>>,
-    ) -> Result<(SessionPreferences, SessionPreferences), String> {
-        if self.get(id).is_none() {
-            return Err("session not found".into());
-        }
-        let normalized_tags = tags.map(normalize_tags).transpose()?;
-        let previous = self.preferences(id);
+    ) -> (Option<SessionPreferences>, SessionPreferences) {
+        let previous = self.preferences.get(id).cloned();
         let value = self.preferences.entry(id.into()).or_default();
         if let Some(pinned) = pinned {
             value.pinned = pinned;
@@ -214,10 +222,18 @@ impl Registry {
         if let Some(archived) = archived {
             value.archived = archived;
         }
-        if let Some(tags) = normalized_tags {
+        if let Some(tags) = tags {
             value.tags = tags;
         }
-        Ok((previous, value.clone()))
+        (previous, value.clone())
+    }
+
+    fn restore_preferences(&mut self, id: &str, previous: Option<SessionPreferences>) {
+        if let Some(previous) = previous {
+            self.preferences.insert(id.into(), previous);
+        } else {
+            self.preferences.remove(id);
+        }
     }
 
     pub fn update_preferences(
@@ -227,17 +243,23 @@ impl Registry {
         archived: Option<bool>,
         tags: Option<Vec<String>>,
     ) -> Result<SessionPreferences, String> {
-        let (previous, result) = self.update_preferences_in_memory(id, pinned, archived, tags)?;
+        if self.get(id).is_none() {
+            return Err("session not found".into());
+        }
+        let tags = tags.map(normalize_tags).transpose()?;
+        let (previous, result) = self.update_preferences_in_memory(id, pinned, archived, tags);
+        if self.attached.contains(id) {
+            return Ok(result);
+        }
         if let Err(error) = self.save_result() {
-            self.preferences.insert(id.into(), previous);
+            self.restore_preferences(id, previous);
             return Err(error);
         }
         Ok(result)
     }
 
-    /// Apply one metadata patch to several known sessions and persist the
-    /// registry once. On a save failure every preference is restored, so a
-    /// bulk update is atomic from the registry's point of view.
+    /// Apply one metadata patch atomically. A batch containing standalone
+    /// sessions persists the registry once. Attached-only batches stay in memory.
     pub fn update_preferences_bulk(
         &mut self,
         ids: &[String],
@@ -245,30 +267,24 @@ impl Registry {
         archived: Option<bool>,
         tags: Option<Vec<String>>,
     ) -> Result<Vec<SessionPreferences>, String> {
-        let normalized_tags = tags.map(normalize_tags).transpose()?;
+        let tags = tags.map(normalize_tags).transpose()?;
+        if ids.iter().any(|id| self.get(id).is_none()) {
+            return Err("session not found".into());
+        }
         let mut previous = Vec::with_capacity(ids.len());
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
-            if self.get(id).is_none() {
-                return Err("session not found".into());
-            }
-            let old = self.preferences(id);
-            let value = self.preferences.entry(id.clone()).or_default();
-            if let Some(pinned) = pinned {
-                value.pinned = pinned;
-            }
-            if let Some(archived) = archived {
-                value.archived = archived;
-            }
-            if let Some(tags) = normalized_tags.clone() {
-                value.tags = tags;
-            }
-            previous.push((id.clone(), old));
-            results.push(value.clone());
+            let (old, value) =
+                self.update_preferences_in_memory(id, pinned, archived, tags.clone());
+            previous.push(old);
+            results.push(value);
+        }
+        if ids.iter().all(|id| self.attached.contains(id)) {
+            return Ok(results);
         }
         if let Err(error) = self.save_result() {
-            for (id, old) in previous {
-                self.preferences.insert(id, old);
+            for (id, old) in ids.iter().zip(previous).rev() {
+                self.restore_preferences(id, old);
             }
             return Err(error);
         }
@@ -291,18 +307,20 @@ impl Registry {
 
     pub fn upsert(&mut self, entry: RegistryEntry) -> Result<(), String> {
         let attached = self.attached.contains(&entry.session_id);
-        let previous = self.entries.clone();
-        match self
+        let previous = match self
             .entries
             .iter_mut()
-            .find(|existing| existing.session_id == entry.session_id)
+            .enumerate()
+            .find(|(_, existing)| existing.session_id == entry.session_id)
         {
-            Some(existing) => {
+            Some((index, existing)) => {
+                let previous = (!attached).then(|| (index, existing.clone()));
                 if entry.project_id.is_some() {
                     existing.project_id = entry.project_id;
                 }
                 if entry.title.is_some() {
                     existing.title = entry.title;
+                    existing.title_source = entry.title_source.or(existing.title_source.take());
                 }
                 if entry.parent_session_id.is_some() {
                     existing.parent_session_id = entry.parent_session_id;
@@ -315,14 +333,22 @@ impl Registry {
                 }
                 existing.updated_at = existing.updated_at.max(entry.updated_at);
                 Self::merge_last_turn_ended_at(existing, entry.last_turn_ended_at);
+                previous
             }
-            None => self.entries.push(entry),
-        }
+            None => {
+                self.entries.push(entry);
+                None
+            }
+        };
         if attached {
             return Ok(());
         }
         if let Err(error) = self.save_result() {
-            self.entries = previous;
+            if let Some((index, entry)) = previous {
+                self.entries[index] = entry;
+            } else {
+                self.entries.pop();
+            }
             return Err(error);
         }
         Ok(())
@@ -347,6 +373,7 @@ impl Registry {
                 self.preferences = preferences;
                 return Err(error);
             }
+            self.pending_turn_ends.remove(session_id);
         }
         Ok(removed)
     }
@@ -355,28 +382,79 @@ impl Registry {
     /// time; the registry never fabricates one and never lets an older event
     /// move the timestamp backwards.
     pub fn note_turn_ended(&mut self, session_id: &str, ended_at: u64) -> Result<bool, String> {
-        let previous = self.entries.clone();
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.session_id == session_id)
-        else {
-            return Ok(false);
-        };
-        let changed = entry
-            .last_turn_ended_at
-            .map_or(true, |value| ended_at > value);
-        if changed {
-            entry.last_turn_ended_at = Some(ended_at);
-            if self.attached.contains(session_id) {
-                return Ok(true);
+        self.note_turn_ends([(session_id, ended_at)])
+    }
+
+    pub(crate) fn flush_turn_ends(
+        &mut self,
+        settlements: &[(String, u64)],
+    ) -> Result<bool, String> {
+        let pending = std::mem::take(&mut self.pending_turn_ends);
+        self.note_turn_ends(
+            pending
+                .iter()
+                .map(|(id, timestamp)| (id.as_str(), *timestamp))
+                .chain(
+                    settlements
+                        .iter()
+                        .map(|(id, timestamp)| (id.as_str(), *timestamp)),
+                ),
+        )
+    }
+
+    fn note_turn_ends<'a>(
+        &mut self,
+        settlements: impl IntoIterator<Item = (&'a str, u64)>,
+    ) -> Result<bool, String> {
+        let mut changes = Vec::new();
+        let mut save = false;
+        for (session_id, ended_at) in settlements {
+            let Some((index, entry)) = self
+                .entries
+                .iter_mut()
+                .enumerate()
+                .find(|(_, entry)| entry.session_id == session_id)
+            else {
+                continue;
+            };
+            if entry
+                .last_turn_ended_at
+                .is_none_or(|previous| ended_at > previous)
+            {
+                changes.push((index, entry.last_turn_ended_at));
+                entry.last_turn_ended_at = Some(ended_at);
+                save |= !self.attached.contains(session_id);
             }
+        }
+        if save {
             if let Err(error) = self.save_result() {
-                self.entries = previous;
+                for (index, previous) in changes.into_iter().rev() {
+                    let entry = &mut self.entries[index];
+                    if let Some(timestamp) = entry.last_turn_ended_at {
+                        let pending = self
+                            .pending_turn_ends
+                            .entry(entry.session_id.clone())
+                            .or_default();
+                        *pending = (*pending).max(timestamp);
+                    }
+                    entry.last_turn_ended_at = previous;
+                }
                 return Err(error);
             }
         }
-        Ok(changed)
+        if !self.pending_turn_ends.is_empty() {
+            for (index, _) in &changes {
+                let entry = &self.entries[*index];
+                if self
+                    .pending_turn_ends
+                    .get(&entry.session_id)
+                    .is_some_and(|time| Some(*time) <= entry.last_turn_ended_at)
+                {
+                    self.pending_turn_ends.remove(&entry.session_id);
+                }
+            }
+        }
+        Ok(!changes.is_empty())
     }
 
     fn merge_last_turn_ended_at(existing: &mut RegistryEntry, incoming: Option<u64>) {
@@ -390,19 +468,42 @@ impl Registry {
         }
     }
 
+    /// An explicit user rename. It is final: naming anchors never replace it.
     pub fn rename(&mut self, session_id: &str, title: String) -> Result<bool, String> {
-        let previous = self.entries.clone();
-        let Some(entry) = self
+        self.set_title(session_id, title, crate::naming::TITLE_SOURCE_USER)
+    }
+
+    /// Replace a non-user title with a generated one.
+    pub fn auto_title(&mut self, session_id: &str, title: String) -> Result<bool, String> {
+        self.set_title(session_id, title, crate::naming::TITLE_SOURCE_AUTO)
+    }
+
+    fn set_title(&mut self, session_id: &str, title: String, source: &str) -> Result<bool, String> {
+        let Some(index) = self
             .entries
-            .iter_mut()
-            .find(|entry| entry.session_id == session_id)
+            .iter()
+            .position(|entry| entry.session_id == session_id)
         else {
             return Ok(false);
         };
+        let entry = &mut self.entries[index];
+        // A user rename is final. An untitled entry, a prompt placeholder and an
+        // earlier generated name are all replaceable by a newer anchor.
+        if source == crate::naming::TITLE_SOURCE_AUTO
+            && !crate::naming::replaceable(entry.title_source.as_deref())
+        {
+            return Ok(false);
+        }
+        let previous = entry.clone();
         entry.title = Some(title);
+        entry.title_source = Some(source.into());
         entry.updated_at = unix_ms();
+        // Area entries are excluded from the serialized registry.
+        if self.attached.contains(session_id) {
+            return Ok(true);
+        }
         if let Err(error) = self.save_result() {
-            self.entries = previous;
+            self.entries[index] = previous;
             return Err(error);
         }
         Ok(true)
@@ -470,12 +571,20 @@ fn atomic_write_registry(
     mut checkpoint: impl FnMut(RegistryWriteStage) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::io::Write;
-    struct Temp(PathBuf);
-    impl Drop for Temp {
+    struct Temp<'a>(Option<&'a std::path::Path>);
+    impl Drop for Temp<'_> {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            if let Some(path) = self.0 {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
+    #[cfg(unix)]
+    let parent = std::fs::File::open(
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new(".")),
+    )?;
     let temp = path.with_extension("json.tmp");
     // Never truncate a stale/foreign temp, follow its link or infer success from
     // it. A crash-left temp needs deliberate owner inspection/removal.
@@ -483,21 +592,18 @@ fn atomic_write_registry(
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    let _cleanup = Temp(temp.clone());
+    let mut cleanup = Temp(Some(&temp));
     checkpoint(RegistryWriteStage::BeforeWrite)?;
     file.write_all(raw)?;
     file.sync_all()?;
     drop(file);
     checkpoint(RegistryWriteStage::BeforeRename)?;
     std::fs::rename(&temp, path)?;
+    // Rename consumed the temporary path. A later writer can create it now.
+    cleanup.0 = None;
     checkpoint(RegistryWriteStage::AfterRename)?;
     #[cfg(unix)]
-    std::fs::File::open(
-        path.parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(std::path::Path::new(".")),
-    )?
-    .sync_all()?;
+    parent.sync_all()?;
     // Windows std has no portable directory sync. File contents are flushed
     // before rename; acknowledged process-crash persistence is not a claim of
     // power-loss durability for the parent directory/rename on that platform.
@@ -582,6 +688,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn registry_write_does_not_remove_a_successor_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("registry.json");
+        let temp = path.with_extension("json.tmp");
+
+        atomic_write_registry(&path, b"current registry", |stage| {
+            if stage == RegistryWriteStage::AfterRename {
+                std::fs::write(&temp, b"next writer's temporary data")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"current registry");
+        assert_eq!(
+            std::fs::read(&temp).unwrap(),
+            b"next writer's temporary data"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registry_write_checks_directory_access_before_replacing_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("registry");
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("registry.json");
+        std::fs::write(
+            &path,
+            br#"{"sessions":[{"sessionId":"a","title":"Original"}]}"#,
+        )
+        .unwrap();
+        let mut registry = Registry::load(path.clone()).unwrap();
+        let original_permissions = std::fs::metadata(&directory).unwrap().permissions();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o300)).unwrap();
+
+        // Privileged runners may bypass directory read permissions.
+        if std::fs::File::open(&directory).is_ok() {
+            std::fs::set_permissions(&directory, original_permissions).unwrap();
+            return;
+        }
+        let result = registry.rename("a", "Replacement".into());
+        std::fs::set_permissions(&directory, original_permissions).unwrap();
+
+        assert!(result.is_err());
+        let disk = Registry::load(path).unwrap();
+        assert_eq!(
+            registry.get("a").unwrap().title.as_deref(),
+            Some("Original")
+        );
+        assert_eq!(disk.get("a").unwrap().title.as_deref(), Some("Original"));
+    }
+
+    #[test]
     fn synced_atomic_registry_faults_preserve_prior_bytes_or_report_commit_uncertainty() {
         let root =
             std::env::temp_dir().join(format!("registry-sync-fault-{}", uuid::Uuid::new_v4()));
@@ -663,6 +825,7 @@ mod tests {
                 session_id: "legacy".into(),
                 project_id: None,
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -684,6 +847,33 @@ mod tests {
     }
 
     #[test]
+    fn turn_end_batch_rolls_back_on_failure_and_retries_with_the_newest_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("registry.json");
+        std::fs::write(
+            &path,
+            r#"{"sessions":[{"sessionId":"a","lastTurnEndedAt":5},{"sessionId":"b"}]}"#,
+        )
+        .unwrap();
+        let mut registry = Registry::load(path.clone()).unwrap();
+        let updates = [("a", 10), ("a", 11), ("b", 20), ("b", 19)];
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(registry.note_turn_ends(updates).is_err());
+        assert_eq!(registry.get("a").unwrap().last_turn_ended_at, Some(5));
+        assert_eq!(registry.get("b").unwrap().last_turn_ended_at, None);
+
+        std::fs::remove_dir(&path).unwrap();
+        assert!(registry
+            .flush_turn_ends(&[("a".into(), 8), ("b".into(), 21)])
+            .unwrap());
+        let reopened = Registry::load(path).unwrap();
+        assert_eq!(reopened.get("a").unwrap().last_turn_ended_at, Some(11));
+        assert_eq!(reopened.get("b").unwrap().last_turn_ended_at, Some(21));
+    }
+
+    #[test]
     fn upsert_merges_and_removes() {
         let dir = std::env::temp_dir().join(format!("rpi-web-registry-{}", uuid::Uuid::new_v4()));
         let mut registry = Registry::load(dir.join("sessions.json")).unwrap();
@@ -692,6 +882,7 @@ mod tests {
                 session_id: "a".into(),
                 project_id: Some("project-a".into()),
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -705,6 +896,7 @@ mod tests {
                 session_id: "a".into(),
                 project_id: None,
                 title: Some("first prompt".into()),
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -740,6 +932,56 @@ mod tests {
     }
 
     #[test]
+    fn attached_titles_do_not_require_writing_the_registry() {
+        let dir = std::env::temp_dir().join(format!("rpi-area-title-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("sessions.json");
+        let mut registry = Registry::load(path.clone()).unwrap();
+        let entry = RegistryEntry {
+            session_id: "saved".into(),
+            project_id: None,
+            title: Some("Saved title".into()),
+            title_source: None,
+            parent_session_id: None,
+            fork_entry_id: None,
+            relation: None,
+            created_at: 1,
+            updated_at: 1,
+            last_turn_ended_at: None,
+        };
+        registry.upsert(entry.clone()).unwrap();
+        registry
+            .attach(RegistryEntry {
+                session_id: "area".into(),
+                title: None,
+                ..entry
+            })
+            .unwrap();
+        let saved_bytes = std::fs::read(&path).unwrap();
+        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+
+        let generated = registry.auto_title("area", "Generated".into());
+        let renamed = registry.rename("area", "My area".into());
+        let preserve_rename = registry.auto_title("area", "Another title".into());
+        let failed_durable_rename = registry.rename("saved", "Unsaved".into());
+        let current_bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(generated, Ok(true));
+        assert_eq!(renamed, Ok(true));
+        assert_eq!(preserve_rename, Ok(false));
+        assert_eq!(
+            registry.get("area").unwrap().title.as_deref(),
+            Some("My area")
+        );
+        assert!(failed_durable_rename.is_err());
+        assert_eq!(
+            registry.get("saved").unwrap().title.as_deref(),
+            Some("Saved title")
+        );
+        assert_eq!(current_bytes, saved_bytes);
+    }
+
+    #[test]
     fn reloads_persisted_entries() {
         let dir = std::env::temp_dir().join(format!("rpi-web-registry-{}", uuid::Uuid::new_v4()));
         let path = dir.join("sessions.json");
@@ -749,6 +991,7 @@ mod tests {
                 session_id: "b".into(),
                 project_id: Some("project-b".into()),
                 title: Some("kept".into()),
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -787,6 +1030,7 @@ mod tests {
                 session_id: "tags".into(),
                 project_id: None,
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -821,6 +1065,66 @@ mod tests {
     }
 
     #[test]
+    fn attached_preferences_do_not_write_the_registry_and_mixed_batches_roll_back() {
+        let dir = std::env::temp_dir().join(format!("rpi-area-prefs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        let saved_bytes = br#"{"sessions":[{"sessionId":"saved"}]}"#;
+        std::fs::write(&path, saved_bytes).unwrap();
+        let mut registry = Registry::load(path.clone()).unwrap();
+        registry
+            .attach(RegistryEntry {
+                session_id: "area".into(),
+                ..registry.get("saved").unwrap().clone()
+            })
+            .unwrap();
+        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+
+        let pin = registry.update_preferences("area", Some(true), None, None);
+        let tags = registry.update_preferences_bulk(
+            &["area".into()],
+            None,
+            None,
+            Some(vec!["work".into()]),
+        );
+        let mixed = registry.update_preferences_bulk(
+            &["area".into(), "saved".into(), "saved".into()],
+            Some(false),
+            None,
+            Some(vec!["unsaved".into()]),
+        );
+        let current_bytes = std::fs::read(path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert!(pin.unwrap().pinned);
+        assert_eq!(tags.unwrap()[0].tags, ["work"]);
+        assert!(mixed.is_err());
+        assert!(registry.preferences("area").pinned);
+        assert_eq!(registry.preferences("area").tags, ["work"]);
+        assert!(!registry.preferences.contains_key("saved"));
+        assert_eq!(current_bytes, saved_bytes);
+    }
+
+    #[test]
+    fn unknown_session_leaves_bulk_preferences_unchanged() {
+        let dir = std::env::temp_dir().join(format!("rpi-bulk-prefs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        std::fs::write(&path, br#"{"sessions":[{"sessionId":"saved"}]}"#).unwrap();
+        let mut registry = Registry::load(path).unwrap();
+        let result = registry.update_preferences_bulk(
+            &["saved".into(), "unknown".into()],
+            Some(true),
+            None,
+            None,
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert!(result.is_err());
+        assert!(!registry.preferences.contains_key("saved"));
+    }
+
+    #[test]
     fn legacy_preferences_default_to_empty_tags() {
         let dir =
             std::env::temp_dir().join(format!("rpi-web-legacy-tags-{}", uuid::Uuid::new_v4()));
@@ -842,6 +1146,7 @@ mod tests {
             session_id: "kept".into(),
             project_id: None,
             title: Some("Original".into()),
+            title_source: None,
             parent_session_id: None,
             fork_entry_id: None,
             relation: None,
@@ -859,6 +1164,15 @@ mod tests {
         assert!(registry
             .update_preferences("kept", Some(false), Some(true), None)
             .is_err());
+        assert!(registry
+            .upsert(RegistryEntry {
+                title: Some("Uncommitted replacement".into()),
+                title_source: Some("user".into()),
+                updated_at: 9,
+                last_turn_ended_at: Some(8),
+                ..entry.clone()
+            })
+            .is_err());
         let mut other = entry;
         other.session_id = "unsaved".into();
         assert!(registry.upsert(other).is_err());
@@ -867,6 +1181,10 @@ mod tests {
             registry.get("kept").unwrap().title.as_deref(),
             Some("Original")
         );
+        let kept = registry.get("kept").unwrap();
+        assert_eq!(kept.title_source, None);
+        assert_eq!(kept.updated_at, 1);
+        assert_eq!(kept.last_turn_ended_at, None);
         assert!(registry.preferences("kept").pinned);
         assert!(!registry.preferences("kept").archived);
         assert_eq!(Registry::load(path).unwrap().entries().len(), 1);

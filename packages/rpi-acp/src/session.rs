@@ -18,6 +18,7 @@
 //! the agent's tools run in the client's workspace.
 
 use rpi_extcore::host::{HostSession, SessionOptions};
+use rpi_extcore::run::PromptRun;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ use tokio::io::AsyncWrite;
 use tokio::io::{AsyncBufReadExt, BufReader};
 #[cfg(test)]
 use tokio::process::Command;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::protocol::{ContentBlock, Writer};
@@ -283,6 +284,20 @@ impl Session {
         acp_session_id: &str,
         blocks: &[ContentBlock],
     ) -> Result<&'static str, String> {
+        self.prompt_with_cancellation(writer, acp_session_id, blocks, None)
+            .await
+    }
+
+    pub(crate) async fn prompt_with_cancellation(
+        self: &Arc<Self>,
+        writer: &Arc<Writer>,
+        acp_session_id: &str,
+        blocks: &[ContentBlock],
+        cancellation: Option<watch::Receiver<bool>>,
+    ) -> Result<&'static str, String> {
+        if cancellation.as_ref().is_some_and(|cancel| *cancel.borrow()) {
+            return Ok("cancelled");
+        }
         let mut run = match compact_instructions(blocks) {
             Some(instructions) => self.rpc.begin_compaction(instructions).await?,
             None => match prompt_content(blocks)? {
@@ -290,9 +305,42 @@ impl Session {
                 None => self.rpc.begin_prompt(prompt_text(blocks)).await?,
             },
         };
+        let mut dialogs = DialogTasks::default();
+        let (stop_reason, settled) = {
+            let stream = self.stream_prompt(writer, acp_session_id, &mut run, &mut dialogs);
+            tokio::pin!(stream);
+            if let Some(mut cancellation) = cancellation {
+                // Begin queues the native command before this abort can run.
+                // Keep polling cancellation even if an ACP update is backpressured.
+                tokio::select! {
+                    biased;
+                    result = &mut stream => result,
+                    () = async {
+                        if cancellation.wait_for(|requested| *requested).await.is_ok() {
+                            let _ = self.abort().await;
+                        }
+                    } => stream.await,
+                }
+            } else {
+                stream.await
+            }
+        };
+        dialogs.cancel_all(writer, acp_session_id).await;
+        if settled {
+            self.refresh_context_usage(writer, acp_session_id).await;
+        }
+        stop_reason
+    }
+
+    async fn stream_prompt(
+        self: &Arc<Self>,
+        writer: &Arc<Writer>,
+        acp_session_id: &str,
+        run: &mut PromptRun,
+        dialogs: &mut DialogTasks,
+    ) -> (Result<&'static str, String>, bool) {
         let mut cancelled = false;
         let mut settled = false;
-        let mut dialogs = DialogTasks::default();
 
         let stop_reason = 'prompt: loop {
             let event = tokio::select! {
@@ -310,7 +358,8 @@ impl Session {
             };
             match event {
                 Ok(value) => {
-                    let progress = run.tracker.observe(&value, cancelled);
+                    let (progress, is_run_event) =
+                        run.tracker.observe_with_scope(&value, cancelled);
                     for delta in progress.deltas {
                         writer
                             .notify(
@@ -353,21 +402,19 @@ impl Session {
                         }
                         continue;
                     }
-                    let updates = if matches!(
-                        value["type"].as_str(),
-                        Some("message_start" | "message_update" | "message_end")
-                    ) {
-                        Vec::new()
-                    } else {
-                        translate_event(&value).into_iter().collect::<Vec<_>>()
-                    };
-                    for update in updates {
-                        writer
-                            .notify(
-                                "session/update",
-                                json!({"sessionId": acp_session_id, "update": update}),
-                            )
-                            .await;
+                    if !is_run_event {
+                        continue;
+                    }
+                    // The tracker already projected message frames.
+                    if value["type"] != "message_update" {
+                        if let Some(update) = translate_event(&value) {
+                            writer
+                                .notify(
+                                    "session/update",
+                                    json!({"sessionId": acp_session_id, "update": update}),
+                                )
+                                .await;
+                        }
                     }
                     if let Some(plan) = translate_plan_event(&value) {
                         writer
@@ -400,11 +447,7 @@ impl Session {
                 }
             }
         };
-        dialogs.cancel_all(writer, acp_session_id).await;
-        if settled {
-            self.refresh_context_usage(writer, acp_session_id).await;
-        }
-        stop_reason
+        (stop_reason, settled)
     }
 
     /// A presentation gate spans the native read and completed frame write.
@@ -1297,6 +1340,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn correlated_prompt_projects_only_its_own_tool_and_plan_updates() {
+        let (stdin, commands) = tokio::io::duplex(8192);
+        let (rpc, events) = HostSession::test_connection_with_ready(
+            stdin,
+            64,
+            json!({"semantics":{"executionLifecycle":"correlated-v1"}}),
+        );
+        let session = Session::attach_for_test(rpc).await.unwrap();
+        let (output, peer) = tokio::io::duplex(8192);
+        let writer = Arc::new(Writer::with_output(output));
+        let task = tokio::spawn(async move { session.prompt(&writer, "s", &[]).await });
+        let mut commands = BufReader::new(commands).lines();
+        let mut replies = BufReader::new(peer).lines();
+        let command = read_json(&mut commands).await;
+        let request = &command["id"];
+
+        events
+            .send(json!({"type":"response","id":request,"success":true,"data":{"accepted":true}}))
+            .unwrap();
+        events
+            .send(json!({
+                "type":"tool_execution_start","toolCallId":"no-execution","toolName":"read",
+                "requestId":request,"lane":"main"
+            }))
+            .unwrap();
+        events
+            .send(json!({
+                "type":"execution_started","executionId":"current","requestId":request,"lane":"main"
+            }))
+            .unwrap();
+        events.send(json!({
+            "type":"ui_dialog_request","requestId":"question","ui":{"kind":"input","title":"Question"}
+        })).unwrap();
+        let answer = read_json(&mut commands).await;
+        assert_eq!(
+            (answer["requestId"].as_str(), answer["cancelled"].as_bool()),
+            (Some("question"), Some(true))
+        );
+
+        for (tool_id, owner, execution, lane) in [
+            ("autonomous", Value::Null, "other", "main"),
+            ("stale", request.clone(), "old", "main"),
+            ("other-lane", request.clone(), "current", "child"),
+            ("matched", request.clone(), "current", "main"),
+        ] {
+            events
+                .send(json!({
+                    "type":"tool_execution_start","toolCallId":tool_id,"toolName":"todo",
+                    "requestId":owner,"executionId":execution,"lane":lane
+                }))
+                .unwrap();
+            events
+                .send(json!({
+                    "type":"tool_execution_update","toolCallId":tool_id,"toolName":"todo",
+                    "requestId":owner,"executionId":execution,"lane":lane,
+                    "partialResult":{"content":[{"type":"text","text":tool_id}]}
+                }))
+                .unwrap();
+            events
+                .send(json!({
+                    "type":"tool_execution_end","toolCallId":tool_id,"toolName":"todo",
+                    "requestId":owner,"executionId":execution,"lane":lane,
+                    "result":{"details":{"todos":[{"text":tool_id,"done":true}]}}
+                }))
+                .unwrap();
+        }
+        events
+            .send(json!({
+                "type":"agent_settled","outcome":"completed",
+                "requestId":request,"executionId":"current","lane":"main"
+            }))
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                .await
+                .expect("the matching settlement must end the prompt")
+                .unwrap(),
+            Ok("end_turn"),
+        );
+        let mut updates = Vec::new();
+        while let Some(line) = replies.next_line().await.unwrap() {
+            let message: Value = serde_json::from_str(&line).unwrap();
+            let update = &message["params"]["update"];
+            let identity = update["toolCallId"]
+                .as_str()
+                .or_else(|| update.pointer("/entries/0/content").and_then(Value::as_str));
+            updates.push((
+                update["sessionUpdate"].as_str().unwrap().to_owned(),
+                identity.unwrap().to_owned(),
+            ));
+        }
+        assert_eq!(
+            updates
+                .iter()
+                .map(|(kind, id)| (kind.as_str(), id.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("tool_call", "matched"),
+                ("tool_call_update", "matched"),
+                ("tool_call_update", "matched"),
+                ("plan", "matched"),
+            ],
+        );
+    }
+
+    #[tokio::test]
     async fn native_prompt_errors_and_terminal_outcomes_are_not_successes() {
         for (response, settlement, expected) in [
             (
@@ -1349,6 +1498,82 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[tokio::test]
+    async fn cancelling_before_start_sends_no_native_command() {
+        let (session, commands) = test_session();
+        let mut commands = BufReader::new(commands).lines();
+        let writer = Arc::new(Writer::with_output(tokio::io::sink()));
+        let (_cancel, cancelled) = watch::channel(true);
+        assert_eq!(
+            session
+                .prompt_with_cancellation(&writer, "s", &[], Some(cancelled))
+                .await,
+            Ok("cancelled"),
+        );
+        let (_cancel, live) = watch::channel(false);
+        let task = tokio::spawn({
+            let session = session.clone();
+            async move {
+                session
+                    .prompt_with_cancellation(&writer, "s", &[], Some(live))
+                    .await
+            }
+        });
+        let command = read_json(&mut commands).await;
+        assert_eq!(command["type"], "prompt");
+        settle_prompt(&session, &command, json!({"outcome":"completed"}));
+        assert_eq!(task.await.unwrap(), Ok("end_turn"));
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_prompt_during_a_backpressured_update_reaches_native() {
+        use tokio::io::AsyncReadExt;
+        use tokio::time::{timeout, Duration};
+
+        let (session, commands) = test_session();
+        let mut commands = BufReader::new(commands).lines();
+        let (output, mut peer) = tokio::io::duplex(1);
+        let writer = Arc::new(Writer::with_output(output));
+        let (cancel, cancelled) = watch::channel(false);
+        let task = tokio::spawn({
+            let session = session.clone();
+            async move {
+                session
+                    .prompt_with_cancellation(&writer, "s", &[], Some(cancelled))
+                    .await
+            }
+        });
+        let prompt = read_json(&mut commands).await;
+        let events = session.events.as_ref().unwrap();
+        events.send(json!({"type":"response","id":prompt["id"],"success":true,"data":{"accepted":true}})).unwrap();
+        events
+            .send(
+                json!({"type":"message_update","eventType":"text_delta","delta":"blocked output"}),
+            )
+            .unwrap();
+        // A one-byte pipe proves the update has started while its write remains pending.
+        let first = timeout(Duration::from_secs(2), peer.read_u8())
+            .await
+            .unwrap()
+            .unwrap();
+        cancel.send_replace(true);
+        assert_eq!(read_json(&mut commands).await["type"], "abort");
+        events
+            .send(json!({"type":"agent_settled","outcome":"aborted"}))
+            .unwrap();
+        let mut frame = vec![first];
+        timeout(Duration::from_secs(2), peer.read_to_end(&mut frame))
+            .await
+            .unwrap()
+            .unwrap();
+        let frame: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(
+            frame["params"]["update"]["content"]["text"],
+            "blocked output"
+        );
+        assert_eq!(task.await.unwrap(), Ok("cancelled"));
     }
 
     #[tokio::test]

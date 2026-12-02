@@ -26,6 +26,13 @@ ACP adapters.
 `/mcp/ws` is a convenience channel, not an MCP transport: stock MCP clients only
 speak stdio and Streamable HTTP.
 
+Stdio clients can close stdin and keep reading replies to calls already
+dispatched. While stdin is open, 30 seconds without output progress closes a
+stalled connection. After EOF, a pending write gets two seconds to make
+progress. A tool call that has yet to produce output can still use the
+existing 600-second completion budget. A host shutdown cancels the writer
+and pending calls before retiring the native session.
+
 ## Getting the binaries
 
 ```bash
@@ -63,9 +70,13 @@ For a client that speaks HTTP instead of spawning processes, point it at
 returns `Mcp-Session-Id`, requires it on later requests, and answers `404` once a
 session is gone.
 
-`GET /mcp` with that session id opens the standalone server stream: an SSE stream
-carrying server notifications (resource updates) that is independent of any POST.
-It honours `Last-Event-ID` for replay and answers `400` without a session header.
+`GET /mcp` with that session ID opens the standalone SSE stream for server
+notifications such as resource updates. A `Last-Event-ID` from an interrupted
+POST resumes that POST stream and can deliver its original reply. A cursor
+from the standalone stream replays that stream. The server returns `400` for
+a missing session header or malformed cursor and `404` for an unknown stream.
+Prompt progress and elicitation use the SSE stream opened by the originating
+POST.
 
 ## What the client can call
 
@@ -101,8 +112,10 @@ arguments, defaults and limits.
 
 16 MiB per frame/body/WebSocket message, 16 concurrent `tools/call` requests,
 8 HTTP sessions by default, 16 retained streams per session, 512 retained SSE
-events per stream, 256 KiB of model-visible text per result, 600 s per request,
-15-minute idle session retirement.
+events per stream, 256 KiB of model-visible text per result, 600 s per request.
+HTTP sessions become eligible for retirement after 15 minutes without
+MCP activity. The reaper checks every minute and keeps sessions with an
+unfinished POST stream.
 
 ## Troubleshooting
 
@@ -112,7 +125,7 @@ events per stream, 256 KiB of model-visible text per result, 600 s per request,
 | SSE stream ends after a reconnect | Resume with `Last-Event-ID`; a stream whose events expired also answers `404`. |
 | `429 too many MCP sessions` | `--max-sessions` reached; `DELETE /mcp` or raise the limit. |
 | `-32603 another tool call is already driving the agent` | One prompt at a time per session; wait or `rpi_abort`. |
-| Prompt returns `isError` with `prompt cancelled` | `notifications/cancelled` aborted the run. |
+| Prompt returns `isError` with `prompt cancelled` | The request was cancelled before starting or the native run reported cancellation. |
 | `deniedApprovals` in the result | A dialog was denied: the client did not advertise `elicitation`, declined it, did not answer, or the dialog had no answerable shape. |
 | Prompt never settles | In this environment the native child can stall after `message_start`; check `rpi --mode rpc` directly before blaming the adapter. |
 

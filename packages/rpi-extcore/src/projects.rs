@@ -1,7 +1,10 @@
 //! Persistent project catalog. Browser-created projects stay inside the managed root.
 use crate::workspace::Project;
 use serde::{Deserialize, Serialize};
-use std::path::{Component, Path, PathBuf};
+use std::{
+    io::Write,
+    path::{Component, Path, PathBuf},
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedProject {
@@ -47,10 +50,40 @@ impl ProjectCreation {
 
 impl Projects {
     pub fn load(configured: Vec<Project>, root: PathBuf, file: PathBuf) -> Result<Self, String> {
+        Self::load_with_fallback(configured, root, file, None)
+    }
+
+    pub(crate) fn load_for_registry(
+        configured: Vec<Project>,
+        root: PathBuf,
+        registry: &Path,
+    ) -> Result<Self, String> {
+        let name = registry
+            .file_name()
+            .ok_or_else(|| "registry path must include a filename".to_string())?;
+        let legacy = registry.with_file_name("projects.json");
+        if name == "sessions.json" {
+            return Self::load(configured, root, legacy);
+        }
+        let fallback = (name != "projects.json").then_some(legacy);
+        let file = registry.with_file_name(".rpi-project-catalogs").join(name);
+        Self::load_with_fallback(configured, root, file, fallback.as_deref())
+    }
+
+    fn load_with_fallback(
+        configured: Vec<Project>,
+        root: PathBuf,
+        file: PathBuf,
+        fallback: Option<&Path>,
+    ) -> Result<Self, String> {
         std::fs::create_dir_all(&root)
             .map_err(|e| format!("cannot create projects directory: {e}"))?;
         let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-        let saved: Vec<SavedProject> = match std::fs::read(&file) {
+        let bytes = std::fs::read(&file).or_else(|error| match fallback {
+            Some(legacy) if error.kind() == std::io::ErrorKind::NotFound => std::fs::read(legacy),
+            _ => Err(error),
+        });
+        let saved: Vec<SavedProject> = match bytes {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|e| format!("cannot read project catalog: {e}"))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -59,15 +92,15 @@ impl Projects {
         let mut entries = configured;
         for item in &saved {
             if let Ok(mut project) = Project::new(&item.path) {
-                if project.root.starts_with(&root) {
-                    if let Some(existing) = entries.iter_mut().find(|p| p.id == project.id) {
-                        existing.name = item.name.clone();
-                        existing.archived = item.archived;
-                    } else {
-                        project.name = item.name.clone();
-                        project.archived = item.archived;
-                        entries.push(project);
-                    }
+                // Configured roots already have admission. The managed-root
+                // check applies when loading an additional project.
+                if let Some(existing) = entries.iter_mut().find(|p| p.root == project.root) {
+                    existing.name = item.name.clone();
+                    existing.archived = item.archived;
+                } else if is_managed_project(&root, &project.root) {
+                    project.name = item.name.clone();
+                    project.archived = item.archived;
+                    entries.push(project);
                 }
             }
         }
@@ -108,7 +141,7 @@ impl Projects {
             };
             let canonical =
                 std::fs::canonicalize(&path).map_err(|_| "directory does not exist".to_string())?;
-            if !canonical.starts_with(&self.root) || canonical == self.root {
+            if !is_managed_project(&self.root, &canonical) {
                 return Err("choose a folder inside the projects directory".into());
             }
             canonical
@@ -204,17 +237,31 @@ impl Projects {
     }
 
     fn save(&self) -> Result<(), String> {
-        if let Some(parent) = self.file.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let parent = self
+            .file
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(&self.saved).map_err(|e| e.to_string())?;
+        let staging = parent.join(format!(".rpi-projects-{}.tmp", uuid::Uuid::new_v4()));
+        let mut writer = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)
+            .map_err(|e| format!("cannot stage project catalog: {e}"))?;
+        let written = writer.write_all(&bytes).and_then(|()| writer.sync_all());
+        drop(writer);
+        let result = written.and_then(|()| std::fs::rename(&staging, &self.file));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&staging);
         }
-        let temp = self.file.with_extension("json.tmp");
-        std::fs::write(
-            &temp,
-            serde_json::to_vec_pretty(&self.saved).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        std::fs::rename(temp, &self.file).map_err(|e| format!("cannot save project catalog: {e}"))
+        result.map_err(|e| format!("cannot save project catalog: {e}"))
     }
+}
+
+fn is_managed_project(root: &Path, path: &Path) -> bool {
+    path != root && path.starts_with(root)
 }
 
 fn project_name(name: &str) -> Result<String, String> {
@@ -251,30 +298,101 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn catalog_write_failure_keeps_existing_projects_and_can_be_recovered() {
-        let temp =
-            std::env::temp_dir().join(format!("rpi-project-failure-{}", uuid::Uuid::new_v4()));
-        let root = temp.join("projects");
-        let file = temp.join("projects.json");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("projects");
+        let file = temp.path().join("projects.json");
         let mut store = Projects::load(Vec::new(), root.clone(), file.clone()).unwrap();
         let first = store.add("first", None, false).await.unwrap();
         let original = std::fs::read(&file).unwrap();
-        let blocked = file.with_extension("json.tmp");
-        std::fs::create_dir(&blocked).unwrap();
+        let backup = temp.path().join("confirmed.json");
+        std::fs::rename(&file, &backup).unwrap();
+        std::fs::create_dir(&file).unwrap();
         assert!(store.add("second", None, false).await.is_err());
         assert_eq!(store.entries.len(), 1);
         assert_eq!(store.saved.len(), 1);
-        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        let mut names = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["confirmed.json", "projects", "projects.json"]);
         assert!(root.join("second").is_dir());
-        std::fs::remove_dir(blocked).unwrap();
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(backup, &file).unwrap();
         let recovered = store.add("second", Some("second"), false).await.unwrap();
         let loaded = Projects::load(Vec::new(), root, file.clone()).unwrap();
         assert_eq!(loaded.entries.len(), 2);
         assert_eq!(loaded.entries[0].id, first.id);
         assert_eq!(loaded.entries[1].id, recovered.id);
         std::fs::write(&file, b"broken JSON").unwrap();
-        assert!(Projects::load(Vec::new(), temp.join("projects"), file).is_err());
-        std::fs::remove_dir_all(temp).unwrap();
+        assert!(Projects::load(Vec::new(), temp.path().join("projects"), file).is_err());
     }
+    #[tokio::test]
+    async fn configured_projects_restore_metadata_outside_the_managed_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("managed");
+        let file = temp.path().join("projects.json");
+        let configured_path = temp.path().join("configured");
+        let removed_path = temp.path().join("previously-configured");
+        std::fs::create_dir(&configured_path).unwrap();
+        std::fs::create_dir(&removed_path).unwrap();
+        let configured = Project::new(&configured_path).unwrap();
+        let removed = Project::new(&removed_path).unwrap();
+
+        let mut store = Projects::load(
+            vec![configured.clone(), removed.clone()],
+            root.clone(),
+            file.clone(),
+        )
+        .unwrap();
+        store
+            .rename(&configured.id, "Configured display name")
+            .await
+            .unwrap();
+        store.set_archived(&configured.id, true).await.unwrap();
+        store
+            .rename(&removed.id, "Previous display name")
+            .await
+            .unwrap();
+
+        let loaded = Projects::load(vec![configured.clone()], root, file).unwrap();
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].id, configured.id);
+        assert_eq!(loaded.entries[0].name, "Configured display name");
+        assert!(loaded.entries[0].archived);
+    }
+
+    #[tokio::test]
+    async fn the_managed_root_itself_requires_explicit_configuration() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("managed");
+        let child_path = root.join("configured-child");
+        let file = temp.path().join("projects.json");
+        std::fs::create_dir_all(&child_path).unwrap();
+        let managed = Project::new(&root).unwrap();
+        let child = Project::new(&child_path).unwrap();
+
+        let mut store = Projects::load(vec![managed.clone()], root.clone(), file.clone()).unwrap();
+        store
+            .rename(&managed.id, "Managed display name")
+            .await
+            .unwrap();
+        store.set_archived(&managed.id, true).await.unwrap();
+        let added = store.add("saved-child", None, false).await.unwrap();
+
+        let loaded = Projects::load(vec![child.clone()], root.clone(), file.clone()).unwrap();
+        let ids: Vec<_> = loaded.entries.iter().map(|project| &project.id).collect();
+        assert_eq!(ids, vec![&child.id, &added.id]);
+
+        let explicitly_configured = Projects::load(vec![managed], root, file).unwrap();
+        assert_eq!(
+            explicitly_configured.entries[0].name,
+            "Managed display name"
+        );
+        assert!(explicitly_configured.entries[0].archived);
+    }
+
     #[tokio::test]
     async fn project_names_can_be_renamed_without_moving_the_directory() {
         let temp =
@@ -296,6 +414,24 @@ mod tests {
         assert_eq!(loaded.entries[0].root, project.root);
         std::fs::remove_dir_all(temp).unwrap();
     }
+    #[tokio::test]
+    async fn catalog_save_leaves_an_existing_staging_file_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("projects");
+        let file = temp.path().join("projects.json");
+        let mut store = Projects::load(Vec::new(), root.clone(), file.clone()).unwrap();
+        let staging = file.with_extension("json.tmp");
+        std::fs::write(&staging, b"previous staging data").unwrap();
+        let project = store.add("new project", None, false).await.unwrap();
+
+        assert_eq!(
+            std::fs::read(&staging).ok().as_deref(),
+            Some(b"previous staging data".as_slice())
+        );
+        let loaded = Projects::load(Vec::new(), root, file).unwrap();
+        assert_eq!(loaded.entries[0].id, project.id);
+    }
+
     #[tokio::test]
     async fn project_archive_state_persists_across_catalog_reload() {
         let temp =

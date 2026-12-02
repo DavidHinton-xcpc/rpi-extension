@@ -124,7 +124,9 @@ fn windows_pending_pipe_read_does_not_retain_runtime() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use crate::service::{open_session, BackendConfig, Service};
+    use crate::service::{
+        create_session, open_session, BackendConfig, CreateSessionRequest, Service,
+    };
     use std::os::unix::fs::PermissionsExt;
 
     struct Fixture {
@@ -173,6 +175,7 @@ mod unix {
                     session_id: "startup-test".into(),
                     project_id: None,
                     title: None,
+                    title_source: None,
                     parent_session_id: None,
                     fork_entry_id: None,
                     relation: None,
@@ -202,6 +205,15 @@ mod unix {
 
     const READY_SCRIPT: &str = r#"
 printf 'started\n' >> started
+printf '{"type":"ready","protocol":"rpi"}\n'
+while IFS= read -r line; do
+    case "$line" in *'"type":"stop"'*) exit 0;; esac
+done
+"#;
+
+    const GATED_READY_SCRIPT: &str = r#"
+printf 'started\n' >> started
+while [ ! -e release ]; do sleep 0.02; done
 printf '{"type":"ready","protocol":"rpi"}\n'
 while IFS= read -r line; do
     case "$line" in *'"type":"stop"'*) exit 0;; esac
@@ -278,6 +290,23 @@ exit 1
         );
     }
 
+    #[test]
+    fn releasing_a_launch_guard_unlocks_open_descriptor_copies() {
+        let fixture = Fixture::new(READY_SCRIPT);
+        let options = fixture.options();
+        let guard = LaunchGuard::acquire(&options).unwrap();
+        // Another child may still have the descriptor from fork before exec.
+        let inherited_descriptor = guard.file.try_clone().unwrap();
+        assert!(LaunchGuard::acquire(&options).is_err());
+        drop(guard);
+
+        let replacement = LaunchGuard::acquire(&options)
+            .expect("releasing the owner must unlock independently of descriptor lifetime");
+        drop(inherited_descriptor);
+        assert!(LaunchGuard::acquire(&options).is_err());
+        drop(replacement);
+    }
+
     #[tokio::test]
     async fn fork_cut_entrypoint_preserves_launch_ownership_and_arguments() {
         let f = Fixture::new(&format!("printf '%s\\n' \"$@\" > argv\n{READY_SCRIPT}"));
@@ -326,6 +355,85 @@ exit 1
         })
         .await
         .expect("cancelled startup must finish owned cleanup");
+    }
+
+    mod session_list {
+        use super::*;
+        use crate::service::{list_sessions, session_metadata, MetadataRequest, SessionListQuery};
+
+        #[tokio::test]
+        async fn session_list_skips_filtered_host_before_reading_its_projection() {
+            let f = Fixture::new(READY_SCRIPT);
+            let service = f.service().await;
+            let (kind, _) = open_session(&service, "startup-test".into()).await;
+            assert_eq!(kind, crate::reply::ReplyKind::Success);
+            let host = service.live_session("startup-test").await.unwrap();
+            let projection = host.runtime.state.write().await;
+            let result = tokio::time::timeout(
+                Duration::from_millis(500),
+                list_sessions(
+                    &service,
+                    SessionListQuery {
+                        project_id: Some("another-project".into()),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await;
+            drop(projection);
+            service.shutdown().await;
+
+            assert_eq!(
+                result.expect("filtered host delayed the list"),
+                json!({"sessions":[]})
+            );
+        }
+
+        #[tokio::test]
+        async fn session_list_does_not_hold_registry_while_waiting_for_host_projection() {
+            let f = Fixture::new(READY_SCRIPT);
+            let service = f.service().await;
+            let (kind, _) = open_session(&service, "startup-test".into()).await;
+            assert_eq!(kind, crate::reply::ReplyKind::Success);
+            let host = service.live_session("startup-test").await.unwrap();
+            let projection = host.runtime.state.write().await;
+            let mut listing = Box::pin(list_sessions(&service, SessionListQuery::default()));
+            assert!(futures_util::poll!(&mut listing).is_pending());
+
+            let updated = tokio::time::timeout(
+                Duration::from_secs(1),
+                session_metadata(
+                    &service,
+                    "startup-test".into(),
+                    MetadataRequest {
+                        pinned: Some(true),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await;
+            drop(projection);
+            let listed = listing.await;
+            let refreshed = list_sessions(
+                &service,
+                SessionListQuery {
+                    q: Some("  STARTUP-test  ".into()),
+                    status: Some("READY".into()),
+                    pinned: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await;
+            service.shutdown().await;
+
+            assert_eq!(
+                updated.expect("list delayed a metadata write").0,
+                crate::reply::ReplyKind::Success
+            );
+            assert_eq!(listed["sessions"][0]["status"], "ready");
+            assert_eq!(listed["sessions"][0]["pinned"], false);
+            assert_eq!(refreshed["sessions"][0]["pinned"], true);
+        }
     }
 
     #[tokio::test]
@@ -380,16 +488,7 @@ exit 1
 
     #[tokio::test]
     async fn cancelled_open_request_keeps_its_service_owner_and_deduplicates_next_open() {
-        let f = Fixture::new(
-            r#"
-printf 'started\n' >> started
-while [ ! -e release ]; do sleep 0.02; done
-printf '{"type":"ready","protocol":"rpi"}\n'
-while IFS= read -r line; do
-    case "$line" in *'"type":"stop"'*) exit 0;; esac
-done
-"#,
-        );
+        let f = Fixture::new(GATED_READY_SCRIPT);
         let service = f.service().await;
         let owner = service.clone();
         let task = tokio::spawn(async move { open_session(&owner, "startup-test".into()).await });
@@ -412,5 +511,187 @@ done
             1
         );
         service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_session_requests_waiting_for_lifecycle_do_not_start_hosts() {
+        let f = Fixture::new(GATED_READY_SCRIPT);
+        let config = f.service().await.config.clone();
+        let mut registry = crate::registry::Registry::load(config.registry.clone()).unwrap();
+        let mut recorded = registry.get("startup-test").unwrap().clone();
+        recorded.session_id = "queued-reopen".into();
+        registry.upsert(recorded).unwrap();
+        let service = Service::new(config).unwrap();
+        let owner = service.clone();
+        let first = tokio::spawn(async move { open_session(&owner, "startup-test".into()).await });
+        f.wait_started().await;
+
+        let mut create = Box::pin(create_session(&service, CreateSessionRequest::default()));
+        assert!(futures_util::poll!(&mut create).is_pending());
+        drop(create);
+        let mut reopen = Box::pin(open_session(&service, "queued-reopen".into()));
+        assert!(futures_util::poll!(&mut reopen).is_pending());
+        drop(reopen);
+        tokio::task::yield_now().await;
+
+        // Place a live-open request behind anything still admitted to the
+        // lifecycle lock, so it can observe completion without starting a host.
+        let owner = service.clone();
+        let barrier =
+            tokio::spawn(async move { open_session(&owner, "startup-test".into()).await });
+        std::fs::write(f.root.join("release"), "").unwrap();
+        let (first, barrier) = tokio::time::timeout(Duration::from_secs(8), async {
+            (first.await.unwrap(), barrier.await.unwrap())
+        })
+        .await
+        .unwrap();
+        service.shutdown().await;
+
+        assert_eq!(first.1["status"], "ready", "{first:?}");
+        assert_eq!(barrier.1["status"], "ready", "{barrier:?}");
+        let registry = crate::registry::Registry::load(service.config.registry.clone()).unwrap();
+        let starts = std::fs::read_to_string(f.root.join("started")).unwrap();
+        assert!(
+            registry.entries().len() == 2
+                && registry.get("queued-reopen").unwrap().updated_at == 1
+                && starts.lines().count() == 1,
+            "recorded sessions: {}, reopened timestamp: {}, native starts: {}",
+            registry.entries().len(),
+            registry.get("queued-reopen").unwrap().updated_at,
+            starts.lines().count()
+        );
+    }
+
+    async fn assert_shutdown_refuses_pending_start(creating: bool) {
+        let f = Fixture::new(GATED_READY_SCRIPT);
+        let service = f.service().await;
+        let owner = service.clone();
+        let startup = tokio::spawn(async move {
+            if creating {
+                create_session(&owner, CreateSessionRequest::default()).await
+            } else {
+                open_session(&owner, "startup-test".into()).await
+            }
+        });
+        f.wait_started().await;
+
+        let mut shutdown = Box::pin(service.shutdown());
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        std::fs::write(f.root.join("release"), "").unwrap();
+        let (kind, payload) = tokio::time::timeout(Duration::from_secs(8), startup)
+            .await
+            .unwrap()
+            .unwrap();
+        shutdown.await;
+
+        assert_eq!(kind, crate::reply::ReplyKind::Unavailable, "{payload}");
+        assert_eq!(payload["error"], "service shutting down");
+        assert!(service.live_session("startup-test").await.is_none());
+        let registry = crate::registry::Registry::load(service.config.registry.clone()).unwrap();
+        assert_eq!(registry.entries().len(), 1, "creation was published");
+        assert_eq!(registry.entries()[0].updated_at, 1, "reopen was published");
+    }
+
+    #[tokio::test]
+    async fn service_shutdown_refuses_create_still_waiting_for_native_ready() {
+        assert_shutdown_refuses_pending_start(true).await;
+    }
+
+    #[tokio::test]
+    async fn service_shutdown_refuses_reopen_still_waiting_for_native_ready() {
+        assert_shutdown_refuses_pending_start(false).await;
+    }
+
+    #[tokio::test]
+    async fn area_attachment_prefers_native_host_and_accepts_the_legacy_preview() {
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        for (accepted, expected) in [
+            ("--native-host=test", "--native-host=test\n"),
+            ("--host=test", "--native-host=test\n--host=test\n"),
+        ] {
+            let f = Fixture::new(&format!(
+                r#"
+printf '%s\n' "$1" >> calls
+if [ "$1" = '{accepted}' ]; then
+    printf '{{"type":"ready","protocol":"rpi","sessionId":"{ID}","hostId":"{ID}","sharedHostArea":"test","sessionPath":"%s/{ID}.jsonl"}}\n' "$PWD"
+else
+    printf '{{"type":"ready","protocol":"rpi","sessionId":"{ID}"}}\n'
+fi
+while IFS= read -r line; do
+    case "$line" in *'"type":"stop"'*) exit 0;; esac
+done
+"#,
+            ));
+            let service = f.service().await;
+            let result = service.attach_host_area("test").await;
+            let attached = service.live_session(ID).await.is_some();
+            service.shutdown().await;
+            assert_eq!(result, Ok(()));
+            assert!(attached);
+            assert_eq!(
+                std::fs::read_to_string(f.root.join("calls")).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_area_ready_does_not_retry_the_legacy_preview() {
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        let f = Fixture::new(&format!(
+            r#"
+printf '%s\n' "$1" >> calls
+printf '{{"type":"ready","protocol":"rpi","sessionId":"{ID}","sharedHostArea":"test"}}\n'
+while IFS= read -r line; do
+    case "$line" in *'"type":"stop"'*) exit 0;; esac
+done
+"#,
+        ));
+        let service = f.service().await;
+        let result = service.attach_host_area("").await;
+        service.shutdown().await;
+        assert!(result.unwrap_err().contains("did not report a Host id"));
+        assert_eq!(
+            std::fs::read_to_string(f.root.join("calls")).unwrap(),
+            "--native-host\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn service_shutdown_refuses_an_area_attachment_before_publication() {
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        let f = Fixture::new(&format!(
+            r#"
+printf 'started\n' >> started
+while [ ! -e release ]; do sleep 0.02; done
+printf '{{"type":"ready","protocol":"rpi","sessionId":"{ID}","hostId":"{ID}","sharedHostArea":"test","sessionPath":"%s/{ID}.jsonl"}}\n' "$PWD"
+while IFS= read -r line; do
+    case "$line" in *'"type":"stop"'*) exit 0;; esac
+done
+"#,
+        ));
+        let service = f.service().await;
+        let owner = service.clone();
+        let startup = tokio::spawn(async move { owner.attach_host_area("test").await });
+        f.wait_started().await;
+        let mut shutdown = Box::pin(service.shutdown());
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        std::fs::write(f.root.join("release"), "").unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(8), startup)
+            .await
+            .unwrap()
+            .unwrap();
+        shutdown.await;
+
+        assert_eq!(result, Err("service shutting down".into()));
+        assert_eq!(
+            service.attach_host_area("test").await,
+            Err("service shutting down".into())
+        );
+        assert!(service.live_session(ID).await.is_none());
+        assert_eq!(
+            std::fs::read_to_string(f.root.join("started")).unwrap(),
+            "started\n"
+        );
     }
 }

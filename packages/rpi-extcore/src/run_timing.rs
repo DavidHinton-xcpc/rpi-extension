@@ -14,9 +14,12 @@ const BYTE_BUDGET: usize = 4 * 1024 * 1024;
 const RECORD_BUDGET: usize = 4096;
 const MAX_LINE: usize = 32 * 1024 * 1024;
 const RETAINED_SCRATCH: usize = 64 * 1024;
+const CHECKPOINT_BYTES: usize = 4096;
 const MAX_TIMINGS: usize = 20_000;
-/// Scans are keyed by `(session, selector)`, so the bound is per scan slot.
 const MAX_SCANS: usize = 32;
+// Keep one maximum-size partial record and its timing metadata resumable
+// while limiting how many large scans can be retained across sessions.
+const MAX_CACHED_SCAN_BYTES: usize = 96 * 1024 * 1024;
 const MAX_LANES: usize = 128;
 
 #[derive(Debug, Default, Deserialize)]
@@ -81,6 +84,7 @@ struct Scan {
     header: bool,
     active: HashMap<String, Active>,
     timings: Vec<RunTiming>,
+    timing_text_bytes: usize,
 }
 #[derive(PartialEq)]
 struct Identity {
@@ -106,13 +110,11 @@ pub(crate) struct RunTimingCache {
     scans: VecDeque<(ScanKey, Scan)>,
 }
 
-/// One cached scan per `(session, selector)` pair. Entry-ID filters still share
-/// a single slot per session because they are bounded batches of one logical
-/// row lookup; `all` is a different result set and needs its own scan.
+/// One cached scan per native transcript root and session.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct ScanKey {
+    root: PathBuf,
     session: String,
-    all: bool,
 }
 fn io_error(e: std::io::Error) -> ServiceError {
     failure(
@@ -134,6 +136,30 @@ fn short(v: &Value) -> Option<&str> {
 }
 
 impl RunTimingCache {
+    fn limit_retained_scans(&mut self, max_bytes: usize) -> Result<(), ServiceError> {
+        if self
+            .scans
+            .back()
+            .is_some_and(|(_, scan)| scan.retained_bytes() > max_bytes)
+        {
+            self.scans.pop_back();
+            return Err(limit("run timing scan exceeds memory budget"));
+        }
+        let mut retained = self
+            .scans
+            .iter()
+            .map(|(_, scan)| scan.retained_bytes())
+            .sum::<usize>();
+        while self.scans.len() > MAX_SCANS || retained > max_bytes {
+            let (_, oldest) = self
+                .scans
+                .pop_front()
+                .expect("a retained scan exceeds the budget");
+            retained -= oldest.retained_bytes();
+        }
+        Ok(())
+    }
+
     pub(crate) fn query(
         &mut self,
         id: &str,
@@ -141,6 +167,7 @@ impl RunTimingCache {
         query: &RunTimingsQuery,
     ) -> Result<RunTimingsPage, ServiceError> {
         query.validate()?;
+        let canonical_root = fs::canonicalize(root).map_err(io_error)?;
         // `all` is the session-total lookup: entry selection is intentionally
         // ignored so runs outside a bounded transcript window still count.
         let selected: HashSet<_> = if query.all {
@@ -148,23 +175,20 @@ impl RunTimingCache {
         } else {
             query.entry_ids.iter().map(String::as_str).collect()
         };
-        // The row and session-total selectors are independent readers over the
-        // same transcript. They must not own one shared scan slot: the footer
-        // polls `all` on every settlement while the transcript asks for visible
-        // entry IDs, and a single slot made each request evict the other
-        // selector's scan, so every call restarted from offset 0.
+        // Both selectors advance the same scan while keeping their cursors
+        // distinct. Changing row selection does not change the row cursor.
+        let cursor_suffix = if query.all { ":all" } else { ":rows" };
         let mut scan = match self
             .scans
             .iter()
-            .position(|(key, _)| key.session == id && key.all == query.all)
+            .position(|(key, _)| key.root == canonical_root && key.session == id)
         {
             Some(index) => {
                 // A stale client must not evict or promote a healthy newer generation.
-                if query
-                    .cursor
-                    .as_ref()
-                    .is_some_and(|c| c != &self.scans[index].1.generation)
-                {
+                if query.cursor.as_ref().is_some_and(|cursor| {
+                    cursor.strip_suffix(cursor_suffix)
+                        != Some(self.scans[index].1.generation.as_str())
+                }) {
                     return Err(conflict());
                 }
                 self.scans.remove(index).unwrap().1
@@ -173,7 +197,7 @@ impl RunTimingCache {
                 if query.cursor.is_some() {
                     return Err(conflict());
                 }
-                let path = discover(root, id)?;
+                let path = discover(&canonical_root, id)?;
                 let m = fs::metadata(&path).map_err(io_error)?;
                 Scan {
                     path,
@@ -187,12 +211,12 @@ impl RunTimingCache {
                     header: false,
                     active: HashMap::new(),
                     timings: Vec::new(),
+                    timing_text_bytes: 0,
                 }
             }
         };
         // Once the cursor matches, errors invalidate the affected cached scan.
         // File changes must still invalidate it, unlike a stale-client rejection.
-        let canonical_root = fs::canonicalize(root).map_err(io_error)?;
         let canonical = fs::canonicalize(&scan.path).map_err(io_error)?;
         if !canonical.starts_with(&canonical_root) {
             return Err(failure(
@@ -202,19 +226,14 @@ impl RunTimingCache {
         }
         let mut file = File::open(&canonical).map_err(io_error)?;
         let m = file.metadata().map_err(io_error)?;
-        if !m.is_file()
-            || identity(&m) != scan.identity
-            || m.len() < scan.length
-            || (m.len() == scan.length && m.modified().ok() != scan.modified)
-        {
-            return Err(conflict());
-        }
+        scan.validate_metadata(&m)?;
         if !scan.anchor.is_empty() {
             file.seek(SeekFrom::Start(scan.offset - scan.anchor.len() as u64))
                 .map_err(io_error)?;
-            let mut anchor = vec![0; scan.anchor.len()];
-            file.read_exact(&mut anchor).map_err(io_error)?;
-            if anchor != scan.anchor {
+            let mut buffer = [0; CHECKPOINT_BYTES];
+            let anchor = &mut buffer[..scan.anchor.len()];
+            file.read_exact(anchor).map_err(io_error)?;
+            if anchor != scan.anchor.as_slice() {
                 return Err(conflict());
             }
         }
@@ -222,60 +241,12 @@ impl RunTimingCache {
         if scan.header {
             validate_header(&mut file, id)?;
         }
-        file.seek(SeekFrom::Start(scan.offset)).map_err(io_error)?;
-        let mut bytes = 0;
-        let mut records = 0;
-        // Read no farther than the metadata snapshot. A concurrent append is handled next call.
         let total = m.len();
-        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
-        use std::io::BufRead;
-        while scan.offset < total && bytes < BYTE_BUDGET && records < RECORD_BUDGET {
-            let available = reader.fill_buf().map_err(io_error)?;
-            if available.is_empty() {
-                return Err(conflict());
-            }
-            let n = available
-                .len()
-                .min(BYTE_BUDGET - bytes)
-                .min((total - scan.offset) as usize);
-            let chunk = &available[..n];
-            let take = chunk.iter().position(|b| *b == b'\n').map_or(n, |p| p + 1);
-            if scan.pending.len() + take > if scan.header { MAX_LINE } else { 64 * 1024 } {
-                return Err(limit("native JSONL line exceeds supported bound"));
-            }
-            scan.pending.extend_from_slice(&chunk[..take]);
-            reader.consume(take);
-            bytes += take;
-            scan.offset += take as u64;
-            if scan.pending.last() == Some(&b'\n') {
-                let value: Value = serde_json::from_slice(&scan.pending)
-                    .map_err(|_| failure(ReplyKind::Unavailable, "invalid native JSONL record"))?;
-                if !scan.header {
-                    check_header(&value, id)?;
-                    scan.header = true;
-                } else {
-                    scan.record(&value)?;
-                }
-                if scan.pending.capacity() > RETAINED_SCRATCH {
-                    scan.pending = Vec::new();
-                } else {
-                    scan.pending.clear();
-                }
-                records += 1;
-            }
-        }
-        let mut file = reader.into_inner();
-        let size = scan.offset.min(4096) as usize;
-        file.seek(SeekFrom::Start(scan.offset - size as u64))
-            .map_err(io_error)?;
-        scan.anchor.resize(size, 0);
-        file.read_exact(&mut scan.anchor).map_err(io_error)?;
-        let after = file.metadata().map_err(io_error)?;
-        if identity(&after) != scan.identity || after.len() < total {
-            return Err(conflict());
-        }
+        scan.advance(&mut file, id, total)?;
         scan.modified = m.modified().ok();
         scan.length = total;
+        let after = file.metadata().map_err(io_error)?;
+        scan.validate_metadata(&after)?;
         let page = RunTimingsPage {
             timings: scan
                 .timings
@@ -284,24 +255,120 @@ impl RunTimingCache {
                 .cloned()
                 .collect(),
             complete: scan.header && scan.offset == total && scan.pending.is_empty(),
-            cursor: Some(scan.generation.clone()),
+            cursor: Some(format!("{}{cursor_suffix}", scan.generation)),
             scanned_bytes: scan.offset,
             total_bytes: total,
         };
         self.scans.push_back((
             ScanKey {
+                root: canonical_root,
                 session: id.to_owned(),
-                all: query.all,
             },
             scan,
         ));
-        while self.scans.len() > MAX_SCANS {
-            self.scans.pop_front();
-        }
+        self.limit_retained_scans(MAX_CACHED_SCAN_BYTES)?;
         Ok(page)
     }
 }
 impl Scan {
+    fn validate_metadata(&self, metadata: &Metadata) -> Result<(), ServiceError> {
+        if !metadata.is_file()
+            || identity(metadata) != self.identity
+            || metadata.len() < self.length
+            || (metadata.len() == self.length && metadata.modified().ok() != self.modified)
+        {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+
+    fn advance(
+        &mut self,
+        file: &mut (impl Read + Seek),
+        id: &str,
+        total: u64,
+    ) -> Result<(), ServiceError> {
+        if self.offset == total {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(self.offset)).map_err(io_error)?;
+        let mut bytes = 0;
+        let mut records = 0;
+        // Limit the read before buffering. A concurrent append is handled
+        // after the snapshot's byte window on a later call.
+        let window = (total - self.offset).min(BYTE_BUDGET as u64);
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file.take(window));
+        use std::io::BufRead;
+        while bytes < window as usize && records < RECORD_BUDGET {
+            let chunk = reader.fill_buf().map_err(io_error)?;
+            if chunk.is_empty() {
+                return Err(conflict());
+            }
+            let take = chunk
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(chunk.len(), |p| p + 1);
+            let pending_len = self.pending.len() + take;
+            let line_limit = if self.header { MAX_LINE } else { 64 * 1024 };
+            if pending_len > line_limit {
+                return Err(limit("native JSONL line exceeds supported bound"));
+            }
+            if pending_len > self.pending.capacity() {
+                // Align growth to the page and line bounds even when an earlier
+                // record leaves the first chunk smaller than the reader buffer.
+                let capacity = pending_len.next_power_of_two().min(line_limit);
+                self.pending.reserve_exact(capacity - self.pending.len());
+            }
+            self.pending.extend_from_slice(&chunk[..take]);
+            reader.consume(take);
+            bytes += take;
+            self.offset += take as u64;
+            if self.pending.last() == Some(&b'\n') {
+                if !self.header {
+                    check_header(&self.pending, id)?;
+                    self.header = true;
+                } else {
+                    let value: Value = serde_json::from_slice(&self.pending).map_err(|_| {
+                        failure(ReplyKind::Unavailable, "invalid native JSONL record")
+                    })?;
+                    self.record(&value)?;
+                }
+                if self.pending.capacity() > RETAINED_SCRATCH {
+                    self.pending = Vec::new();
+                } else {
+                    self.pending.clear();
+                }
+                records += 1;
+            }
+        }
+        let file = reader.into_inner().into_inner();
+        let size = self.offset.min(CHECKPOINT_BYTES as u64) as usize;
+        file.seek(SeekFrom::Start(self.offset - size as u64))
+            .map_err(io_error)?;
+        self.anchor.resize(size, 0);
+        file.read_exact(&mut self.anchor).map_err(io_error)?;
+        Ok(())
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.pending.capacity()
+            + self.anchor.capacity()
+            + self.path.capacity()
+            + self.generation.capacity()
+            + self.timings.capacity() * std::mem::size_of::<RunTiming>()
+            + self.timing_text_bytes
+            + self.active.capacity() * std::mem::size_of::<(String, Active)>()
+            + self
+                .active
+                .iter()
+                .map(|(lane, active)| {
+                    lane.capacity()
+                        + active.id.capacity()
+                        + active.last.as_ref().map_or(0, String::capacity)
+                })
+                .sum::<usize>()
+    }
+
     fn record(&mut self, v: &Value) -> Result<(), ServiceError> {
         let lane = match v.get("lane") {
             Some(Value::String(s)) if s.len() <= 256 => s.as_str(),
@@ -356,7 +423,7 @@ impl Scan {
                         if self.timings.len() >= MAX_TIMINGS {
                             return Err(limit("run timing metadata capacity exceeded"));
                         }
-                        self.timings.push(RunTiming {
+                        let timing = RunTiming {
                             run_id: active.id,
                             lane: lane.to_owned(),
                             final_entry_id: last,
@@ -364,7 +431,12 @@ impl Scan {
                             finished_at: end,
                             elapsed_ms: elapsed,
                             outcome: outcome.to_owned(),
-                        });
+                        };
+                        self.timing_text_bytes += timing.run_id.capacity()
+                            + timing.lane.capacity()
+                            + timing.final_entry_id.capacity()
+                            + timing.outcome.capacity();
+                        self.timings.push(timing);
                     }
                 }
             }
@@ -397,7 +469,10 @@ fn visible(m: &Value) -> bool {
         _ => false,
     }
 }
-fn check_header(v: &Value, id: &str) -> Result<(), ServiceError> {
+fn check_header(line: &[u8], id: &str) -> Result<(), ServiceError> {
+    let invalid_header = || failure(ReplyKind::Unavailable, "invalid native header");
+    crate::history::validate_native_header_keys(line).map_err(|_| invalid_header())?;
+    let v: Value = serde_json::from_slice(line).map_err(|_| invalid_header())?;
     if v["kind"] != "header" || v["version"] != 4 || v["id"] != id {
         return Err(failure(
             ReplyKind::Unavailable,
@@ -419,13 +494,12 @@ fn validate_header(file: &mut File, id: &str) -> Result<(), ServiceError> {
             "invalid or oversized native header",
         ));
     }
-    let v = serde_json::from_slice(&line)
-        .map_err(|_| failure(ReplyKind::Unavailable, "invalid native header"))?;
-    check_header(&v, id)
+    check_header(&line, id)
 }
 fn discover(root: &Path, id: &str) -> Result<PathBuf, ServiceError> {
-    let root = fs::canonicalize(root).map_err(io_error)?;
-    let mut dirs = VecDeque::from([(root.clone(), 0)]);
+    let legacy_name = format!("{id}.jsonl");
+    let native_suffix = format!("_{id}.jsonl");
+    let mut dirs = VecDeque::from([(root.to_owned(), 0)]);
     let mut count = 0;
     let mut found = None;
     while let Some((dir, depth)) = dirs.pop_front() {
@@ -435,17 +509,16 @@ fn discover(root: &Path, id: &str) -> Result<PathBuf, ServiceError> {
                 return Err(limit("session file discovery exceeds 10000 entries"));
             }
             let entry = entry.map_err(io_error)?;
-            let kind = entry.file_type().map_err(io_error)?;
-            if kind.is_dir() && depth == 0 {
+            if depth == 0 && entry.file_type().map_err(io_error)?.is_dir() {
                 dirs.push_back((entry.path(), 1));
             }
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !(name == format!("{id}.jsonl") || name.ends_with(&format!("_{id}.jsonl"))) {
+            if name != legacy_name && !name.ends_with(&native_suffix) {
                 continue;
             }
             let path = fs::canonicalize(entry.path()).map_err(io_error)?;
-            if !path.starts_with(&root) {
+            if !path.starts_with(root) {
                 return Err(failure(
                     ReplyKind::AccessDenied,
                     "transcript escapes session root",
@@ -595,6 +668,30 @@ mod tests {
         }
     }
     #[test]
+    fn transcript_roots_for_the_same_session_keep_independent_cursors() {
+        let original = Fixture::new(false);
+        let relocated = tempfile::tempdir().unwrap();
+        fs::copy(
+            &original.path,
+            relocated.path().join(original.path.file_name().unwrap()),
+        )
+        .unwrap();
+        let mut cache = RunTimingCache::default();
+        let initial = original.query(&mut cache, None, &[]).unwrap();
+        let current = cache
+            .query(&original.id, relocated.path(), &RunTimingsQuery::default())
+            .unwrap();
+        assert_ne!(initial.cursor, current.cursor);
+        assert_eq!(
+            original
+                .query(&mut cache, initial.cursor.clone(), &[])
+                .unwrap()
+                .cursor,
+            initial.cursor,
+        );
+    }
+
+    #[test]
     fn all_runs_query_is_not_limited_by_visible_entry_ids() {
         let f = Fixture::new(false);
         f.start("older", "main", 1, "run");
@@ -621,10 +718,7 @@ mod tests {
         assert_eq!(page.timings.len(), 2);
         assert_eq!(page.timings.iter().map(|t| t.elapsed_ms).sum::<u64>(), 15);
 
-        // The row query still selects by entry ID, and cannot inherit the
-        // broader result set from the session-total scan. It owns its own scan
-        // slot, so the row reader never stops the session-total reader (and
-        // vice versa) from continuing where it left off.
+        // The row query selects by entry ID while reusing the timing index.
         let row = f.query(&mut cache, None, &["newer-answer"]).unwrap();
         assert_eq!(row.timings.len(), 1);
         assert_eq!(row.timings[0].run_id, "newer");
@@ -654,6 +748,53 @@ mod tests {
                 )
                 .unwrap_err()
                 .0,
+            ReplyKind::Conflict
+        );
+    }
+
+    #[test]
+    fn row_and_total_selectors_continue_one_transcript_scan() {
+        let f = Fixture::new(false);
+        f.start("run", "main", 1, "run");
+        f.append(
+            json!({"kind":"entry","type":"message","id":"large","lane":"main",
+            "message":{"role":"assistant","content":"x".repeat(6 * 1024 * 1024)}}),
+        );
+        f.finish("run", "main", 5);
+        let mut cache = RunTimingCache::default();
+        let total_query = RunTimingsQuery {
+            all: true,
+            ..Default::default()
+        };
+        let initial = cache.query(&f.id, &f.root, &total_query).unwrap();
+        assert!(!initial.complete);
+        assert_eq!(initial.scanned_bytes, BYTE_BUDGET as u64);
+
+        let rows = f.query(&mut cache, None, &["large"]).unwrap();
+        assert!(
+            rows.complete,
+            "row lookup scanned {} bytes",
+            rows.scanned_bytes
+        );
+        assert_eq!(rows.timings[0].elapsed_ms, 4);
+        assert_eq!(cache.scans.len(), 1);
+        assert_ne!(rows.cursor, initial.cursor);
+
+        let total = cache
+            .query(
+                &f.id,
+                &f.root,
+                &RunTimingsQuery {
+                    cursor: initial.cursor.clone(),
+                    ..total_query
+                },
+            )
+            .unwrap();
+        assert!(total.complete);
+        assert_eq!(total.cursor, initial.cursor);
+        assert_eq!(total.timings[0].elapsed_ms, rows.timings[0].elapsed_ms);
+        assert_eq!(
+            f.query(&mut cache, total.cursor, &["large"]).unwrap_err().0,
             ReplyKind::Conflict
         );
     }
@@ -767,6 +908,76 @@ mod tests {
         assert!(page.complete);
         assert_eq!(page.timings[0].final_entry_id, "image");
     }
+    #[test]
+    fn unchanged_scan_reuses_the_checkpoint_without_body_io() {
+        let f = Fixture::new(false);
+        let mut cache = RunTimingCache::default();
+        let page = f.query(&mut cache, None, &[]).unwrap();
+        assert!(page.complete);
+        let scan = &mut cache.scans.back_mut().unwrap().1;
+        let mut reader = std::io::Cursor::new(fs::read(&f.path).unwrap());
+        let checkpoint = scan.anchor.clone();
+        scan.advance(&mut reader, &f.id, page.total_bytes).unwrap();
+        assert_eq!(reader.position(), 0);
+        assert_eq!(scan.anchor, checkpoint);
+    }
+
+    #[test]
+    fn scan_read_stops_at_the_captured_file_length() {
+        struct CountedReader {
+            cursor: std::io::Cursor<Vec<u8>>,
+            bytes_read: usize,
+        }
+        impl Read for CountedReader {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let read = self.cursor.read(buffer)?;
+                self.bytes_read += read;
+                Ok(read)
+            }
+        }
+        impl Seek for CountedReader {
+            fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+                self.cursor.seek(position)
+            }
+        }
+
+        let f = Fixture::new(false);
+        let mut cache = RunTimingCache::default();
+        f.query(&mut cache, None, &[]).unwrap();
+        let scan = &mut cache.scans.back_mut().unwrap().1;
+        let record = b"{\"kind\":\"record\",\"type\":\"noop\"}\n";
+        let mut contents = fs::read(&f.path).unwrap();
+        contents.extend_from_slice(record);
+        let captured_length = contents.len() as u64;
+        contents.resize(contents.len() + 1024, b'x');
+        let mut input = CountedReader {
+            cursor: std::io::Cursor::new(contents),
+            bytes_read: 0,
+        };
+
+        scan.advance(&mut input, &f.id, captured_length).unwrap();
+        assert_eq!(scan.offset, captured_length);
+        assert_eq!(input.bytes_read, record.len() + scan.anchor.len());
+    }
+
+    #[test]
+    fn metadata_validation_rejects_an_equal_length_update() {
+        let f = Fixture::new(false);
+        let mut cache = RunTimingCache::default();
+        f.query(&mut cache, None, &[]).unwrap();
+        let scan = &cache.scans.back().unwrap().1;
+        let file = File::options().write(true).open(&f.path).unwrap();
+        let before = file.metadata().unwrap();
+        file.set_modified(before.modified().unwrap() + std::time::Duration::from_secs(2))
+            .unwrap();
+        let after = file.metadata().unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(
+            scan.validate_metadata(&after).unwrap_err().0,
+            ReplyKind::Conflict
+        );
+    }
+
     #[test]
     fn truncate_replacement_and_invalid_cursor_invalidate() {
         for replace in [false, true] {
@@ -899,6 +1110,67 @@ mod tests {
     }
 
     #[test]
+    fn retained_memory_limit_evicts_oldest_cursor_and_preserves_newest_scan() {
+        let oldest = Fixture::new(false);
+        let latest = Fixture::new(false);
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&oldest.path)
+            .unwrap();
+        write!(file, "{{\"partial\":\"{}", "x".repeat(96 * 1024)).unwrap();
+        latest.start("new", "main", 1, "run");
+        latest.message("new-answer", "main");
+        latest.finish("new", "main", 3);
+
+        let mut cache = RunTimingCache::default();
+        let old = oldest.query(&mut cache, None, &[]).unwrap();
+        let new = latest.query(&mut cache, None, &["new-answer"]).unwrap();
+        let latest_scan = &cache.scans.back().unwrap().1;
+        assert!(latest_scan.timing_text_bytes > 0);
+        cache
+            .limit_retained_scans(latest_scan.retained_bytes())
+            .unwrap();
+
+        assert!(!old.complete);
+        assert_eq!(
+            oldest.query(&mut cache, old.cursor, &[]).unwrap_err().0,
+            ReplyKind::Conflict
+        );
+        let next = latest
+            .query(&mut cache, new.cursor.clone(), &["new-answer"])
+            .unwrap();
+        assert_eq!(next.cursor, new.cursor);
+        assert_eq!(next.timings[0].elapsed_ms, 2);
+    }
+    #[test]
+    fn first_page_of_a_large_record_retains_at_most_one_page_of_scratch() {
+        let f = Fixture::new(false);
+        f.start("run", "main", 1, "run");
+        let mut file = fs::OpenOptions::new().append(true).open(&f.path).unwrap();
+        write!(file, "{{\"kind\":\"entry\",\"type\":\"message\",\"id\":\"large\",\"lane\":\"main\",\"message\":{{\"role\":\"assistant\",\"content\":\"").unwrap();
+        let chunk = vec![b'x'; 64 * 1024];
+        for _ in 0..96 {
+            file.write_all(&chunk).unwrap();
+        }
+        writeln!(file, "\"}}}}").unwrap();
+        drop(file);
+        f.finish("run", "main", 5);
+
+        let mut cache = RunTimingCache::default();
+        let first = f.query(&mut cache, None, &["large"]).unwrap();
+        assert_eq!(first.scanned_bytes, BYTE_BUDGET as u64);
+        assert!(!first.complete);
+        let retained_capacity = cache.scans.back().unwrap().1.pending.capacity();
+        let last = f.query(&mut cache, first.cursor, &["large"]).unwrap();
+        assert!(last.complete);
+        assert_eq!(last.timings[0].elapsed_ms, 4);
+        assert!(
+            retained_capacity <= BYTE_BUDGET,
+            "retained {retained_capacity} bytes"
+        );
+    }
+
+    #[test]
     fn completed_large_lines_release_scratch_but_partial_lines_survive() {
         let f = Fixture::new(false);
         f.start("r", "main", 1, "run");
@@ -972,6 +1244,35 @@ mod tests {
         assert_eq!(page.timings.len(), 1);
         assert_eq!(page.timings[0].lane, "main");
         assert_eq!(page.timings[0].final_entry_id, "a");
+    }
+
+    #[test]
+    fn fresh_and_continued_timing_queries_reject_duplicate_native_header_keys() {
+        let f = Fixture::new(false);
+        let header = format!(
+            "{{\"kind\":\"header\",\"version\":4,\"id\":\"{}\",\"flag\":false,\"test\":false}}\n",
+            f.id
+        );
+        fs::write(&f.path, &header).unwrap();
+        f.append(json!({"kind":"record","type":"fixture","padding":"x".repeat(CHECKPOINT_BYTES)}));
+        let mut cache = RunTimingCache::default();
+        let previous = f.query(&mut cache, None, &[]).unwrap();
+
+        // Keep the header length and saved checkpoint bytes unchanged while the
+        // transcript grows. The continuation must validate the header itself.
+        let duplicate = header.replace("\"test\"", "\"flag\"");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&f.path)
+            .unwrap()
+            .write_all(duplicate.as_bytes())
+            .unwrap();
+        f.append(json!({"kind":"record","type":"fixture"}));
+        let cursor = previous.cursor.expect("first query retains a cursor");
+        let resumed = f.query(&mut cache, Some(cursor), &[]);
+        let fresh = f.query(&mut RunTimingCache::default(), None, &[]);
+        assert_eq!(resumed.unwrap_err().0, ReplyKind::Unavailable);
+        assert_eq!(fresh.unwrap_err().0, ReplyKind::Unavailable);
     }
 
     #[test]

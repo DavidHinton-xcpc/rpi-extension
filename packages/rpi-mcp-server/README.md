@@ -37,11 +37,11 @@ rpi-mcp-bridge --http 0.0.0.0:8080 --token "$TOKEN" --allow-origin https://ide.e
 
 | Endpoint | Behaviour |
 | --- | --- |
-| `POST /mcp` | JSON-RPC frames. Requests get one JSON response, or an SSE stream when the client sends `Accept: text/event-stream` **and** the body calls `rpi_prompt`. Notifications/responses only → `202`. Streams emit `id: <stream>:<seq>` and can be resumed with `Last-Event-ID`. |
-| `GET /mcp` | Standalone server stream (SSE) for one session; requires `Mcp-Session-Id` (`400` without one, `404` when unknown). Carries server notifications only — resource updates — and honours `Last-Event-ID`. |
-| `DELETE /mcp` | Terminates the session (`204`), so later requests get `404`. |
+| `POST /mcp` | JSON-RPC frames. Requests get one JSON response, or an SSE stream when the client sends `Accept: text/event-stream` **and** the body calls `rpi_prompt`. Notifications/responses only → `202`. Streams emit `id: <stream>:<seq>` and can be resumed with `Last-Event-ID`. A malformed cursor returns `400` before dispatch. An unissued sequence returns `404`. |
+| `GET /mcp` | Standalone server stream (SSE) for one session; requires `Mcp-Session-Id` (`400` without one, `404` when unknown). Without a cursor, carries session resource updates. With `Last-Event-ID`, resumes the original stream. |
+| `DELETE /mcp` | Terminates the session (`204`), so later requests get `404`. Pending JSON requests return `503`, streaming requests receive terminal errors for unanswered IDs, and standalone SSE and WebSockets close. |
 | `OPTIONS /mcp` | Browser preflight: `204` with CORS headers for an allowed origin, `403` otherwise. |
-| `GET /mcp/ws` | Private WebSocket upgrade. First frame is `{"jsonrpc":"2.0","method":"rpi/session","params":{"sessionId":"…"}}`; reattach with `?session=<id>`. |
+| `GET /mcp/ws` | Private WebSocket upgrade. First frame is `{"jsonrpc":"2.0","method":"rpi/session","params":{"sessionId":"…"}}`; reattach with `?session=<id>`. Requests already in flight keep their original reply channel. |
 
 Session rules: `initialize` without `Mcp-Session-Id` opens a session and returns
 the id in the response header; every later request must send it back. An unknown
@@ -60,21 +60,35 @@ preflight response so a browser client can call `POST /mcp` directly. Bearer
 tokens are compared in constant time. There is no TLS and no OAuth: put it behind a
 trusted proxy or keep it on loopback.
 
+If the HTTP reply deadline expires, a JSON POST returns `504`. If the reply
+source closes first, it returns `503`. An open SSE response emits a JSON-RPC
+error for each unanswered request before it ends. The deadline covers both
+queuing the requests and gathering their replies.
+
 ### Stream resumption
 
+Prompt progress and elicitation requests use the prompt's SSE stream. JSON
+responses carry the final reply, and session-level resource updates use the
+standalone GET stream.
+
 Every SSE frame carries `id: <stream>:<seq>`. If the connection drops mid-prompt,
-re-send the request with `Last-Event-ID: <stream>:<seq>` (the last event you
-received): the server replays the retained events after that point and continues
-live, without re-executing the prompt. Retained per stream: 512 events or
-8 MiB, whichever is reached first; 16 streams per session. An unknown stream, or one whose events already expired, is
-`404` — re-read `rpi://session/transcript` instead of guessing. A resumed POST
-ignores its body, so a reconnect can never start a second run. A client that
-falls more than the retained window behind (for example a paused reader) is
-disconnected instead of being silently fed a stream with holes.
+send a GET with the session header and the last received `Last-Event-ID`.
+The server replays retained events after that cursor and then continues live.
+Each stream retains up to 512 events and 8 MiB of encoded JSON payloads, with
+up to 16 retained POST streams per session. An oversized event creates a gap.
+Readers still waiting for that event disconnect. An unknown stream or expired
+cursor returns `404`. Re-read `rpi://session/transcript` to recover. A resumed POST
+ignores its body and never starts a second run.
+
+A standalone GET without `Last-Event-ID` starts at the oldest retained
+notification. To resume, send the last event's `id` as `Last-Event-ID`.
+If that cursor has expired, re-read the resource and open a fresh GET.
 
 `/mcp/ws` is a convenience channel for our own clients (one bidirectional socket
 on the same native session), not something an MCP client can use. It shares the
-access checks, session table and idle reaper with the HTTP transport.
+access checks, session table and idle reaper with the HTTP transport. If a socket
+falls behind the outbound queue, the server closes it with code `1011`.
+Reattaching to a live session starts a fresh feed on that session.
 
 ## Tools
 
@@ -96,9 +110,15 @@ unknown tool, calling before `initialize`, too many concurrent calls) are
 JSON-RPC errors.
 
 `rpi_prompt` streams `notifications/progress` when the client sends
-`_meta.progressToken`. `notifications/cancelled` targeting the active
-`rpi_prompt` request aborts the native run; the prompt then settles with
-`isError: true` and `{"error":"prompt cancelled"}`.
+`_meta.progressToken`. `notifications/cancelled` targets the original request
+ID, including its JSON type. A queued tool call can be cancelled before it
+starts. A running `rpi_prompt` or `rpi_compact` forwards abort to native and
+holds its run lease through settlement. Cancelled runs return `isError: true`
+and `{"error":"prompt cancelled"}`, which also completes a waiting HTTP or SSE
+request.
+
+If the adapter falls behind the native run event stream, the tool returns an
+error and the backend is stopped. Start a new MCP session to continue.
 
 ## Resources
 
@@ -110,7 +130,9 @@ JSON-RPC errors.
 `resources/list` returns exactly these two; `resources/read` renders them without
 starting a run. `resources/subscribe` is supported: whenever the native run
 settles, the server sends `notifications/resources/updated` for each subscribed
-URI so the client re-reads instead of polling. Reads are bounded to 256 KiB of
+URI so the client re-reads instead of polling. If the watcher misses events, it
+also asks subscribed clients to refresh their potentially stale resources.
+Reads are bounded to 256 KiB of
 text and the transcript is capped at the newest 200 messages.
 
 ## Getting the bridge
@@ -209,7 +231,9 @@ to use gated tools.
   default, 16 retained streams per session and 512 retained events/8 MiB per stream.
 - 64 queued outbound frames of backpressure.
 - 256 KiB of model-visible text per tool result, truncated with
-  `\n[truncated]`.
+  `\n[truncated]`. Prompt and compaction results retain this text prefix
+  during the run. Optional progress notifications still count all emitted
+  text, including text beyond the prefix.
 - One `rpi_prompt` at a time: a second concurrent prompt fails closed with
   `-32603` instead of queueing behind the active run.
 - Other tools run concurrently with an active prompt, so `rpi_state`,

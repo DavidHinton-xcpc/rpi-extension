@@ -55,6 +55,12 @@ class ReapedHost {
   calls: Call[] = [];
   streamClosers: Array<() => void> = [];
   live = false;
+  eventEpoch?: string;
+  replaceOnSubscribe?: string;
+  terminalOnSubscribe = false;
+  terminalGapOnSubscribe = false;
+  terminalWhileReading = false;
+  releaseSnapshot?: () => void;
   /** Fail the first `open` too, to prove a deleted session is not resurrected. */
   openFails = false;
 
@@ -137,6 +143,36 @@ class ReapedHost {
         return route.fulfill({ json: session });
       }
       if (kind === "events") {
+        if (this.replaceOnSubscribe) {
+          this.eventEpoch = this.replaceOnSubscribe;
+          this.replaceOnSubscribe = undefined;
+        }
+        const epoch = new URL(request.url()).searchParams.get("eventEpoch");
+        if (epoch && epoch !== this.eventEpoch) {
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body: 'event: resync_required\ndata: {"type":"resync_required"}\n\n',
+          });
+        }
+        if (this.terminalWhileReading) {
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body: 'retry: 60000\nevent: agent_start\nid: 4\ndata: {"type":"agent_start"}\n\n',
+          });
+        }
+        if (this.terminalGapOnSubscribe) {
+          this.terminalGapOnSubscribe = false;
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body: 'event: resync_required\ndata: {"type":"resync_required","terminal":true}\n\nevent: host_closed\nid: 6\ndata: {"type":"host_closed"}\n\n',
+          });
+        }
+        if (this.terminalOnSubscribe) {
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body: 'event: host_closed\nid: 4\ndata: {"type":"host_closed"}\n\n',
+          });
+        }
         // Hold the stream open like a real host. Closing it here would make
         // EventSource reconnect immediately and mask the recovery behaviour.
         // Keep the response pending so EventSource stays connected, exactly like
@@ -155,7 +191,16 @@ class ReapedHost {
       if (!this.live)
         return route.fulfill({ status: 404, json: { error: "session not found" } });
       if (kind === "snapshot") {
-              return route.fulfill({ json: snapshot(A) });
+        if (this.terminalWhileReading && this.count("snapshot") > 1) {
+          await new Promise<void>((resolve) => {
+            this.releaseSnapshot = resolve;
+          });
+          return route.fulfill({ status: 503, json: { error: "host closed" } })
+            .catch(() => undefined);
+        }
+        return route.fulfill({
+          json: { ...snapshot(A), eventEpoch: this.eventEpoch },
+        });
       }
       const data: Record<string, unknown> = {
         get_state: state(A),
@@ -183,6 +228,113 @@ const test = base.extend<{ host: ReapedHost }>({
     await host.install(page);
     await use(page);
   },
+});
+
+test("a replacement host with the same sequence triggers a fresh snapshot", async ({
+  page,
+  host,
+}) => {
+  const original = "11111111-1111-4111-8111-111111111111";
+  const replacement = "22222222-2222-4222-8222-222222222222";
+  host.eventEpoch = original;
+  host.replaceOnSubscribe = replacement;
+
+  await page.goto("/");
+  await expect
+    .poll(() =>
+      host.calls
+        .filter((call) => call.kind === "events")
+        .slice(0, 2)
+        .map((call) => {
+          const query = new URL(call.request.url()).searchParams;
+          return [query.get("after"), query.get("eventEpoch")];
+        }),
+    )
+    .toEqual([
+      ["3", original],
+      ["3", replacement],
+    ]);
+  await expect.poll(() => host.count("snapshot")).toBeGreaterThanOrEqual(2);
+});
+
+test("a terminal native event closes the browser EventSource", async ({
+  page,
+  host,
+}) => {
+  host.terminalOnSubscribe = true;
+  await page.addInitScript(() => {
+    class TrackedEventSource extends EventSource {
+      private terminal = false;
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        this.addEventListener("host_closed", () => {
+          this.terminal = true;
+        });
+      }
+      close() {
+        if (this.terminal)
+          document.documentElement.dataset.terminalEventSourceClosed = "true";
+        super.close();
+      }
+    }
+    globalThis.EventSource = TrackedEventSource;
+  });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-terminal-event-source-closed",
+    "true",
+  );
+  expect(host.count("events")).toBe(1);
+});
+
+test("a replay gap on a terminal host does not reopen it", async ({
+  page,
+  host,
+}) => {
+  host.terminalGapOnSubscribe = true;
+  await page.goto("/");
+  await expect
+    .poll(async () => ({
+      status: (await page.locator(".connection").textContent())?.trim(),
+      opens: host.count("open"),
+      streams: host.count("events"),
+    }))
+    .toEqual({ status: "closed", opens: 1, streams: 1 });
+});
+
+test("a terminal frame stops an in-flight snapshot from reopening the host", async ({
+  page,
+  host,
+}) => {
+  host.terminalWhileReading = true;
+  await page.addInitScript(() => {
+    class RecoveryEventSource extends EventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        document.addEventListener("test-close-native-host", () => {
+          this.dispatchEvent(
+            new MessageEvent("host_closed", {
+              data: JSON.stringify({ type: "host_closed" }),
+              lastEventId: "5",
+            }),
+          );
+        }, { once: true });
+      }
+    }
+    globalThis.EventSource = RecoveryEventSource;
+  });
+
+  try {
+    await page.goto("/");
+    await expect.poll(() => Boolean(host.releaseSnapshot)).toBe(true);
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("test-close-native-host")),
+    );
+    await expect(page.locator(".connection")).toHaveText("closed");
+    expect(host.count("open")).toBe(1);
+  } finally {
+    host.releaseSnapshot?.();
+  }
 });
 
 test("a directory read reopens the retired host instead of failing", async ({ page, host }) => {
@@ -291,4 +443,48 @@ test("each connection error is shown once across retries, recovery, and reload",
   await expect(banner).toContainText("Connection failed");
   await expect(detail).toHaveCount(0);
   await expect(retry).toBeVisible();
+});
+
+test("each session shows the same connection error once in an open page", async ({
+  page,
+}) => {
+  const B = "reaped-b";
+  const sessionFields = {
+    createdAt: 1_800_000_000_000,
+    updatedAt: 1_800_000_000_100,
+    lastSeq: 0,
+    error: null,
+    latestSettlement: null,
+    pinned: false,
+    archived: false,
+    projectId: "reaped-project",
+    status: "offline",
+  };
+  await page.route("**/api/v1/sessions", (route) =>
+    route.fulfill({
+      json: {
+        sessions: [
+          { ...sessionFields, sessionId: A, title: "First fixture session" },
+          { ...sessionFields, sessionId: B, title: "Second fixture session" },
+        ],
+      },
+    }),
+  );
+
+  const failed: string[] = [];
+  for (const id of [A, B]) {
+    await page.route(`**/api/v1/sessions/${id}/open`, (route) => {
+      failed.push(id);
+      return route.fulfill({ status: 400, json: { error: missingProject } });
+    });
+    await page.route(`**/api/v1/sessions/${id}`, (route) =>
+      route.fulfill({ json: { status: "offline" } }),
+    );
+  }
+  await page.goto(`/?session=${A}`);
+  const detail = page.locator(".error-banner").getByRole("alert");
+  await expect(detail).toHaveText(missingProject);
+  await page.getByText("Second fixture session", { exact: true }).first().click();
+  await expect.poll(() => failed).toEqual([A, B]);
+  await expect(detail).toHaveText(missingProject);
 });

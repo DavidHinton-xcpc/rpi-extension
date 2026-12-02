@@ -14,15 +14,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    io,
     path::PathBuf,
+    process::{Output, Stdio},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 use uuid::Uuid;
 
 use crate::server::AppConfig;
 
-const CHECK_CACHE_TTL_MS: u64 = 30 * 60 * 1000;
+const CHECK_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const LOCAL_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_LOG_CHARS: usize = 8_000;
 /// Finished tasks stay queryable for this long so a page that polls slowly
 /// still observes the outcome, then the map stops growing.
@@ -32,7 +37,8 @@ const MAX_TASKS: usize = 32;
 #[derive(Clone)]
 pub(crate) struct UpdateState {
     config: Arc<AppConfig>,
-    cache: Arc<Mutex<Option<Value>>>,
+    settings_path: Result<PathBuf, String>,
+    cache: Arc<Mutex<Option<Arc<UpdateInventory>>>>,
     tasks: Arc<Mutex<HashMap<String, UpdateTask>>>,
     /// One install at a time: `rpi update` replaces a running binary and the
     /// extension installer rewrites the installed cdylib, so a second
@@ -41,11 +47,23 @@ pub(crate) struct UpdateState {
     /// One check at a time. Two tabs opening together, or a "Check now" during
     /// the startup check, would otherwise each spawn a network-bound CLI.
     checking: Arc<tokio::sync::Mutex<()>>,
-    /// Cached `rpi updates` support, probed once per process. A native CLI
+    /// Cached `rpi updates` support from the first successful probe. A native CLI
     /// without that subcommand does not fail — the argument falls through to
     /// the prompt path and runs a model turn — so every check must know
     /// whether the subcommand exists *before* invoking it.
     inventory_support: Arc<Mutex<Option<bool>>>,
+}
+
+struct UpdateInventory {
+    response: Value,
+    proxy: Option<String>,
+    expires_at: Instant,
+}
+
+impl UpdateInventory {
+    fn is_fresh_for(&self, proxy: Option<&str>) -> bool {
+        self.proxy.as_deref() == proxy && Instant::now() < self.expires_at
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -100,6 +118,7 @@ struct StatusQuery {
 pub(crate) fn routes(config: Arc<AppConfig>) -> Router {
     let state = Arc::new(UpdateState {
         config,
+        settings_path: settings_path(),
         cache: Arc::new(Mutex::new(None)),
         tasks: Arc::new(Mutex::new(HashMap::new())),
         installing: Arc::new(Mutex::new(false)),
@@ -118,43 +137,98 @@ async fn check(
     State(state): State<Arc<UpdateState>>,
     Query(query): Query<CheckQuery>,
 ) -> Json<Value> {
+    let observed = remembered_inventory(&state);
     if !query.force {
-        if let Some(cached) = cached_inventory(&state) {
-            return Json(cached);
+        if let Some(inventory) = &observed {
+            let proxy = saved_proxy(&state).await;
+            if inventory.is_fresh_for(proxy.as_deref()) {
+                return Json(inventory.response.clone());
+            }
         }
     }
-    // Serialize checks, then re-read the cache: a concurrent request that just
-    // finished populates it, so the second caller reuses that answer instead of
-    // spawning another CLI.
-    let _checking = state.checking.clone().lock_owned().await;
-    if let Some(cached) = cached_inventory(&state) {
-        return Json(cached);
+
+    let checking = Arc::clone(&state.checking).lock_owned().await;
+    // The setting may have changed while this request was queued.
+    let proxy = saved_proxy(&state).await;
+    let cached = remembered_inventory(&state);
+    // A force request can share a refresh completed while it was waiting.
+    // Queueing alone does not make the same cached inventory a new result.
+    if let Some(inventory) = cached.as_ref().filter(|entry| {
+        entry.is_fresh_for(proxy.as_deref())
+            && (!query.force
+                || observed
+                    .as_ref()
+                    .is_none_or(|observed| !Arc::ptr_eq(observed, entry)))
+    }) {
+        return Json(inventory.response.clone());
     }
+    // Keep the gate until the CLI finishes and its result is cached, even
+    // when the client disconnects while waiting for that result.
+    let refresh_state = Arc::clone(&state);
+    let refresh = tokio::spawn(async move {
+        let _checking = checking;
+        refresh_inventory(&refresh_state, cached.as_deref(), proxy).await
+    });
+    match refresh.await {
+        Ok(response) => Json(response),
+        Err(error) => {
+            let cached = remembered_inventory(&state);
+            let proxy = saved_proxy(&state).await;
+            Json(unavailable_response(
+                cached.as_deref(),
+                proxy.as_deref(),
+                format!("Update inventory task failed: {error}"),
+            ))
+        }
+    }
+}
+
+async fn refresh_inventory(
+    state: &UpdateState,
+    cached: Option<&UpdateInventory>,
+    proxy: Option<String>,
+) -> Value {
     // Never invoke an unknown subcommand: this CLI sends unrecognized
     // arguments to the prompt path, which spends a model turn per call.
-    if !inventory_supported(&state).await {
-        return Json(unavailable_response(
-            cached_inventory(&state),
+    let support_error = match inventory_supported(state).await {
+        Ok(true) => None,
+        Ok(false) => Some(
             "This rpi build has no `rpi updates` command; install a newer native rpi to check for updates."
                 .into(),
-        ));
+        ),
+        Err(error) => Some(error),
+    };
+    if let Some(error) = support_error {
+        return unavailable_response(cached, proxy.as_deref(), error);
     }
-    let refresh = run_cli_json(&state, &["updates", "refresh", "--json"]).await;
+    let refresh = run_cli_json(
+        state,
+        &["updates", "refresh", "--json"],
+        proxy.as_deref(),
+        REFRESH_TIMEOUT,
+    )
+    .await;
     let (inventory, mut error) = match refresh {
         Ok(value) => (Some(value), None),
         Err(message) => {
-            let cached = run_cli_json(&state, &["updates", "check", "--json"]).await;
-            match cached {
+            let fallback = run_cli_json(
+                state,
+                &["updates", "check", "--json"],
+                proxy.as_deref(),
+                LOCAL_CHECK_TIMEOUT,
+            )
+            .await;
+            match fallback {
                 Ok(value) => (
                     Some(value),
                     Some(format!("Could not refresh update information: {message}")),
                 ),
                 Err(cached_error) => {
-                    let stale = cached_inventory(&state);
-                    return Json(unavailable_response(
-                        stale,
+                    return unavailable_response(
+                        cached,
+                        proxy.as_deref(),
                         format!("{message}; cached check also failed: {cached_error}"),
-                    ));
+                    );
                 }
             }
         }
@@ -166,12 +240,11 @@ async fn check(
         if let Some(message) = error.take() {
             object.insert("error".into(), json!(message));
         }
-        let proxy = saved_proxy();
         object.insert("proxyConfigured".into(), json!(proxy.is_some()));
         object.insert("proxy".into(), json!(proxy));
     }
-    remember_inventory(&state, &response);
-    Json(response)
+    remember_inventory(state, &response, proxy);
+    response
 }
 
 /// Guarantee the shape the Web client reads.
@@ -198,7 +271,7 @@ fn normalize_inventory(value: &mut Value) {
 }
 
 async fn set_proxy(
-    State(_state): State<Arc<UpdateState>>,
+    State(state): State<Arc<UpdateState>>,
     Json(request): Json<ProxyRequest>,
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     let proxy = request
@@ -213,7 +286,7 @@ async fn set_proxy(
             ));
         }
     }
-    if let Err(message) = write_saved_proxy(proxy.as_deref()) {
+    if let Err(message) = write_saved_proxy(&state, proxy.as_deref()) {
         return Err((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": message })),
@@ -269,7 +342,8 @@ async fn install(
     let owned_args: Vec<String> = args.iter().map(|value| (*value).to_owned()).collect();
     let owned_id = task_id.clone();
     tokio::spawn(async move {
-        let output = run_cli_command(&runtime, &owned_args).await;
+        let proxy = saved_proxy(&runtime).await;
+        let output = run_cli_command(&runtime, &owned_args, proxy.as_deref()).await;
         let (state_name, message, log) = match output {
             Ok(output) if output.status.success() => (
                 "succeeded",
@@ -347,61 +421,60 @@ fn evict_tasks(tasks: &mut HashMap<String, UpdateTask>) {
     }
 }
 
-fn cached_inventory(state: &Arc<UpdateState>) -> Option<Value> {
-    let cache = state.cache.lock().expect("update cache poisoned");
-    let value = cache.as_ref()?.clone();
-    let checked_at = value
-        .get("checkedAt")
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
-    let fresh = now_ms().saturating_sub(checked_at) < CHECK_CACHE_TTL_MS;
-    fresh.then_some(value)
+fn remembered_inventory(state: &UpdateState) -> Option<Arc<UpdateInventory>> {
+    state.cache.lock().expect("update cache poisoned").clone()
 }
 
-fn remember_inventory(state: &Arc<UpdateState>, value: &Value) {
-    let mut cache = state.cache.lock().expect("update cache poisoned");
-    *cache = Some(value.clone());
+fn remember_inventory(state: &UpdateState, value: &Value, proxy: Option<String>) {
+    let inventory = Arc::new(UpdateInventory {
+        response: value.clone(),
+        proxy,
+        expires_at: Instant::now() + CHECK_CACHE_TTL,
+    });
+    *state.cache.lock().expect("update cache poisoned") = Some(inventory);
 }
 
-fn unavailable_response(stale: Option<Value>, error: String) -> Value {
-    let mut response = stale.unwrap_or_else(|| json!({}));
+fn unavailable_response(
+    stale: Option<&UpdateInventory>,
+    proxy: Option<&str>,
+    error: String,
+) -> Value {
+    let mut response = stale.map_or_else(|| json!({}), |inventory| inventory.response.clone());
     normalize_inventory(&mut response);
     if let Some(object) = response.as_object_mut() {
         object.insert("error".into(), json!(error));
-        let proxy = saved_proxy();
         object.insert("proxyConfigured".into(), json!(proxy.is_some()));
         object.insert("proxy".into(), json!(proxy));
     }
     response
 }
 
-/// Whether the configured native binary implements `rpi updates`.
+/// Probe the native binary's static help for `rpi updates`.
 ///
-/// `rpi --help` is a static usage dump, so this is a cheap local probe rather
-/// than a network or model operation. The answer is cached: the binary cannot
-/// change under a running service except through an update, which restarts it.
-async fn inventory_supported(state: &Arc<UpdateState>) -> bool {
+/// Cache the result of a successful help command for the lifetime of the
+/// service. Execution failures can recover on the next check.
+async fn inventory_supported(state: &UpdateState) -> Result<bool, String> {
     if let Some(known) = *state
         .inventory_support
         .lock()
         .expect("update support cache")
     {
-        return known;
+        return Ok(known);
     }
-    let mut command = tokio::process::Command::new(&state.config.rpi_bin);
-    command
-        .arg("--help")
-        .current_dir(&state.config.project)
-        .stdin(std::process::Stdio::null());
-    let supported = match command.output().await {
-        Ok(output) => help_lists_updates(&String::from_utf8_lossy(&output.stdout)),
-        Err(_) => false,
-    };
+    let mut command = cli_command(state, None);
+    command.arg("--help");
+    let output = bounded_cli_output(&mut command, LOCAL_CHECK_TIMEOUT)
+        .await
+        .map_err(|error| format!("Could not run `rpi --help`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("`rpi --help` exited with {}", output.status));
+    }
+    let supported = help_lists_updates(&String::from_utf8_lossy(&output.stdout));
     *state
         .inventory_support
         .lock()
         .expect("update support cache") = Some(supported);
-    supported
+    Ok(supported)
 }
 
 /// Whether a `rpi --help` dump advertises the `updates` subcommand.
@@ -423,9 +496,17 @@ fn help_lists_updates(help: &str) -> bool {
 /// object check is therefore the only honest support test — anything else is
 /// reported as an unsupported binary instead of surfacing model text as an
 /// update inventory.
-async fn run_cli_json(state: &Arc<UpdateState>, args: &[&str]) -> Result<Value, String> {
-    let owned_args: Vec<String> = args.iter().map(|value| (*value).to_owned()).collect();
-    let output = run_cli_command(state, &owned_args).await?;
+async fn run_cli_json(
+    state: &UpdateState,
+    args: &[&str],
+    proxy: Option<&str>,
+    limit: Duration,
+) -> Result<Value, String> {
+    let mut command = cli_command(state, proxy);
+    command.args(args);
+    let output = bounded_cli_output(&mut command, limit)
+        .await
+        .map_err(|error| format!("could not run `rpi {}`: {error}", args.join(" ")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(if stderr.is_empty() {
@@ -450,23 +531,70 @@ async fn run_cli_json(state: &Arc<UpdateState>, args: &[&str]) -> Result<Value, 
 }
 
 async fn run_cli_command(
-    state: &Arc<UpdateState>,
+    state: &UpdateState,
     args: &[String],
-) -> Result<std::process::Output, String> {
-    let mut command = tokio::process::Command::new(&state.config.rpi_bin);
-    command.args(args).current_dir(&state.config.project);
-    if let Some(proxy) = saved_proxy() {
+    proxy: Option<&str>,
+) -> Result<Output, String> {
+    cli_command(state, proxy)
+        .args(args)
+        .output()
+        .await
+        .map_err(|error| format!("could not run `rpi {}`: {error}", args.join(" ")))
+}
+
+fn cli_command(state: &UpdateState, proxy: Option<&str>) -> Command {
+    let mut command = Command::new(&state.config.rpi_bin);
+    command.current_dir(&state.config.project);
+    if let Some(proxy) = proxy {
         // An explicit shell proxy wins, matching the native CLI's own rule.
         for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
             if std::env::var_os(key).is_none() {
-                command.env(key, &proxy);
+                command.env(key, proxy);
             }
         }
     }
     command
-        .output()
-        .await
-        .map_err(|error| format!("could not run `rpi {}`: {error}", args.join(" ")))
+}
+
+async fn bounded_cli_output(command: &mut Command, limit: Duration) -> io::Result<Output> {
+    let mut child = command
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout_pipe = child.stdout.take().expect("piped CLI stdout");
+    let mut stderr_pipe = child.stderr.take().expect("piped CLI stderr");
+
+    let error = match timeout(limit, async {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let (status, _, _) = tokio::try_join!(
+            child.wait(),
+            stdout_pipe.read_to_end(&mut stdout),
+            stderr_pipe.read_to_end(&mut stderr),
+        )?;
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })
+    .await
+    {
+        Ok(Ok(output)) => return Ok(output),
+        Ok(Err(error)) => error,
+        Err(_) => io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("timed out after {} seconds", limit.as_secs()),
+        ),
+    };
+
+    // Reap the CLI before the caller can release the single-refresh lock.
+    child.kill().await.map_err(|stop_error| {
+        io::Error::other(format!("{error}; could not stop the CLI: {stop_error}"))
+    })?;
+    Err(error)
 }
 
 fn combined_log(stdout: &[u8], stderr: &[u8]) -> String {
@@ -506,9 +634,9 @@ fn settings_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "could not resolve the rpi agent directory".to_owned())
 }
 
-fn saved_proxy() -> Option<String> {
-    let path = settings_path().ok()?;
-    let text = std::fs::read_to_string(path).ok()?;
+async fn saved_proxy(state: &UpdateState) -> Option<String> {
+    let path = state.settings_path.as_ref().ok()?;
+    let text = tokio::fs::read_to_string(path).await.ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     value
         .get("httpProxy")
@@ -518,9 +646,9 @@ fn saved_proxy() -> Option<String> {
         .map(str::to_owned)
 }
 
-fn write_saved_proxy(proxy: Option<&str>) -> Result<(), String> {
-    let path = settings_path()?;
-    let mut value = match std::fs::read_to_string(&path) {
+fn write_saved_proxy(state: &UpdateState, proxy: Option<&str>) -> Result<(), String> {
+    let path = state.settings_path.as_ref().map_err(Clone::clone)?;
+    let mut value = match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => json!({}),
         Ok(text) => serde_json::from_str(&text)
             .map_err(|error| format!("cannot parse {}: {error}", path.display()))?,
@@ -544,7 +672,7 @@ fn write_saved_proxy(proxy: Option<&str>) -> Result<(), String> {
     }
     let bytes = serde_json::to_vec_pretty(&value)
         .map_err(|error| format!("cannot serialize settings: {error}"))?;
-    write_atomically(&path, &bytes)
+    write_atomically(path, &bytes)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
@@ -620,10 +748,6 @@ fn now_ms() -> u64 {
 mod tests {
     use super::{normalize_inventory, validate_proxy, write_atomically};
     use serde_json::json;
-    // Only the process-level probe test needs `Arc`/`UpdateState`, and that
-    // test is Unix-only: an unconditional import would be unused (and a
-    // `-D warnings` failure) on Windows.
-    #[cfg(unix)]
     use std::sync::Arc;
 
     #[test]
@@ -641,9 +765,10 @@ mod tests {
         assert!(validate_proxy("http://proxy:8080\nHTTPS_PROXY=x").is_err());
     }
 
-    #[cfg(unix)]
     fn state_with(bin: std::path::PathBuf) -> Arc<super::UpdateState> {
+        let settings_path = bin.with_extension("settings.json");
         Arc::new(super::UpdateState {
+            settings_path: Ok(settings_path),
             config: Arc::new(crate::server::AppConfig {
                 rpi_bin: bin,
                 ..Default::default()
@@ -672,34 +797,278 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn link_update_cli(path: &std::path::Path) {
+        // Another test can spawn a child while a fixture is being written. Use
+        // a checked-in executable so the inode is never open for write.
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/test_fixtures/update-cli.sh");
+        std::os::unix::fs::symlink(fixture, path).unwrap();
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_binary_without_the_updates_subcommand_is_detected_before_it_runs() {
-        use std::os::unix::fs::PermissionsExt;
         let root =
             std::env::temp_dir().join(format!("rpi-probe-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&root).unwrap();
-        let write = |name: &str, body: &str| {
-            let path = root.join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
         // 0.31.0 lists `update` but not `updates`; passing `updates check` to it
         // reaches the prompt path and spends a model turn.
-        let old = write(
-            "rpi-old",
-            "#!/bin/sh\nprintf 'Subcommands:\\n  update  Update the rpi CLI\\n'\n",
-        );
-        assert!(!super::inventory_supported(&state_with(old.clone())).await);
-        // The second call reuses the cached answer instead of probing again.
-        assert!(!super::inventory_supported(&state_with(old)).await);
+        let old = root.join("rpi-old");
+        link_update_cli(&old);
+        let old_state = state_with(old.clone());
+        assert!(!super::inventory_supported(&old_state).await.unwrap());
+        std::fs::remove_file(old).unwrap();
+        // A successful help probe can be reused.
+        assert!(!super::inventory_supported(&old_state).await.unwrap());
 
-        let new = write(
-            "rpi-new",
-            "#!/bin/sh\nprintf 'Subcommands:\\n  updates check --json  Report update state\\n'\n",
-        );
-        assert!(super::inventory_supported(&state_with(new)).await);
+        let new = root.join("rpi-new");
+        link_update_cli(&new);
+        assert!(super::inventory_supported(&state_with(new)).await.unwrap());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stalled_cli_output_is_bounded_and_the_command_can_be_retried() {
+        let mut stalled = super::Command::new("sh");
+        stalled.args(["-c", "exec sleep 60"]);
+        let limit = super::Duration::from_millis(100);
+        let error = super::timeout(
+            super::Duration::from_secs(3),
+            super::bounded_cli_output(&mut stalled, limit),
+        )
+        .await
+        .expect("the timed-out command was not reaped")
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+
+        let mut ready = super::Command::new("sh");
+        ready.args(["-c", "printf ready; printf diagnostic >&2"]);
+        let output = super::bounded_cli_output(&mut ready, super::Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"ready");
+        assert_eq!(output.stderr, b"diagnostic");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_check_recovers_after_help_probe_failures() {
+        use axum::extract::{Query, State};
+
+        let root = std::env::temp_dir().join(format!("rpi-probe-retry-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let cli = root.join("rpi-recover");
+        let calls = cli.with_extension("calls");
+        let state = state_with(cli.clone());
+        let check = || {
+            super::check(
+                State(state.clone()),
+                Query(super::CheckQuery { force: true }),
+            )
+        };
+
+        let missing = check().await.0;
+
+        link_update_cli(&cli);
+        let failed = check().await.0;
+        let ran_before_ready = calls.exists();
+        std::fs::write(cli.with_extension("ready"), "").unwrap();
+        let recovered = check().await.0;
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(recovered["host"]["latest"], "recovered", "{recovered}");
+        assert!(
+            missing["error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Could not run `rpi --help`"),
+            "{missing}"
+        );
+        assert!(
+            failed["error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("`rpi --help` exited with"),
+            "{failed}"
+        );
+        assert!(!ran_before_ready);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn forced_checks_refresh_and_coalesce_while_queued() {
+        use std::future::Future;
+
+        let root = std::env::temp_dir().join(format!("rpi-refresh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let cli = root.join("rpi-refresh");
+        let calls = cli.with_extension("calls");
+        link_update_cli(&cli);
+        let state = state_with(cli);
+        *state.inventory_support.lock().unwrap() = Some(true);
+        super::remember_inventory(
+            &state,
+            &json!({"checkedAt":super::now_ms(),"host":{"latest":"cached"},"extensions":[]}),
+            None,
+        );
+
+        let cached = super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: false }),
+        )
+        .await;
+        assert_eq!(cached.0["host"]["latest"], "cached");
+        let locked = state.checking.lock().await;
+        let mut first = Box::pin(super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: true }),
+        ));
+        let mut second = Box::pin(super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: true }),
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            assert!(second.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(locked);
+        let (first, second) = tokio::join!(first, second);
+        let invocations = std::fs::read_to_string(&calls).unwrap_or_default();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(first.0["host"]["latest"], "fresh");
+        assert_eq!(second.0["host"]["latest"], "fresh");
+        assert_eq!(invocations.lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_the_request_does_not_release_a_running_refresh() {
+        use std::future::Future;
+
+        let root = std::env::temp_dir().join(format!("rpi-refresh-drop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let cli = root.join("rpi-retained");
+        let calls = cli.with_extension("calls");
+        let release = cli.with_extension("release");
+        link_update_cli(&cli);
+        let state = state_with(cli);
+        *state.inventory_support.lock().unwrap() = Some(true);
+        let check = || {
+            super::check(
+                super::State(state.clone()),
+                super::Query(super::CheckQuery { force: true }),
+            )
+        };
+        let first = tokio::spawn(check());
+        tokio::time::timeout(super::Duration::from_secs(2), async {
+            while !calls.is_file() {
+                tokio::time::sleep(super::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let gate_stayed_locked = state.checking.try_lock().is_err();
+
+        let mut second = Box::pin(check());
+        std::future::poll_fn(|cx| {
+            assert!(second.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        std::fs::write(&release, "").unwrap();
+        let response = second.await.0;
+        let invocations = std::fs::read_to_string(&calls).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert!(
+            gate_stayed_locked,
+            "dropping the request unlocked a running refresh"
+        );
+        assert_eq!(response["host"]["latest"], "fresh");
+        assert_eq!(invocations.lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_after_proxy_save_does_not_share_the_older_refresh() {
+        use std::future::Future;
+
+        let root = std::env::temp_dir().join(format!("rpi-proxy-refresh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let cli = root.join("rpi-proxy");
+        let started = cli.with_extension("started");
+        let release = cli.with_extension("release");
+        link_update_cli(&cli);
+        let state = state_with(cli);
+        *state.inventory_support.lock().unwrap() = Some(true);
+        let save = |proxy: &str| {
+            super::set_proxy(
+                super::State(state.clone()),
+                super::Json(super::ProxyRequest {
+                    proxy: Some(proxy.to_owned()),
+                }),
+            )
+        };
+        let saved = save("http://127.0.0.1:31111").await.unwrap();
+        assert_eq!(saved.0["proxy"], "http://127.0.0.1:31111");
+
+        let first = tokio::spawn(super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: true }),
+        ));
+        tokio::time::timeout(super::Duration::from_secs(2), async {
+            while !started.is_file() {
+                tokio::time::sleep(super::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let saved = save("http://127.0.0.1:31112").await.unwrap();
+        assert_eq!(saved.0["proxy"], "http://127.0.0.1:31112");
+        let mut second = Box::pin(super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: true }),
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(second.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        std::fs::write(&release, "").unwrap();
+        let (first, second) = tokio::join!(first, second);
+        let first = first.unwrap().0;
+        let second = second.0;
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(first["host"]["latest"], "first");
+        assert_eq!(first["proxy"], "http://127.0.0.1:31111");
+        assert_eq!(second["host"]["latest"], "second");
+        assert_eq!(second["proxy"], "http://127.0.0.1:31112");
+    }
+
+    #[tokio::test]
+    async fn an_expired_inventory_can_still_be_used_when_refresh_is_unavailable() {
+        let state = state_with(std::path::PathBuf::new());
+        *state.inventory_support.lock().unwrap() = Some(false);
+        *state.cache.lock().unwrap() = Some(Arc::new(super::UpdateInventory {
+            response: json!({"checkedAt":1,"host":{"latest":"last known"},"extensions":[]}),
+            proxy: None,
+            expires_at: super::Instant::now(),
+        }));
+        let response = super::check(
+            super::State(state),
+            super::Query(super::CheckQuery { force: false }),
+        )
+        .await;
+        assert_eq!(response.0["host"]["latest"], "last known");
+        assert!(response.0["error"].is_string());
     }
 
     #[test]

@@ -35,7 +35,9 @@ blocking child-tree reaper owns that lock through actual child exit, not just
 RPC EOF, request cancellation, a stop acknowledgement or a cleanup waiter
 returning. If exit cannot be confirmed, cleanup stays owned and same-ID launches
 in that directory fail closed. Confirmed cleanup releases the lock before it
-signals completion. Stable lock files are never unlinked; their existence alone
+signals completion. The reaper explicitly unlocks the file so a concurrent
+Unix fork holding a descriptor copy cannot prolong launch exclusion. Stable
+lock files are never unlinked; their existence alone
 is not evidence of an active owner.
 
 This is launch/cleanup exclusion for callers using the same timings directory
@@ -83,8 +85,9 @@ See [native resource ownership and limits](../../docs/architecture/native-resour
 for project/external-owner scope, settings-capture limits, request/response budgets,
 recovery semantics, and native-owned current/historical fork and clone initialization.
 Configured destinations start at revision 1 without source retry authority; source
-history and binding remain untouched. Fork/clone completion is bounded and
-Service-owned across caller cancellation. Configured live sources are fenced for
+history and binding remain untouched. Cancelling a queued fork or clone
+releases its reserved capacity. After lifecycle admission, the service owns
+bounded completion across caller cancellation. Configured live sources are fenced for
 current settings capture through destination completion; storage-uncertain sources
 refuse before native launch. Exact destination metadata/configuration publish in
 one Registry transaction only after verification, settings restoration. Ordinary reopen consumes owned-stop settings at that same final
@@ -104,22 +107,22 @@ These APIs do not grant installed-reference or project authorization to callers.
 
 ## Use as a crates.io dependency
 
-`rpi-extcore` is published as an ordinary Rust library. Depend on the `0.1`
+`rpi-extcore` is published as an ordinary Rust library. Depend on the `0.2`
 minor line so compatible patch releases can be selected automatically:
 
 ```toml
 [dependencies]
-rpi-extcore = "0.1"
+rpi-extcore = "0.2"
 ```
 
-The crate requires Rust 1.78 or newer. It does not start a server by itself;
+The crate requires Rust 1.88 or newer. It does not start a server by itself;
 applications create one [`service::Service`] per backend and pass its `Arc` to
 protocol adapters. The `test-support` feature is intended for adapter fixtures
 and is not required by normal consumers:
 
 ```toml
 [dev-dependencies]
-rpi-extcore = { version = "0.1", features = ["test-support"] }
+rpi-extcore = { version = "0.2", features = ["test-support"] }
 ```
 
 The public API is protocol-neutral, but it still expects a compatible native
@@ -136,12 +139,19 @@ This metadata snapshot is not a concurrent-filesystem sandbox.
 
 ## Session archival and permanent deletion
 
+Session listing captures the matching registry metadata and live host references
+together, then reads each live summary after releasing the service locks.
+Project, tag, archived and pinned filters run before reading host state. The
+live summary uses status, title, settlement, timestamp and sequence fields.
+
 `service::session_metadata(archived: true)` closes only a provably idle native
 host and waits for its actual exit before publishing archived metadata. History
 is retained. Archived sessions reject open/fork/commands until an explicit
 `archived: false` restore; restoring alone does not start a native process.
 Busy sessions are not interrupted (`session_busy`); missing or unsupported idle
 proof fails closed (`session_idle_unknown`). Metadata is validated before close.
+Monotonic activity belongs to a registered live host. Retirement removes that
+host's activity record after native exit.
 
 `service::delete_session` closes an idle host, then discovers a unique native v4
 history using bounded header-only reads. It acquires the native-compatible stable
@@ -260,7 +270,8 @@ or installed-extension qualification.
 
 The explicit root contains `UUID/encoded-cwd/timestamp_UUID.jsonl`. Discovery
 validates canonical lowercase UUID, native v4 header identity, creation timestamp,
-filename and encoded absolute recorded cwd. Only the first line (64 KiB including
+filename and encoded absolute recorded cwd. Discovery and saved-session header
+reads reject repeated top-level keys. Only the first line (64 KiB including
 newline) is parsed; reads can include up to 1,023 discarded body bytes of bounded
 read-ahead, charged to actual-read budgets. There are no body/tail parses, native
 processes, writes, registry overlays or credential configuration. Matching
@@ -366,6 +377,10 @@ identity matching, presentation coalescing and wire error handling.
 | `registry`, `projects`, `timing` | Session metadata, project catalog and tool timings |
 | `workspace`, `process` | Scoped file/Git access and background native processes |
 | `reply`, `protocol` | Neutral operation outcomes and the existing native command contract |
+
+Project catalog saves flush an exclusive staging file in the destination
+directory before replacing the catalog. A failed save cleans up its staging
+file and leaves the previous catalog available.
 
 ## Session-owned MCP tools (stdio and Streamable HTTP)
 
@@ -508,6 +523,17 @@ ownership are unchanged.
 
 `HostSession::subscribe_raw` is an internal adapter feed, including native response frames. Request callers receive their original IDs; native request IDs are isolated internally. Slow live subscribers receive an explicit resync requirement rather than silently truncated success. ACP treats overflow of its prompt stream as a failed run and stops that backend, retaining its established behavior.
 
+### Projected event replay limits
+
+Each session retains a contiguous suffix of at most 512 projected events, with
+an 8 MiB budget for retained event data. The budget accounts for text, keys,
+and values, including cumulative messages added by projection. Actual heap
+use also includes allocator and container overhead. An individual event that
+exceeds the budget still reaches live subscribers and advances the sequence.
+Older cursors that cross evicted events receive a resync signal. A snapshot
+whose event window was evicted returns `snapshot_events_evicted` so the caller
+can fetch a new snapshot. The budget applies to the replay cache.
+
 ### Compact native message updates
 
 Native hosts may advertise `ready.semantics.messageUpdates` as `compact-deltas`;
@@ -577,7 +603,8 @@ fork-import entries encode `lane: null` and do not count toward an active run or
 replace its last entry. Explicit null lanes are ignored on records too (native
 operation records require a lane string).
 
-Each call advances at most 4 MiB / 4096 complete records. Lines up to 32 MiB
+Each call advances at most 4 MiB / 4096 complete records. The buffered reader
+stays inside the byte limit and the captured file length. Lines up to 32 MiB
 are assembled incrementally; an unfinished final line is not EOF-complete.
 `scannedBytes` is the cumulative consumed file offset (including partial-line
 bytes); `totalBytes` is that call's file-length snapshot. `complete` means all
@@ -588,18 +615,22 @@ Each reply includes all currently indexed matches for the current selection,
 not only the newest scan's matches. No-cursor calls reuse a healthy cached index.
 A generation cursor is returned even on complete pages.
 
-The service owns a 16-session LRU, at most 20,000 completed timing records per
-session and 128 active lanes. Only timing/active-run metadata is retained after
+The service keeps up to 32 cached scans, keyed by canonical transcript root
+and session ID. Row and total requests share that scan and use distinct cursors
+for their projections. Each scan holds up to 20,000 completed timing records
+and 128 active lanes. Only timing/active-run metadata is retained after
 record processing; a bounded incomplete-line scratch buffer may temporarily
 contain JSON content up to the 32 MiB line bound. After each completed line,
 scratch capacity above 64 KiB is released; partial lines remain intact across
 continuations. No message/tool body is written to disk. Two blocking
 worker permits are held inside worker closures through cancellation; one cache
-mutex serializes scans (including reads of the same file). Metadata capacity,
+mutex serializes scans. Session lifecycle admission covers routing and result
+validation. File reads run outside that admission. Metadata capacity,
 oversized lines and discovery caps return `LimitExceeded`, never silent eviction
 of individual timing records or a fake complete result.
 
-Resolution uses the known session's registered project, explicit
+Resolution uses the known session's registered project. Attached Areas use
+their native transcript directory. Standalone sessions use explicit
 `BackendConfig.session_dir`, then native user `settings.json`'s `sessionDir`,
 then `RPI_CODING_AGENT_SESSION_DIR`, then `<project>/.rpi/sessions`. Relative
 roots are project-relative. User settings are read with a 1 MiB bound; settings
@@ -614,19 +645,33 @@ are not traversed. No filesystem path is accepted from the query/session ID.
 Error mapping: `InvalidInput` for invalid requests; `NotFound` for unknown
 service sessions; `Unavailable` for missing/unsupported native storage or bad
 headers/JSON; `AccessDenied` for scope escapes; `Conflict` for stale/evicted or
-invalid cursors, duplicate transcripts, truncation or detected replacement.
+invalid cursors, duplicate transcripts, truncation or detected replacement,
+and changes to the session's timing source during a read.
 **On Conflict, clients must clear accumulated timings and cursor and retry
 without a cursor.** A stale cursor is rejected without removing or promoting a
 healthy cached generation in the LRU. Once a cursor matches (or is absent), scan
 errors, including detected file changes, remove the affected scan rather than
 return stale timings.
 Identity, size, modification and a trailing 4 KiB checkpoint detect ordinary
-replacement/truncation. This is not a race-free local filesystem sandbox or a
-full-file integrity audit: hostile concurrent rewrites outside the checkpoint
-are not guaranteed to be detected. No deployment/restart is required or
+replacement/truncation. Metadata is checked before and after scanning. With
+no new bytes, the already-verified checkpoint is reused. This is not a
+race-free local filesystem sandbox or a full-file integrity audit: hostile
+concurrent rewrites outside the checkpoint are not guaranteed to be detected.
+No deployment/restart is required or
 performed by this API.
 
+The scan cache also budgets 96 MiB of retained buffer and timing data across
+all entries. When that budget is reached, the least recently used scans are
+evicted as a unit. A cursor for an evicted scan returns `Conflict`.
+The partial-record buffer grows in powers of two up to the 32 MiB line limit.
+
 ## Bounded active-branch replay preparation
+
+Saved transcript location uses the shared core limits of 256 workspace
+directories, 32,768 other entries and a cooperative two-second scan budget.
+The search completes within those limits before accepting a unique match.
+The owner-resolved locator and legacy identity lookup keep their existing
+layout and header validation rules.
 
 `history::page::{BranchAnchor, MessagePage, HistoryRead, HistorySpool}` provides
 protocol-neutral replay preparation. `HistoryRead::begin(Arc<HostSession>)` owns
@@ -640,7 +685,8 @@ Hosts advertising `get_messages` receive at most **128 messages** per RPC;
 each serialized page is limited to **8 MiB**. Required entry IDs are nonempty,
 at most 1024 UTF-8 bytes and unique throughout traversal. Cursor echo,
 exclusivity, full intermediate windows, first/last IDs, progress, total count
-and leaf anchoring are validated. Bad advertised replies never select fallback.
+and leaf anchoring are validated. Size validation counts serialized bytes
+without keeping another JSON buffer. Bad advertised replies never select fallback.
 Preparation has a **30-second** budget beginning at `HistoryRead::begin`; each
 RPC gets the lesser of **15 seconds** and the remaining preparation budget.
 Deadline/cancellation checks also surround parsing and bounded synchronous
@@ -655,11 +701,12 @@ for native paging, not the full transcript or a growing spool-offset index.
 Only hosts lacking the capability use the saved native transcript fallback.
 The actual open file is read with limit-plus-one reads: **64 MiB per file** and
 **8 MiB per JSONL line**, including line delimiters. This path reuses the native
-branch validator, checks the leaf before/after reading, then builds the same
-bounded spool. Its in-memory parsed entries/messages are bounded by that file
-limit; it never calls the old unbounded file helper. These are history-layer
-limits, not a new global native RPC frame-size limit or hostile-filesystem
-sandbox. The native transcript remains the sole persisted source of truth.
+branch validator, checks the file's session ID against the native state, and
+checks that the native session ID and leaf stay stable while building the same
+bounded spool. It moves active-branch messages out of the parsed entries and
+releases each window after spooling. The fallback's parsed data is bounded by the
+transcript file limit. These limits apply to history preparation. The native
+transcript remains the sole persisted source of truth.
 
 ## Optional paginated message queries
 

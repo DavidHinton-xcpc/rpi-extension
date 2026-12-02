@@ -39,13 +39,36 @@ JSON paths are relative to the file, except a bare executable name, which is res
 
 ## Authentication and compatibility
 
-Use `RPI_HTTP_PASSWORD` for access authentication and `RPI_HTTP_ALLOWED_HOSTS` for allowed Host authorities. Both fall back to their legacy `RPI_WEB_*` names. The Web entrypoint keeps `RPI_WEB_*` precedence.
+Standalone HTTP reads `RPI_HTTP_PASSWORD` for access authentication and
+`RPI_HTTP_ALLOWED_HOSTS` for allowed Host authorities. Each falls back to the
+corresponding `RPI_WEB_*` variable when its primary variable is unavailable.
+The Web entrypoint reads its `RPI_WEB_*` variables first. An empty selected
+password disables password authentication. An empty selected allowlist uses
+`allowedHosts` from the configuration or the listener defaults.
 
-The existing `/api/v1` payloads, cookie authentication, `X-Rpi-Web: 1` mutation marker, SSE event names/IDs and `Last-Event-ID` behavior are preserved. Log in with `POST /api/v1/auth`, retain its cookie, and include the mutation marker on POST/DELETE requests. Secure cookies follow HTTPS Origin or trusted reverse-proxy `Forwarded`/`X-Forwarded-Proto` signals while remaining usable for direct local HTTP. Protected owner mutations perform a second `authorize_before_commit` check and suppress a successful response if the Lease was revoked while the operation was running. Model API credentials remain separate and are handled by the native host.
+The existing `/api/v1` payloads, cookie authentication, `X-Rpi-Web: 1` mutation marker, SSE event names/IDs and `Last-Event-ID` behavior are preserved. Log in with `POST /api/v1/auth`, retain its cookie, and include the mutation marker on POST/DELETE requests. Secure cookies follow HTTPS Origin or trusted reverse-proxy `Forwarded`/`X-Forwarded-Proto` signals while remaining usable for direct local HTTP. Protected owner mutations acquire an `authorize_commit` fence before dispatch. The request guard rechecks the lease before returning a successful response. Model API credentials remain separate and are handled by the native host.
 
-The public `access` module contains transport-neutral lifecycle primitives for HTTP/SSE/WebSocket owners: revocable `AuthLease` values, sharing generations, `Admission` permits and drain, and one-time generation-bound `PairingStore` tickets. The public `transport` module adds Axum adapters for protocol-neutral connection admission, bearer authentication, Host/Origin and mutation-marker checks, Lease-bound invalidation, authorized event streams, connection/message limits and bounded outbound queues; it does not define Work frames or operations. `transport::authorized_stream(...)` guards any owner-defined SSE/event stream without imposing event payload or replay semantics. Compose `same_origin_router`, `auth_router` (or the `bearer_auth_router` convenience wrapper), `lifecycle_router` and an owner-specific WebSocket handler for a new adapter. Custom authenticators receive owned request headers and the shared `AccessState`, and return a validated `AuthLease`. `TransportState::with_pairing_store(...)` attaches an optional pairing store whose issuance is stopped and tickets are cleared at the beginning of `drain_with(...)`. The host can then use the callback to await owner-specific cleanup after transport connections and admitted operations have drained. Authenticated SSE connections now bind to their Lease and stop on logout, expiry or generation revocation. The standard API router also uses a configurable admission gate (`--admission-limit`, default 64) and drains admitted requests before backend shutdown; saturated requests receive a sanitized 429 and shutdown rejects new operations with 503. Mutation owners should hold the `AccessState::authorize_commit(...)` fence only around the actual owner commit; revocation then linearizes before or after that commit instead of racing between the check and the write. The access layer has no Work or Axum dependency, while the transport adapters have no Work or concrete rpi service-owner dependency; the current router continues to expose the standard `rpi-extcore::Service` API.
+`GET /api/v1/sessions/{id}/events` emits `resync_required` when its replay cursor
+cannot be matched to the current native host's retained history. Clients should
+load a fresh snapshot and subscribe again using its sequence. Pass the snapshot's
+`eventEpoch` as an optional query parameter alongside `after` or `Last-Event-ID` to
+identify the host lifetime. A replacement host emits `resync_required` even when
+the sequence number is unchanged. Numeric-only resumes remain supported.
+A cursor ahead of
+the current host still allows new live events to be delivered after that host's
+captured boundary. When the live queue lags, the stream reports a gap only for
+events missing after replay. The `dropped` count excludes events already delivered
+from the replay buffer.
+
+The public `access` module contains transport-neutral lifecycle primitives for HTTP/SSE/WebSocket owners: revocable `AuthLease` values, sharing generations, `Admission` permits and drain, and one-time generation-bound `PairingStore` tickets. The public `transport` module adds Axum adapters for protocol-neutral connection admission, bearer authentication, Host/Origin and mutation-marker checks, Lease-bound invalidation, authorized event streams, connection/message limits and bounded outbound queues; it does not define Work frames or operations. `transport::authorized_stream(...)` guards any owner-defined SSE/event stream without imposing event payload or replay semantics. Compose `same_origin_router`, `auth_router` (or the `bearer_auth_router` convenience wrapper), `lifecycle_router` and an owner-specific WebSocket handler for a new adapter. Custom authenticators receive owned request headers and the shared `AccessState`, and return a validated `AuthLease`. `TransportState::with_pairing_store(...)` attaches an optional pairing store whose issuance is stopped and tickets are cleared at the beginning of `drain_with(...)`. The host can then use the callback to await owner-specific cleanup after transport connections and admitted operations have drained. Root, child and delegation SSE streams reuse the Lease checked when the request was admitted. The stream checks authorization before sending each event and stops on logout, expiry or generation revocation. The standard API router also uses a configurable admission gate (`--admission-limit`, default 64). The standalone listener gives admitted requests a bounded drain before core shutdown. Saturated requests receive a sanitized 429 and shutdown rejects new operations with 503. Mutation owners should hold the `AccessState::authorize_commit(...)` fence only around the actual owner commit; revocation then linearizes before or after that commit instead of racing between the check and the write. The access layer has no Work or Axum dependency, while the transport adapters have no Work or concrete rpi service-owner dependency; the current router continues to expose the standard `rpi-extcore::Service` API.
 
 For compatibility the default registry remains `~/.rpi-web/sessions.json`. Run one backend writer per registry. Separate standalone instances can select their own `--registry` paths.
+
+The root event stream ends after delivering the complete `host_closed` frame.
+A resume at the terminal cursor returns HTTP 204 to stop EventSource retries.
+When the server detects a gap on a closing or closed host, the
+`resync_required` payload includes `terminal: true` so Web stops recovery
+for that host.
 
 ## Project catalog
 
@@ -56,6 +79,23 @@ project. Worktree paths retain whitespace when reported by Git 2.36 or later.
 Older Git uses line-based discovery for ordinary paths.
 Readers can access existing projects during Git initialization. A new project
 enters the catalog after initialization and persistence succeed.
+Saved names and archive states are restored for explicitly configured projects,
+including the managed root itself and paths outside it. Additional projects
+restored from the catalog must be strict descendants of the managed root.
+
+## Project uploads
+
+`POST /api/v1/projects/{id}/upload` treats the first multipart part as the
+file. The file limit is 20 MiB. The parser reads up to 20 MiB plus 64 KiB to
+allow for multipart framing and part headers. A size limit reached during the
+upload returns 413.
+
+## Project file downloads
+
+`GET /api/v1/projects/{id}/download` returns a project file of up to 40 MiB
+as an opaque attachment. The response includes an ASCII download name and an
+encoded UTF-8 name for non-ASCII characters. Control characters in file names
+are replaced with underscores in the download name.
 
 ## Project images
 
@@ -74,6 +114,12 @@ an arbitrary file server, external-image proxy or replacement `/artifacts` root.
 The Web client maps local raster image references to the selected project's image
 endpoint. This requires a backend containing this route; restarting an older
 backend without upgrading it will not add image support.
+
+## Project Git status
+
+`GET /api/v1/projects/{id}/git/status` reports the checkout root in
+`repositoryRoot`. For linked worktrees, `isWorktree` is true and `worktreePath`
+is the linked checkout root. These paths preserve whitespace in directory names.
 
 ## Run timings
 
@@ -171,9 +217,21 @@ parity. See the [current qualification](../../docs/codemode-full-parity-matrix.m
 
 ## Embed the API
 
+Listener startup observes its stop signal while connecting to the native Host
+or waiting for an area attachment. A cancelled startup releases the listener
+without calling `on_listen`. The native process owner handles child cleanup.
+
 `rpi_routes(core, &config, shutdown_receiver)` builds the standard API router around an existing `Arc<rpi_extcore::service::Service>`. Supply the actual bound port in the configuration so Host checks use the advertised endpoint. `rpi_routes_with_node_discovery(...)` adds a validated `/.well-known/rpi-node` route inside the same Host/Origin and security middleware. `router(...)` remains a compatibility alias. Generic owners can compose their own routes with `rpi_httpcore::transport::lifecycle_router(...)` without depending on `rpi_extcore::Service`. Rust callers and HTTP clients then observe the same service state.
 
-`serve_until(config, frontend_router, on_listen, stop)` owns a listener and a core instance with bounded shutdown; Web uses this to combine the API with its own frontend routes. `run(config)` starts the API-only service and stops on Ctrl+C.
+`serve_until(config, frontend_router, on_listen, stop)` owns a listener and a core
+instance. Web uses it to combine the API with its frontend routes.
+The HTTP/1 listener allows up to 30 seconds to read each request's headers,
+including the first request on a newly accepted socket. On stop it closes API
+admission, signals active streams, and closes connections that have yet to
+dispatch a request. It gives active handlers and connections up to eight seconds
+to drain, then cancels and joins any remaining HTTP connection tasks. It still
+awaits core shutdown, including native cleanup and the registry flush.
+`run(config)` starts the API-only service and stops on Ctrl+C.
 
 `node_discovery_router(document)` is the HTTP serialization adapter for a
 validated `rpi-node-core::NodeDiscoveryDocument`. It exposes only
@@ -200,6 +258,10 @@ and blocks reopen with 409 `session_deleting`; retry DELETE explicitly. Missing
 history in the configured root returns 409 `deletion_history_missing`, without
 forgetting the session or deleting timings. No history-search fallback to another
 root is attempted. See the [core lifecycle contract](../rpi-extcore/README.md#session-archival-and-permanent-deletion).
+
+The transcript snapshot endpoint returns HTTP 409 with
+`snapshot_host_changed` if the session changes native hosts during the read.
+Retry to read the current host and its sequence.
 
 ## Optional paginated message queries
 

@@ -6,6 +6,7 @@ import re
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 import zipfile
 
@@ -22,7 +23,7 @@ class PrebuiltAssetsTests(unittest.TestCase):
         self.tag = "rpi-demo-v1.2.3"
         self.args = argparse.Namespace(output=str(self.root), tags=json.dumps([self.tag]),
                                       source_ref="a" * 40, bundle_tag="rpi-packages-aaaaaaaaaaaa",
-                                      repository="pi-rust/rpi-package")
+                                      repository="pi-rust/rpi-package", web_tag=None, require_config=False)
         self.sdk = {"version": "0.3.20", "plugin_abi": 4}
         for target in sorted(assets.TARGETS):
             archive = self.root / f"rpi-demo-1.2.3-{target}.zip"
@@ -238,6 +239,98 @@ class PrebuiltAssetsTests(unittest.TestCase):
                          f"rpi-package/releases/{self.tag}/{archive.name}")
         self.assertEqual(files[-1][1].name, "rpi-extension.json")
 
+    def test_mirror_retry_uses_published_package_and_bundle_bytes(self):
+        self.args.dry_run = False
+        remote = {}
+        expected_uploads = {}
+        for tag, manifest_name, target in [
+            (self.tag, "rpi-extension.json", {"distribution": b"published package"}),
+            (self.args.bundle_tag, "rpi-packages.json",
+             {"archive": b"published bundle", "acp_bridge": b"published ACP", "mcp_bridge": b"published MCP"}),
+        ]:
+            distributions = {}
+            for kind, data in target.items():
+                path = self.root / f"{kind}.zip"
+                path.write_bytes(data)
+                distributions[kind] = assets.asset(path, self.args.repository, tag)
+                expected_uploads[tag, path.name] = data
+                if kind != "acp_bridge":
+                    remote[tag, path.name] = data
+                    path.write_bytes(b"x" * len(data))
+            published = {
+                "schema_version": 1, "tag": tag, "source_commit": self.args.source_ref,
+                "repository": f"https://github.com/{self.args.repository}",
+                "targets": {"target": distributions.get("distribution", distributions)},
+            }
+            remote[tag, manifest_name] = json.dumps(published, indent=3).encode()
+            expected_uploads[tag, manifest_name] = remote[tag, manifest_name]
+            manifest_path = (self.root / "manifests" / tag / manifest_name
+                             if tag == self.tag else self.root / manifest_name)
+            assets.write_json(manifest_path, {**published, "targets": {}})
+
+        downloads = []
+        uploads = {}
+
+        def download(repository, tag, destination):
+            self.assertEqual(repository, self.args.repository)
+            downloads.append((tag, destination.name))
+            destination.write_bytes(remote[tag, destination.name])
+
+        def upload(config, tag, path):
+            uploads[tag, path.name] = path.read_bytes()
+
+        with mock.patch.object(assets, "rustfs_configuration", return_value={"RPI_CDN_BASE_URL": ""}), \
+                mock.patch.object(assets, "check_tag_source") as check_tag, \
+                mock.patch.object(assets, "_download_release_asset", side_effect=download), \
+                mock.patch.object(assets, "_mirror_object", side_effect=upload):
+            assets.mirror(self.args)
+
+        self.assertEqual(check_tag.call_args_list, [
+            mock.call(self.args.repository, tag, self.args.source_ref)
+            for tag in (self.tag, self.args.bundle_tag)
+        ])
+        self.assertCountEqual(downloads, remote.keys())
+        self.assertEqual(uploads, expected_uploads)
+        self.assertEqual(list(uploads), list(expected_uploads))
+
+    def test_mirror_rejects_bad_release_bytes_before_upload(self):
+        self.args.bundle_tag = "unused"
+        self.args.dry_run = False
+        archive = self.root / "package.zip"
+        archive.write_bytes(b"published")
+        distribution = assets.asset(archive, self.args.repository, self.tag)
+        archive.unlink()
+        manifest = {
+            "schema_version": 1, "tag": self.tag, "source_commit": self.args.source_ref,
+            "repository": f"https://github.com/{self.args.repository}",
+            "targets": {"target": distribution},
+        }
+
+        def download(repository, tag, destination):
+            if destination.suffix == ".json":
+                destination.write_text(json.dumps(manifest))
+            else:
+                destination.write_bytes(b"corrupted")
+
+        with mock.patch.object(assets, "rustfs_configuration", return_value={"RPI_CDN_BASE_URL": ""}), \
+                mock.patch.object(assets, "check_tag_source"), \
+                mock.patch.object(assets, "_download_release_asset", side_effect=download), \
+                mock.patch.object(assets, "_mirror_object") as upload:
+            with self.assertRaisesRegex(ValueError, "Archive checksum or size"):
+                assets.mirror(self.args)
+            original_url = distribution["url"]
+            for url in (original_url.replace("/pi-rust/", "/wrong/"),
+                        original_url.replace("/package.zip", "/../package.zip"),
+                        original_url.replace("/package.zip", "/package*.zip")):
+                with self.subTest(url=url):
+                    distribution["url"] = url
+                    with self.assertRaisesRegex(ValueError, "Invalid GitHub archive URL"):
+                        assets.mirror(self.args)
+            manifest["source_commit"] = "b" * 40
+            with self.assertRaisesRegex(ValueError, "manifest does not match"):
+                assets.mirror(self.args)
+        upload.assert_not_called()
+
     def test_rustfs_configuration_skips_or_rejects_partial_settings(self):
         self.assertIsNone(assets.rustfs_configuration({}))
         with self.assertRaisesRegex(ValueError, "RPI_RUSTFS_SECRET_KEY"):
@@ -247,20 +340,87 @@ class PrebuiltAssetsTests(unittest.TestCase):
                 "RPI_RUSTFS_ACCESS_KEY": "access",
             })
 
-    def test_rustfs_dry_run_builds_aws_commands_without_secrets(self):
+    def test_required_mirror_fails_when_disabled(self):
+        self.args.require_config = True
+        with mock.patch.dict("os.environ", clear=True):
+            with self.assertRaisesRegex(ValueError, "RustFS mirror is not configured"):
+                assets.mirror(self.args)
+
+    def test_web_repair_selects_both_manifests(self):
+        self.args.dry_run = False
+        self.args.tags = "[]"
+        self.args.bundle_tag = ""
+        self.args.web_tag = "rpi-web-v0.1.100"
+        config = {"RPI_CDN_BASE_URL": ""}
+        with mock.patch.object(assets, "rustfs_configuration", return_value=config), \
+                mock.patch.object(assets, "canonical_mirror_files", return_value=(entry for entry in ())) as files, \
+                mock.patch.object(assets, "mirror_upload"):
+            assets.mirror(self.args)
+        files.assert_called_once_with(self.root, self.args.repository, self.args.source_ref, [
+            (self.args.web_tag, "rpi-web-release.json"), (self.args.web_tag, "rpi-extension.json"),
+        ])
+
+    def test_mirror_rechecks_object_after_interrupted_upload(self):
+        path = self.root / "release.zip"
+        path.write_bytes(b"published bytes")
+        methods = []
+        stored = False
+
+        def s3_request(config, method, key, **request):
+            nonlocal stored
+            methods.append(method)
+            if method == "PUT":
+                self.assertEqual(request["headers"]["if-none-match"], "*")
+                self.assertEqual(request["headers"]["content-length"], str(path.stat().st_size))
+                self.assertEqual(request["sha256"], assets.digest(path))
+                self.assertEqual(request["data"].read(), path.read_bytes())
+                if methods.count("PUT") == 1:
+                    raise urllib.error.HTTPError("", 500, "busy", {}, None)
+                stored = True
+                raise TimeoutError("upload response was lost")
+            if not stored:
+                raise urllib.error.HTTPError("", 404, "missing", {}, None)
+            response = mock.MagicMock()
+            response.__enter__.return_value.headers = {
+                "Content-Length": str(path.stat().st_size),
+                "x-amz-meta-sha256": assets.digest(path),
+            }
+            return response
+
+        with mock.patch.object(assets, "_s3_request", side_effect=s3_request), \
+                mock.patch.object(assets.time, "sleep") as sleep:
+            assets._mirror_object({}, self.tag, path)
+        self.assertEqual(methods, ["HEAD", "PUT", "HEAD", "PUT", "HEAD"])
+        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+
+    def test_existing_legacy_object_must_match_its_bytes(self):
+        import io
+
+        path = self.root / "release.zip"
+        path.write_bytes(b"published")
+        head = mock.MagicMock()
+        head.__enter__.return_value.headers = {"Content-Length": str(path.stat().st_size)}
+        with mock.patch.object(assets, "_s3_request", side_effect=[head, io.BytesIO(b"different")]) as request:
+            with self.assertRaisesRegex(ValueError, "different checksum"):
+                assets._mirror_object({}, self.tag, path)
+        self.assertEqual([call.args[1] for call in request.call_args_list], ["HEAD", "GET"])
+
+    def test_rustfs_dry_run_lists_destinations_without_secrets(self):
         archive = self.root / "rpi-demo-1.2.3-x86_64.zip"
         archive.write_bytes(b"release")
         distribution = assets.asset(archive, self.args.repository, self.tag)
         assets.write_json(self.root / "manifests" / self.tag / "rpi-extension.json",
                           {"tag": self.tag, "targets": {"x86_64": distribution}})
         args = argparse.Namespace(output=str(self.root), tags=json.dumps([self.tag]),
-                                 bundle_tag="unused", dry_run=True)
+                                 bundle_tag="unused", dry_run=True, require_config=False)
         env = {"RPI_RUSTFS_ENDPOINT": "https://rustfs.example.invalid",
                "RPI_RUSTFS_BUCKET": "releases", "RPI_RUSTFS_ACCESS_KEY": "access",
                "RPI_RUSTFS_SECRET_KEY": "do-not-print"}
-        with mock.patch.dict("os.environ", env, clear=True), mock.patch.object(assets.shutil, "which", return_value="aws"), \
-                mock.patch("builtins.print") as printed:
+        with mock.patch.dict("os.environ", env, clear=True), \
+                mock.patch("builtins.print") as printed, \
+                mock.patch.object(assets, "_download_release_asset") as download:
             assets.mirror(args)
+        download.assert_not_called()
         output = " ".join(str(call) for call in printed.call_args_list)
         self.assertIn("s3://releases/rpi-package/releases/" + self.tag, output)
         self.assertNotIn("do-not-print", output)
