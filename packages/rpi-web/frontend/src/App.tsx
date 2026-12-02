@@ -9769,6 +9769,15 @@ function SessionDetailsPanel({
         <strong>{level ? valueLabel(language, level) : "—"}</strong>
       </div>
 
+      <button
+        type="button"
+        className="provider-manager-entry"
+        onClick={onManageProviders}
+      >
+        <ShieldCheck size={14} aria-hidden="true" />{" "}
+        {zh ? "管理供应商" : "Manage providers"}
+      </button>
+
       {trace}
 
       <details className="diagnostic-fold">
@@ -9795,14 +9804,6 @@ function SessionDetailsPanel({
             <span>{t("activeTools")}</span>
             <strong>{runtime?.activeTools?.length ?? 0}</strong>
           </div>
-          <button
-            type="button"
-            className="provider-manager-entry"
-            onClick={onManageProviders}
-          >
-            <ShieldCheck size={14} aria-hidden="true" />{" "}
-            {zh ? "管理供应商" : "Manage providers"}
-          </button>
           {project && (
             <div className="stat-row">
               <span>{t("skillsItem")}</span>
