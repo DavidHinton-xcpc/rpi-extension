@@ -270,6 +270,12 @@
   white-space: nowrap;
   font-family: inherit;
 }
+.source-rendered-view {
+  padding: 4px 6px;
+  gap: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
 .source-preview {
   flex: 1;
   min-height: 0;

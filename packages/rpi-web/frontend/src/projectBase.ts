@@ -18,6 +18,10 @@ export const ProjectBaseContext = createContext<ProjectBase | undefined>(
   undefined,
 );
 
+export function isMarkdownPath(path: string): boolean {
+  return /\.(?:md|markdown|mdx)$/i.test(path);
+}
+
 /** Directory part of a `/`-separated project path. */
 export function projectDirname(path: string): string {
   const index = path.lastIndexOf("/");
