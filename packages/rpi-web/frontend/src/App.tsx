@@ -1318,6 +1318,7 @@ export default function App() {
   const hostClosedRef = useRef(false);
   const [loadingSession, setLoadingSession] = useState(false);
   const [sessionHydrated, setSessionHydrated] = useState(false);
+  const [runtimeRestorePending, setRuntimeRestorePending] = useState(false);
   const [runActive, setRunActive] = useState(false);
   const [error, setError] = useState("");
   const [connectionFailed, setConnectionFailed] = useState(false);
@@ -1806,8 +1807,10 @@ export default function App() {
   // restarts with CLI defaults, so compare the freshly read state against the
   // remembered choice and re-apply what drifted. Failures keep the session
   // reachable and latch a banner; the preference is kept for the next entry.
-  const restoreSessionRuntime = async (session: string) => {
-    const remembered = readSessionRuntimePreference(session);
+  const restoreSessionRuntime = async (
+    session: string,
+    remembered: SessionRuntimeChoice | null,
+  ) => {
     if (!session || !remembered) return;
     if (
       !capabilities?.supportedCommands?.includes("get_state") ||
@@ -2268,6 +2271,7 @@ export default function App() {
   // the only way to queue a follow-up from the same field.
   const composerDraftReady = draft.trim().length > 0 || attachments.length > 0;
   const composerRunningSend = composerAbort && composerDraftReady;
+  const composerStopping = composerAbort && !composerRunningSend;
   const composerContinue =
     liveReady &&
     !busy &&
@@ -3301,6 +3305,8 @@ export default function App() {
     diagnosticsRevision.current++;
     diagnosticsAbort.current?.abort();
     setSessionHydrated(false);
+    const rememberedRuntime = readSessionRuntimePreference(sessionId);
+    setRuntimeRestorePending(Boolean(rememberedRuntime));
     dialogRequests.current.clear();
     dialogEventSeq.current = 0;
     activeDialogId.current = "";
@@ -3830,9 +3836,11 @@ export default function App() {
       // before the composer opens: a reopened native host starts on CLI
       // defaults, and prompts sent before the repair would run on them.
       try {
-        await restoreSessionRuntime(sessionId);
+        await restoreSessionRuntime(sessionId, rememberedRuntime);
       } catch {
         /* restoreSessionRuntime reports its own failures via the banner. */
+      } finally {
+        if (isCurrent()) setRuntimeRestorePending(false);
       }
       if (!isCurrent()) return;
       // Warm slash-command catalogs sequentially, only after the primary reads.
@@ -8098,7 +8106,7 @@ export default function App() {
                       // makes long-press-for-newline impossible. The button and
                       // the desktop Enter handler both call `submit()` instead.
                       type="button"
-                      className={`send-button${composerActionPending === "stop" || (!composerActionPending && composerAbort && !composerRunningSend) ? " composer-action-stop" : composerActionPending === "continue" || (!composerActionPending && composerContinue) ? " composer-action-continue" : ""}${composerActionPending ? " composer-action-pending" : ""}`}
+                      className={`send-button${composerActionPending === "stop" || (!composerActionPending && composerStopping) ? " composer-action-stop" : composerActionPending === "continue" || (!composerActionPending && composerContinue) ? " composer-action-continue" : ""}${composerActionPending ? " composer-action-pending" : ""}`}
                       aria-label={
                         composerRunningSend
                           ? t("send")
@@ -8118,7 +8126,9 @@ export default function App() {
                               : t("send")
                       }
                       disabled={
-                        (!localSlash && !liveReady) ||
+                        (!localSlash &&
+                          (!liveReady ||
+                            (runtimeRestorePending && !composerStopping))) ||
                         (!composerAbort &&
                           ((!composerContinue &&
                             !composerRunningSend &&
@@ -8129,7 +8139,7 @@ export default function App() {
                             uploading))
                       }
                       onClick={
-                        composerAbort && !composerRunningSend
+                        composerStopping
                           ? () => void abort()
                           : () => void submit()
                       }
@@ -8148,7 +8158,7 @@ export default function App() {
                             <ArrowUp size={15} />
                           )}
                         </span>
-                      ) : composerAbort && !composerRunningSend ? (
+                      ) : composerStopping ? (
                         <span className="stop-indicator" aria-hidden="true" />
                       ) : composerContinue ? (
                         <Play size={17} aria-hidden="true" />
