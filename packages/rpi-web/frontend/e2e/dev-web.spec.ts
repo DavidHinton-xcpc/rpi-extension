@@ -1719,7 +1719,7 @@ test("narrow desktop sidebar keeps version badges inside the brand row", async (
   await expect(page.locator(".brand-version").first()).toHaveText(
     "v0.1.101-preview",
   );
-  await expect(page.locator(".brand-host-version")).toBeHidden();
+  await expect(page.locator(".brand-host-version")).not.toBeInViewport();
   const brandBounds = await brand.evaluate((element) => {
     const right = element.getBoundingClientRect().right;
     const overflow = [...element.querySelectorAll(".brand-version")]
@@ -1736,12 +1736,6 @@ test("narrow desktop sidebar keeps version badges inside the brand row", async (
   ).toBe(true);
 });
 
-/**
- * The container query measures the sidebar's content box, so the width that
- * hides the host pill must be driven by the row's real overflow point. These
- * two cases pin the edges: the 248px default keeps both pills, and the width
- * where they no longer fit drops only the secondary one.
- */
 test("the default sidebar width keeps both version pills", async ({ page }) => {
   await mockHost(page);
   await page.route("**/api/v1/capabilities", (route) =>
@@ -1757,7 +1751,7 @@ test("the default sidebar width keeps both version pills", async ({ page }) => {
   await expect(page.locator(".brand-version").first()).toHaveText(
     "v0.1.101-preview",
   );
-  await expect(page.locator(".brand-host-version")).toBeVisible();
+  await expect(page.locator(".brand-host-version")).toBeInViewport();
   expect(
     await page.locator(".sidebar-brand").evaluate((element) => ({
       contentBox: (() => {
@@ -1773,7 +1767,7 @@ test("the default sidebar width keeps both version pills", async ({ page }) => {
   ).toMatchObject({ overflow: 0 });
 });
 
-test("the host pill only drops once the two pills no longer fit", async ({
+test("long host versions stay inside the sidebar brand row", async ({
   page,
 }) => {
   await mockHost(page);
@@ -1782,40 +1776,43 @@ test("the host pill only drops once the two pills no longer fit", async ({
       json: {
         ...capabilities,
         version: "0.1.101-preview",
-        hostVersion: "0.31.0",
+        hostVersion: "0.31.0-preview.123456789",
       },
     }),
   );
-  // 240px sidebar (216px content box) is the last width at which both pills
-  // still fit; 234px (215px content box) is the first at which they do not.
-  const measure = async (width: number) => {
-    await page.addInitScript((value) => {
-      localStorage.setItem("rpi-sidebar-width", String(value));
-    }, width);
-    await page.goto("/");
-    await expect(page.locator(".brand-version").first()).toBeAttached();
-    return page.locator(".sidebar-brand").evaluate((element) => {
-      const row = element.getBoundingClientRect();
-      const pills = [...element.querySelectorAll(".brand-version")]
-        .filter((node) => node.getBoundingClientRect().width > 0)
-        .map((node) => (node.textContent ?? "").trim());
-      return {
-        pills,
-        past: [...element.querySelectorAll(".brand-version")]
-          .filter((node) => node.getBoundingClientRect().width > 0)
-          .filter((node) => node.getBoundingClientRect().right > row.right + 1)
-          .map((node) => (node.textContent ?? "").trim()),
-      };
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("rpi-sidebar-width"))
+      localStorage.setItem("rpi-sidebar-width", "360");
+  });
+  await page.goto("/");
+  const versions = page.locator(".sidebar-brand-versions");
+  await expect(versions.locator(".brand-version")).toHaveCount(2);
+  const measure = () =>
+    versions.evaluate((element) => {
+      const content = element.getBoundingClientRect();
+      return [...element.querySelectorAll(".brand-version")]
+        .filter((node) => {
+          const pill = node.getBoundingClientRect();
+          return pill.width > 0 && pill.top < content.bottom;
+        })
+        .map((node) => {
+          const pill = node.getBoundingClientRect();
+          return {
+            text: (node.textContent ?? "").trim(),
+            fits:
+              pill.left >= content.left - 1 && pill.right <= content.right + 1,
+          };
+        });
     });
-  };
-  expect(await measure(240)).toEqual({
-    pills: ["v0.1.101-preview", "host 0.31.0"],
-    past: [],
-  });
-  expect(await measure(234)).toEqual({
-    pills: ["v0.1.101-preview"],
-    past: [],
-  });
+  expect(await measure()).toEqual([
+    { text: "v0.1.101-preview", fits: true },
+    { text: "host 0.31.0-preview.123456789", fits: true },
+  ]);
+
+  await page.evaluate(() => localStorage.setItem("rpi-sidebar-width", "250"));
+  await page.reload();
+  await expect(versions.locator(".brand-version")).toHaveCount(2);
+  expect(await measure()).toEqual([{ text: "v0.1.101-preview", fits: true }]);
 });
 
 test("the sidebar reports the native host version beside the build", async ({
