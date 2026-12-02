@@ -7387,7 +7387,8 @@ export default function App() {
                                 }
                                 forkPending={forkPending}
                                 onRewind={
-                                  visiblePreview
+                                  visiblePreview ||
+                                  !actions.has("history_mutation")
                                     ? undefined
                                     : (entryId) => void rewindTo(entryId)
                                 }
@@ -8948,16 +8949,18 @@ function MessageRow({
           >
             <GitBranch size={14} />
           </button>
-          <button
-            type="button"
-            className="message-copy message-copy-markdown message-action-icon"
-            disabled={!row.entryId || rewindPending}
-            onClick={() => row.entryId && onRewind?.(row.entryId)}
-            aria-label={t("rewindHere")}
-            title={t("rewindHere")}
-          >
-            <RotateCcw size={14} />
-          </button>
+          {onRewind && (
+            <button
+              type="button"
+              className="message-copy message-copy-markdown message-action-icon"
+              disabled={!row.entryId || rewindPending}
+              onClick={() => row.entryId && onRewind(row.entryId)}
+              aria-label={t("rewindHere")}
+              title={t("rewindHere")}
+            >
+              <RotateCcw size={14} />
+            </button>
+          )}
           <button
             type="button"
             className="message-copy message-copy-markdown message-action-icon"
@@ -8969,15 +8972,13 @@ function MessageRow({
           </button>
         </div>
       )}
-      {row.role === "user" && row.entryId && (
+      {row.role === "user" && row.entryId && onRewind && (
         <div className="message-actions">
           <button
             type="button"
             className="message-copy message-copy-markdown message-action-icon"
             disabled={rewindPending}
-            onClick={() => {
-              if (row.entryId) onRewind?.(row.entryId);
-            }}
+            onClick={() => row.entryId && onRewind(row.entryId)}
             aria-label={t("rewindHere")}
             title={t("rewindHere")}
           >
@@ -9909,6 +9910,32 @@ function SessionDetailsPanel({
                     ? "—"
                     : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
                 </strong>
+              </div>
+              <div className="stats-breakdown">
+                <div className="muted">
+                  {displayStats.provider ?? t("unknownProvider")} ·{" "}
+                  {displayStats.modelId ?? t("unknownModel")}
+                </div>
+                {Object.entries(displayStats.operationCounts ?? {}).map(
+                  ([name, value]) => {
+                    const maximum = Math.max(
+                      1,
+                      ...Object.values(displayStats.operationCounts ?? {}),
+                    );
+                    return (
+                      <div className="stats-bar-row" key={name}>
+                        <span>{valueLabel(language, name)}</span>
+                        <span className="stats-bar-track">
+                          <span
+                            className="stats-bar-fill"
+                            style={{ width: `${(value / maximum) * 100}%` }}
+                          />
+                        </span>
+                        <strong>{value}</strong>
+                      </div>
+                    );
+                  },
+                )}
               </div>
             </>
           )}

@@ -6493,6 +6493,94 @@ test("provider changes clear secret drafts and an old save cannot clear a new dr
   await expect(page.locator("input[type=password]")).toHaveValue("");
 });
 
+test("rewind is offered only when the host advertises history_mutation", async ({
+  page,
+}) => {
+  // The entry point moved from the history record list to the message rows, so
+  // it must carry the capability gate that guarded the old button. Without the
+  // action a click would send `navigate` to a host that refuses it.
+  const messages = [
+    { role: "user", entryId: "u1", content: "Transcript question" },
+    { role: "assistant", entryId: "a1", content: "Transcript answer" },
+  ];
+  await mockHost(page, { snapshotMessages: messages });
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        supportedActions: capabilities.supportedActions.filter(
+          (action) => action !== "history_mutation",
+        ),
+      },
+    }),
+  );
+  await page.goto("/");
+  await expect(page.locator(".message.user")).toContainText(
+    "Transcript question",
+  );
+  const rewind = page.getByRole("button", {
+    name: "Rewind branch to this point",
+    exact: true,
+  });
+  await expect(rewind).toHaveCount(0);
+  // With the action present the same control is offered, so the zero count
+  // proves the gate rather than a broken selector.
+  await page.unroute("**/api/v1/capabilities");
+  await page.reload();
+  await expect(page.locator(".message.user")).toContainText(
+    "Transcript question",
+  );
+  await expect(rewind.first()).toHaveCount(1);
+});
+test("diagnostics keeps the operation-count breakdown", async ({ page }) => {
+  // The details rewrite removed the duplicate stat rows; the operation-count
+  // bars were the only renderer of `operationCounts`, so they had to stay.
+  await mockHost(page);
+  await page.route(
+    `**/api/v1/sessions/${sessionId}/commands`,
+    async (route) => {
+      const body = route.request().postDataJSON() as { type?: string };
+      if (body.type !== "get_stats") return route.fallback();
+      return route.fulfill({
+        json: response(
+          {
+            messageCount: 2,
+            inputTokens: 100,
+            outputTokens: 50,
+            cachedTokens: 20,
+            uncachedTokens: 80,
+            totalTokens: 150,
+            cached: 20,
+            cacheHitRatio: 0.2,
+            costTotal: 0.01,
+            provider: "fixture-provider",
+            modelId: "fixture-model",
+            operationCounts: { run: 3, tool: 1 },
+          },
+          body.type,
+        ),
+      });
+    },
+  );
+  await page.goto("/");
+  await openRuntimePanel(page);
+  const diagnostics = page.locator("aside.inspector").filter({
+    has: page.getByRole("heading", { name: "Session details" }),
+  });
+  await diagnostics
+    .locator("details.diagnostic-fold")
+    .filter({ hasText: /Diagnostics|会话诊断/ })
+    .locator("summary")
+    .click();
+  const breakdown = diagnostics.locator(".stats-breakdown");
+  await expect(breakdown).toContainText("fixture-provider");
+  await expect(breakdown).toContainText("fixture-model");
+  const bars = breakdown.locator(".stats-bar-row");
+  await expect(bars).toHaveCount(2);
+  await expect(bars.filter({ hasText: "run" })).toContainText("3");
+  await expect(bars.filter({ hasText: "tool" })).toContainText("1");
+});
+
 test("rewinding the current chat reloads its native transcript", async ({
   page,
 }) => {
