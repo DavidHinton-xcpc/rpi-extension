@@ -34,12 +34,8 @@ async fn install_empty_bridge(
     reader: &mut BufReader<tokio::io::DuplexStream>,
 ) {
     let (candidate, catalog) = empty_candidate().await;
-    let install = session.install_tool_catalog(
-        Some(candidate),
-        catalog,
-        None,
-        session.cancellation.subscribe(),
-    );
+    let install =
+        session.install_tool_catalog(Some(candidate), catalog, session.cancellation.subscribe());
     let peer = async {
         let mut line = String::new();
         reader.read_line(&mut line).await.unwrap();
@@ -113,12 +109,8 @@ async fn external_rejected_atomic_batch_never_installs_candidate_or_echoes_error
     let (session, events, peer) = external_fixture();
     let mut peer = BufReader::new(peer);
     let (candidate, catalog) = empty_candidate().await;
-    let install = session.install_tool_catalog(
-        Some(candidate),
-        catalog,
-        None,
-        session.cancellation.subscribe(),
-    );
+    let install =
+        session.install_tool_catalog(Some(candidate), catalog, session.cancellation.subscribe());
     let reject = async {
         let mut line = String::new();
         peer.read_line(&mut line).await.unwrap();
@@ -155,7 +147,6 @@ async fn external_registration_acknowledgement_preserves_order_and_fails_closed_
         let install = session.install_tool_catalog(
             Some(candidate),
             catalog,
-            None,
             session.cancellation.subscribe(),
         );
         let acknowledge = async {
@@ -209,7 +200,6 @@ async fn external_cancelled_native_registration_fails_closed_and_releases_lease(
             .install_tool_catalog(
                 Some(candidate),
                 catalog,
-                None,
                 caller_session.cancellation.subscribe(),
             )
             .await

@@ -1,7 +1,7 @@
 use crate::{access::Admission, security::Security};
 use axum::{middleware::from_fn_with_state, Router};
 use rpi_extcore::{
-    external_tools::ClientTools,
+    external_tools::ClientTool,
     service::{BackendConfig, Service},
 };
 use rpi_node_core::NodeDiscoveryDocument;
@@ -106,7 +106,7 @@ pub async fn serve_until_with_client_tools(
     stop: impl std::future::Future<Output = ()> + Send + 'static,
     area: Option<&str>,
     socket: Option<std::path::PathBuf>,
-    tools: ClientTools,
+    tools: &'static [ClientTool],
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     serve_with_native(config, frontend, on_listen, stop, area, socket, Some(tools)).await
 }
@@ -118,7 +118,7 @@ async fn serve_with_native(
     stop: impl std::future::Future<Output = ()> + Send + 'static,
     area: Option<&str>,
     socket: Option<std::path::PathBuf>,
-    tools: Option<ClientTools>,
+    tools: Option<&'static [ClientTool]>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let admission = Admission::new(config.admission_limit).map_err(|_| {
         std::io::Error::new(

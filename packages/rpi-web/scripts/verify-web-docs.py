@@ -14,9 +14,10 @@ import time
 from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
-MARKER = "<rpi_web_presentation>"
+FILE_LINKS_MARKER = "<rpi_web_file_links_v1>"
 BASE = "WEB_DOCS_EXISTING_PROJECT_INSTRUCTIONS"
 QUESTION = "What does the Web presentation guide say?"
+DEFAULT_REQUEST = "Summarize the project artifacts."
 
 
 class Rpc:
@@ -82,7 +83,8 @@ class Model(BaseHTTPRequestHandler):
         delta = {"role": "assistant", "content": "Fixture complete."}
         finish = "stop"
         last_user = max(i for i, role in enumerate(roles) if role == "user")
-        if "web-docs" in tools and "tool" not in roles[last_user + 1:]:
+        if ("web-docs" in tools and request["messages"][last_user]["content"] == QUESTION
+                and "tool" not in roles[last_user + 1:]):
             delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_web_docs_{len(self.requests)}",
                 "type": "function", "function": {"name": "web-docs", "arguments": "{}"}}]}
             finish = "tool_calls"
@@ -134,30 +136,29 @@ def wait_for(check, process):
     raise TimeoutError("test service did not become ready")
 
 
-def assert_requests(start, enabled, calls, expect_prompt=True, project=None):
-    has_prompt = enabled and expect_prompt
+def assert_requests(start, enabled, calls, question=QUESTION, file_links=False):
     requests = Model.requests[start:]
     assert len(requests) == calls, requests
     for request in requests:
         messages = request["messages"]
         system = "\n".join(m["content"] for m in messages if m["role"] in ("system", "developer"))
-        assert BASE in system and system.count(MARKER) == int(has_prompt), system
-        assert "<rpi_web_file_links_v1>" not in system, system
-        if has_prompt:
-            assert system.index(BASE) < system.index(MARKER)
-            assert "![Experiment results]" in system and "Mermaid" in system
-            assert json.dumps(str(project), ensure_ascii=False) in system, system
+        assert BASE in system and system.count(FILE_LINKS_MARKER) == int(file_links), system
+        assert "<rpi_web_presentation>" not in system, system
         users = [message["content"] for message in messages if message["role"] == "user"]
-        assert users and all(user == QUESTION for user in users), users
-        tools = {tool["function"]["name"] for tool in request.get("tools", [])}
+        assert users and users[-1] == question, users
+        tools = {tool["function"]["name"]: tool["function"] for tool in request.get("tools", [])}
         assert ("web-docs" in tools) is enabled, tools
-    if enabled:
+        if enabled:
+            description = tools["web-docs"]["description"]
+            for guidance in ("Markdown", "images inline", "Mermaid", "Call this tool"):
+                assert guidance in description, description
+    if calls == 2:
         result = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-1]
         for example in ("[Setup](README.md)", "artifacts/chart.png", "`mermaid`", "downloads"):
             assert example in result, result
 
 
-def web_case(rpi, web_command, env, project, root, expect_prompt, endpoint=None):
+def web_case(rpi, web_command, env, project, root, endpoint=None):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -182,12 +183,12 @@ def web_case(rpi, web_command, env, project, root, expect_prompt, endpoint=None)
         with request(path, body) as response:
             return json.load(response)
 
-    def turn(session, enabled, calls):
+    def turn(session, enabled, calls, question=QUESTION):
         start = len(Model.requests)
         path = f"/sessions/{session}"
         snapshot = api(path + "/snapshot?includeHistory=false")
         with request(path + f"/events?after={snapshot['lastSeq']}") as stream:
-            response = api(path + "/commands", {"type": "prompt", "message": QUESTION})
+            response = api(path + "/commands", {"type": "prompt", "message": question})
             assert response["success"] and response["data"]["accepted"], response
             for line in stream:
                 if not line.startswith(b"data:"):
@@ -198,11 +199,12 @@ def web_case(rpi, web_command, env, project, root, expect_prompt, endpoint=None)
                     break
             else:
                 raise AssertionError("session event stream closed before settlement")
-        assert_requests(start, enabled, calls, expect_prompt, project)
+        assert_requests(start, enabled, calls, question)
 
     with process(command, project, env, root / "web.log") as server:
         wait_for(lambda: api("/health")["ok"], server)
         session = api("/sessions", {})["sessionId"]
+        turn(session, True, 1, DEFAULT_REQUEST)
         turn(session, True, 2)
         fork = api(f"/sessions/{session}/fork", {})["sessionId"]
         turn(fork, True, 2)
@@ -216,7 +218,7 @@ def web_case(rpi, web_command, env, project, root, expect_prompt, endpoint=None)
         turn(session, True, 2)
 
 
-def smoke(rpi, web, extension, expect_prompt):
+def smoke(rpi, web, extension):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     serving = threading.Thread(target=server.serve_forever, daemon=True)
     serving.start()
@@ -242,8 +244,8 @@ def smoke(rpi, web, extension, expect_prompt):
 
             standalone = root / "standalone"
             standalone.mkdir()
-            web_case(rpi, [web, "--config"], env, project, standalone, expect_prompt)
-            print("PASS standalone Web: model tool calls, fork, reopen, and exact selection")
+            web_case(rpi, [web, "--config"], env, project, standalone)
+            print("PASS standalone Web: default tool guidance, on-demand calls, fork, reopen, and exact selection")
 
             if os.name == "posix":
                 shared = root / "shared"
@@ -252,7 +254,7 @@ def smoke(rpi, web, extension, expect_prompt):
                 with process([rpi, "__rpi_local_host", "t"], project, env, root / "host.log") as host:
                     wait_for(endpoint.exists, host)
                     web_case(rpi, [rpi, "--local-only", "--extension", extension, "--webserver"],
-                             env, project, shared, expect_prompt, endpoint)
+                             env, project, shared, endpoint)
                 print("PASS Web extension with Local Host socket: same session behavior")
 
             start = len(Model.requests)
@@ -260,11 +262,11 @@ def smoke(rpi, web, extension, expect_prompt):
                        "--no-session"], env, project)
             try:
                 rpc.prompt()
-                assert_requests(start, False, 1)
+                assert_requests(start, False, 1, file_links=True)
             finally:
                 rpc.close()
             assert rpc.process.returncode == 0, "".join(rpc.errors)
-            print("PASS an independent native RPC session can load rpi-web without Web tools or prompt text")
+            print("PASS independent native RPC retains the existing file-link hook and does not receive web-docs")
     finally:
         server.shutdown()
         server.server_close()
@@ -275,10 +277,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("rpi", "web", "extension"):
         parser.add_argument(f"--{name}", type=Path, required=True)
-    parser.add_argument("--legacy-host", action="store_true",
-                        help="Require working tools and absence of the newer system-prompt contribution")
     args = parser.parse_args()
     paths = (args.rpi, args.web, args.extension)
     if any(not path.is_absolute() or not path.is_file() for path in paths):
         parser.error("supply explicit absolute paths to existing trusted artifacts")
-    smoke(*(path.resolve() for path in paths), expect_prompt=not args.legacy_host)
+    smoke(*(path.resolve() for path in paths))

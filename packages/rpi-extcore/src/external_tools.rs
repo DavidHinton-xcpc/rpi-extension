@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -201,13 +201,6 @@ pub struct ClientTool {
     pub description: &'static str,
     pub schema: fn() -> Value,
     pub call: fn(Value) -> Result<Value, &'static str>,
-}
-
-/// Tools and presentation instructions supplied by the session owner.
-#[derive(Clone, Copy)]
-pub struct ClientTools {
-    pub tools: &'static [ClientTool],
-    pub append_system_prompt: fn(&Path) -> String,
 }
 
 enum Binding {

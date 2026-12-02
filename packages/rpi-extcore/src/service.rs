@@ -251,7 +251,7 @@ struct TurnEndWatcher {
 pub struct Service {
     pub config: BackendConfig,
     local_host_socket: Option<PathBuf>,
-    client_tools: Option<crate::external_tools::ClientTools>,
+    client_tools: Option<&'static [crate::external_tools::ClientTool]>,
     projects: Arc<RwLock<Projects>>,
     project_worktree_workers: Arc<tokio::sync::Semaphore>,
     project_creation: Arc<Mutex<()>>,
@@ -305,7 +305,7 @@ impl Service {
     pub async fn with_client_tools(
         config: BackendConfig,
         socket: Option<PathBuf>,
-        tools: Option<crate::external_tools::ClientTools>,
+        tools: Option<&'static [crate::external_tools::ClientTool]>,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         let Some(socket) = socket else {
             return Self::build(config, None, tools);
@@ -346,7 +346,7 @@ impl Service {
     fn build(
         config: BackendConfig,
         local_host_socket: Option<PathBuf>,
-        client_tools: Option<crate::external_tools::ClientTools>,
+        client_tools: Option<&'static [crate::external_tools::ClientTool]>,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         let mut projects = vec![Project::new(&config.project)?];
         for path in &config.projects {

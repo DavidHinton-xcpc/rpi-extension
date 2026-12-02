@@ -8,7 +8,7 @@ mod server;
 pub mod transport;
 pub use config::AppConfig;
 pub use node::node_discovery_router;
-pub use rpi_extcore::external_tools::{ClientTool, ClientTools};
+pub use rpi_extcore::external_tools::ClientTool;
 pub use server::{
     router, rpi_routes, rpi_routes_with_node_discovery, run, serve_headless_until, serve_until,
     serve_until_with_client_tools, serve_until_with_host_area, serve_until_with_local_host_socket,
