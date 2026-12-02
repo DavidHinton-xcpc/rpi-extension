@@ -653,11 +653,7 @@ impl HostSession {
             *configured = Some(configuration);
             return Ok(());
         }
-        if !self.supports_command("configure_external_tools")
-            || !self.supports_command("external_tool_response")
-            || !self.supports_event("external_tool_request")
-            || !self.supports_event("external_tool_request_closed")
-        {
+        if !self.supports_external_tools() {
             return Err("native host does not support external tools".into());
         }
         let mut closed = self.runtime.closed_signal.subscribe();
@@ -669,16 +665,51 @@ impl HostSession {
             _ = cancellation.changed() => return Err("external tool configuration cancelled".into()),
             result = candidate.discover() => result?,
         };
-        self.install_tool_catalog(candidate, catalog, cancellation)
+        self.install_tool_catalog(Some(candidate), catalog, None, cancellation)
             .await?;
         *configured = Some(configuration);
         Ok(())
     }
 
+    fn supports_external_tools(&self) -> bool {
+        self.supports_command("configure_external_tools")
+            && self.supports_command("external_tool_response")
+            && self.supports_event("external_tool_request")
+            && self.supports_event("external_tool_request_closed")
+    }
+
+    pub(crate) async fn configure_client_tools(
+        &self,
+        client: crate::external_tools::ClientTools,
+    ) -> Result<(), String> {
+        if !self.supports_external_tools()
+            || self.ready["resourceState"]["configureExternalTools"] == "unsupported"
+        {
+            return Ok(());
+        }
+        let _lease = self.try_run_lease()?;
+        self.ensure_running().await?;
+        let prompt = self.ready["externalTools"]["maxAppendSystemPromptBytes"]
+            .as_u64()
+            .and_then(|limit| {
+                let project = &self.launch_options.as_ref()?.project;
+                let prompt = (client.append_system_prompt)(project);
+                (!prompt.trim().is_empty() && prompt.len() as u64 <= limit).then_some(prompt)
+            });
+        self.install_tool_catalog(
+            None,
+            crate::external_tools::Catalog::for_client(client.tools),
+            prompt.as_deref(),
+            self.cancellation.subscribe(),
+        )
+        .await
+    }
+
     async fn install_tool_catalog(
         &self,
-        candidate: crate::external_tools::Candidate,
+        candidate: Option<crate::external_tools::Candidate>,
         catalog: crate::external_tools::Catalog,
+        prompt: Option<&str>,
         mut cancellation: tokio::sync::watch::Receiver<u64>,
     ) -> Result<(), String> {
         let mut closed = self.runtime.closed_signal.subscribe();
@@ -688,11 +719,15 @@ impl HostSession {
             runtime: self.runtime.clone(),
             armed: true,
         };
+        let mut request = json!({"type":"configure_external_tools","tools":catalog.definitions});
+        if let Some(prompt) = prompt {
+            request["appendSystemPrompt"] = json!(prompt);
+        }
         let response = tokio::select! {
             biased;
             _ = closed.wait_for(|v| *v) => return Err("native host closed during tool configuration".into()),
             _ = cancellation.changed() => return Err("external tool configuration cancelled".into()),
-            result = self.send_timeout(json!({"type":"configure_external_tools","tools":catalog.definitions}), Duration::from_secs(15)) => result.map_err(|_| "native tool configuration failed")?,
+            result = self.send_timeout(request, Duration::from_secs(15)) => result.map_err(|_| "native tool configuration failed")?,
         };
         if response["success"] != true {
             // Only an explicit rejection proves that native changed nothing.
@@ -709,7 +744,8 @@ impl HostSession {
             return Err("native tool configuration acknowledgement is invalid".into());
         }
         self.ensure_running().await?;
-        let owner = candidate.install(
+        let owner = crate::external_tools::Bridge::start(
+            candidate.map(crate::external_tools::Candidate::take_runtime),
             catalog,
             BridgeCommands {
                 commands: self.commands.clone(),

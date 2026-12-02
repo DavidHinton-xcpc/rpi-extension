@@ -142,24 +142,16 @@ pub(crate) async fn run_until(
             crate::startup::page(info.address, &config, &info.hosts, info.password_enabled)
         )
     };
-    match socket {
-        Some(socket) => {
-            rpi_httpcore::serve_until_with_local_host_socket(
-                http, frontend, on_listen, stop, socket,
-            )
-            .await
-        }
-        None => {
-            rpi_httpcore::serve_until_with_host_area(
-                http,
-                frontend,
-                on_listen,
-                stop,
-                host_area.as_deref(),
-            )
-            .await
-        }
-    }
+    rpi_httpcore::serve_until_with_client_tools(
+        http,
+        frontend,
+        on_listen,
+        stop,
+        host_area.as_deref(),
+        socket,
+        crate::web_docs::CLIENT_TOOLS,
+    )
+    .await
     .map_err(|error| error as Box<dyn std::error::Error>)
 }
 fn asset_root(config: &AppConfig) -> PathBuf {

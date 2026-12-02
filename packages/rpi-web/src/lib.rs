@@ -5,10 +5,10 @@
 
 mod assets;
 pub mod config;
-mod file_links;
 mod plugin;
 mod server;
 mod startup;
 mod updates;
+mod web_docs;
 
 pub use server::{run, run_with_host_area, AppConfig};

@@ -1,4 +1,4 @@
-//! Session-owned, protocol-neutral MCP tools for the native RPC host.
+//! Session-owned tools supplied by a native RPC client.
 use rpi_mcp_core::{
     ConfiguredHttp, ConfiguredStdio, Control, CoreRequestContext, DiscoveryLimits, HttpServer,
     McpRuntime, StdioServer,
@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -194,13 +194,40 @@ impl Configuration {
     }
 }
 
-struct Binding {
-    target: Target,
-    tool: String,
+/// A tool implemented by the adapter. Callbacks must be nonblocking.
+#[derive(Clone, Copy)]
+pub struct ClientTool {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub schema: fn() -> Value,
+    pub call: fn(Value) -> Result<Value, &'static str>,
+}
+
+/// Tools and presentation instructions supplied by the session owner.
+#[derive(Clone, Copy)]
+pub struct ClientTools {
+    pub tools: &'static [ClientTool],
+    pub append_system_prompt: fn(&Path) -> String,
+}
+
+enum Binding {
+    Mcp { target: Target, tool: String },
+    Client(ClientTool),
 }
 pub(crate) struct Catalog {
     pub definitions: Vec<Value>,
     bindings: HashMap<String, Binding>,
+}
+
+impl Catalog {
+    pub(crate) fn for_client(tools: &[ClientTool]) -> Self {
+        Self {
+            definitions: tools.iter().map(|tool| {
+                json!({"name":tool.name,"description":tool.description,"inputSchema":(tool.schema)()})
+            }).collect(),
+            bindings: tools.iter().map(|tool| (tool.name.into(), Binding::Client(*tool))).collect(),
+        }
+    }
 }
 
 fn native_name(server: &str, tool: &str) -> String {
@@ -258,7 +285,7 @@ fn discover(
                 .bindings
                 .insert(
                     name,
-                    Binding {
+                    Binding::Mcp {
                         target: target.clone(),
                         tool: tool.name,
                     },
@@ -311,16 +338,8 @@ impl Candidate {
         self.task.take();
         result
     }
-    pub fn install(
-        mut self,
-        catalog: Catalog,
-        commands: crate::host::BridgeCommands,
-    ) -> Arc<Bridge> {
-        Bridge::start(
-            self.runtime.take().expect("candidate runtime"),
-            catalog,
-            commands,
-        )
+    pub fn take_runtime(mut self) -> Arc<McpRuntime> {
+        self.runtime.take().expect("candidate runtime")
     }
 }
 impl Drop for Candidate {
@@ -358,8 +377,8 @@ pub(crate) struct Bridge {
     join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
 impl Bridge {
-    fn start(
-        runtime: Arc<McpRuntime>,
+    pub(crate) fn start(
+        runtime: Option<Arc<McpRuntime>>,
         catalog: Catalog,
         commands: crate::host::BridgeCommands,
     ) -> Arc<Self> {
@@ -381,10 +400,10 @@ impl Bridge {
                     Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
                     request = receive.recv(), if tasks.len() < MAX_CALLS => {
                         let Some(request) = request else { break };
-                        let runtime = runtime.clone();
                         let bindings = bindings.clone();
                         let commands = commands.clone();
                         let active = task_active.clone();
+                        let runtime = runtime.clone();
                         tasks.spawn(async move {
                             invoke(runtime, bindings, request, commands, active).await;
                         });
@@ -404,8 +423,9 @@ impl Bridge {
                 request.control.cancel();
             }
             while tasks.join_next().await.is_some() {}
-            // The last runtime Arc is dropped on this blocking cleanup worker too.
-            let _ = tokio::task::spawn_blocking(move || runtime.shutdown_connections()).await;
+            if let Some(runtime) = runtime {
+                let _ = tokio::task::spawn_blocking(move || runtime.shutdown_connections()).await;
+            }
         });
         Arc::new(Self {
             active,
@@ -489,7 +509,7 @@ impl Drop for CancelOnDrop {
 }
 
 async fn invoke(
-    runtime: Arc<McpRuntime>,
+    runtime: Option<Arc<McpRuntime>>,
     bindings: Arc<HashMap<String, Binding>>,
     request: Invocation,
     commands: crate::host::BridgeCommands,
@@ -505,10 +525,13 @@ async fn invoke(
     if control.check().is_err() {
         return;
     }
-    let outcome = if arguments.is_object() {
-        if let Some(binding) = bindings.get(&tool) {
-            let target = binding.target.clone();
-            let tool = binding.tool.clone();
+    let outcome = match bindings.get(&tool) {
+        _ if !arguments.is_object() => Err("external tool arguments must be an object"),
+        Some(Binding::Client(tool)) => (tool.call)(arguments).and_then(validate_result),
+        Some(Binding::Mcp { target, tool }) => {
+            let runtime = runtime.expect("MCP binding requires its runtime");
+            let target = target.clone();
+            let tool = tool.clone();
             // Keep the native request lifetime separate from this call budget.
             // MCP links its own entry-stop flag, so a secondary parent link would
             // be overwritten. The select below explicitly cancels this primary.
@@ -532,11 +555,8 @@ async fn invoke(
                 }
             };
             result.and_then(validate_result)
-        } else {
-            Err("unknown external tool")
         }
-    } else {
-        Err("external tool arguments must be an object")
+        None => Err("unknown external tool"),
     };
     let mut frame = json!({"type":"external_tool_response","requestId":id});
     match outcome {

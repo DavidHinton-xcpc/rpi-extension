@@ -34,8 +34,12 @@ async fn install_empty_bridge(
     reader: &mut BufReader<tokio::io::DuplexStream>,
 ) {
     let (candidate, catalog) = empty_candidate().await;
-    let install =
-        session.install_tool_catalog(candidate, catalog, session.cancellation.subscribe());
+    let install = session.install_tool_catalog(
+        Some(candidate),
+        catalog,
+        None,
+        session.cancellation.subscribe(),
+    );
     let peer = async {
         let mut line = String::new();
         reader.read_line(&mut line).await.unwrap();
@@ -109,8 +113,12 @@ async fn external_rejected_atomic_batch_never_installs_candidate_or_echoes_error
     let (session, events, peer) = external_fixture();
     let mut peer = BufReader::new(peer);
     let (candidate, catalog) = empty_candidate().await;
-    let install =
-        session.install_tool_catalog(candidate, catalog, session.cancellation.subscribe());
+    let install = session.install_tool_catalog(
+        Some(candidate),
+        catalog,
+        None,
+        session.cancellation.subscribe(),
+    );
     let reject = async {
         let mut line = String::new();
         peer.read_line(&mut line).await.unwrap();
@@ -144,8 +152,12 @@ async fn external_registration_acknowledgement_preserves_order_and_fails_closed_
             format!("mcp_{}", "a".repeat(60)),
         ];
         catalog.definitions = names.iter().map(|name| json!({"name":name,"description":"ack fixture","inputSchema":{"type":"object"}})).collect();
-        let install =
-            session.install_tool_catalog(candidate, catalog, session.cancellation.subscribe());
+        let install = session.install_tool_catalog(
+            Some(candidate),
+            catalog,
+            None,
+            session.cancellation.subscribe(),
+        );
         let acknowledge = async {
             let mut line = String::new();
             tokio::time::timeout(Duration::from_secs(2), peer.read_line(&mut line))
@@ -194,7 +206,12 @@ async fn external_cancelled_native_registration_fails_closed_and_releases_lease(
     let caller = tokio::spawn(async move {
         let _lease = caller_session.try_run_lease().unwrap();
         caller_session
-            .install_tool_catalog(candidate, catalog, caller_session.cancellation.subscribe())
+            .install_tool_catalog(
+                Some(candidate),
+                catalog,
+                None,
+                caller_session.cancellation.subscribe(),
+            )
             .await
     });
     let mut line = String::new();
