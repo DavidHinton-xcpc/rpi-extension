@@ -9,22 +9,33 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use rpi_mess::wire::{self, ClaimTask, FinishTask, Join, ListTasks, Read, Send as SendMessage};
+use rpi_mess::wire::{
+    self, ClaimTask, FinishTask, Join, ListTasks, Page, Read, Send as SendMessage,
+};
 use rpi_node_core::{
     NodeDiscoveryDocument, NodeIdentity, NodeManifest, NodeRole, NodeTransport, ProtocolBinding,
     DISCOVERY_PATH,
 };
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
-use tokio::sync::{watch, Semaphore};
+use tokio::{
+    sync::{watch, Mutex, OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
 use url::Url;
 use uuid::Uuid;
+
+const MAX_EVENT_STREAMS: usize = 64;
+const EVENT_PAGE_SIZE: u32 = 16;
+const SHARED_EVENT_PAGE_SIZE: u32 = 4;
+const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(400);
 
 #[derive(Clone)]
 struct App {
     store: Arc<Store>,
     shutdown: watch::Receiver<bool>,
     streams: Arc<Semaphore>,
+    event_read: Arc<Mutex<()>>,
     operations: Arc<Semaphore>,
 }
 
@@ -68,6 +79,14 @@ impl App {
             .clone()
             .try_acquire_owned()
             .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE, "room service busy"))?;
+        self.database_with_permit(permit, operation).await
+    }
+
+    async fn database_with_permit<T: Send + 'static>(
+        &self,
+        permit: OwnedSemaphorePermit,
+        operation: impl FnOnce(&Store) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, HttpError> {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -76,6 +95,43 @@ impl App {
         .await
         .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE, "room storage unavailable"))?
         .map_err(HttpError::from)
+    }
+
+    async fn event_page(
+        &self,
+        room: Uuid,
+        token: Uuid,
+        after: i64,
+        anchor: Option<Uuid>,
+    ) -> Result<(Page, Instant), HttpError> {
+        // SQLite serializes operations on this connection. Queue only one
+        // replay read against it so ordinary requests do not join an SSE backlog.
+        let event_read = self.event_read.clone().lock_owned().await;
+        let permit =
+            self.operations.clone().acquire_owned().await.map_err(|_| {
+                HttpError(StatusCode::SERVICE_UNAVAILABLE, "room storage unavailable")
+            })?;
+        // Shorter batches with multiple connected streams limit bursts of
+        // ready SSE frames. A lone stream keeps the larger page.
+        let limit = if self.streams.available_permits() < MAX_EVENT_STREAMS - 1 {
+            SHARED_EVENT_PAGE_SIZE
+        } else {
+            EVENT_PAGE_SIZE
+        };
+        self.database_with_permit(permit, move |store| {
+            let _event_read = event_read;
+            let page = store.read_anchored(
+                room,
+                token,
+                Read {
+                    after,
+                    limit: Some(limit),
+                },
+                anchor,
+            )?;
+            Ok((page, Instant::now()))
+        })
+        .await
     }
 }
 
@@ -122,7 +178,8 @@ pub fn router(
     let app = App {
         store,
         shutdown,
-        streams: Arc::new(Semaphore::new(64)),
+        streams: Arc::new(Semaphore::new(MAX_EVENT_STREAMS)),
+        event_read: Arc::new(Mutex::new(())),
         operations: Arc::new(Semaphore::new(32)),
     };
     let api = Router::new()
@@ -307,48 +364,49 @@ async fn events(
         .try_acquire_owned()
         .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE, "too many active streams"))?;
     let anchor = after_id(&headers)?;
-    let initial = app
-        .database(move |store| {
-            store.read_anchored(
-                room,
-                token,
-                Read {
-                    after,
-                    limit: Some(1),
-                },
-                anchor,
-            )
-        })
-        .await?;
-
-    if initial.latest.is_some_and(|latest| after > latest) {
+    let mut shutdown = app.shutdown.clone();
+    let (mut page, mut read_at) = tokio::select! {
+        _ = shutdown.wait_for(|stopped| *stopped) => {
+            return Err(HttpError(StatusCode::SERVICE_UNAVAILABLE, "room service stopping"));
+        }
+        result = app.event_page(room, token, after, anchor) => result?,
+    };
+    if page.latest.is_some_and(|latest| after > latest) {
         return Err(HttpError::from(Error::CursorConflict));
     }
-    let mut shutdown = app.shutdown.clone();
+
     let stream = async_stream::stream! {
         let _permit = permit;
-        while !*shutdown.borrow() {
+        'connection: while !*shutdown.borrow() {
+            let refresh_at = read_at + EVENT_POLL_INTERVAL;
+            for message in page.messages {
+                if *shutdown.borrow() {
+                    break 'connection;
+                }
+                if Instant::now() >= refresh_at {
+                    // A slow client must reauthorize at its last emitted cursor.
+                    break;
+                }
+                after = message.seq;
+                yield Event::default().event("message").id(after.to_string()).json_data(message);
+            }
+            if !page.has_more && after == page.next_after {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = tokio::time::sleep_until(refresh_at) => {}
+                }
+            }
             let result = tokio::select! {
                 _ = shutdown.changed() => break,
-                result = app.database(move |store| store.read(room, token, Read { after, limit: Some(1) })) => result,
+                result = app.event_page(room, token, after, None) => result,
             };
             match result {
-                Ok(page) => {
-                    if let Some(message) = page.messages.into_iter().next() {
-                        after = message.seq;
-                        yield Event::default().event("message").id(after.to_string()).json_data(message);
-                        continue;
-                    }
-                }
+                Ok(next) => (page, read_at) = next,
                 Err(error) => {
                     let name = if error.0 == StatusCode::UNAUTHORIZED { "access_revoked" } else { "stream_error" };
                     yield Ok(Event::default().event(name).data(error.1));
                     break;
                 }
-            }
-            tokio::select! {
-                _ = shutdown.changed() => break,
-                _ = tokio::time::sleep(Duration::from_millis(400)) => {}
             }
         }
     };
@@ -589,6 +647,79 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(admin.members(room.id).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn event_replay_crosses_batch_boundaries_and_rechecks_expired_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("rooms.sqlite3");
+        let store = Arc::new(Store::open(&db).unwrap());
+        let (router, _shutdown, _) = app(store.clone());
+        let room = store.create("Replay").unwrap();
+        let member = join_member(&router, &store, &room, "Member", MemberKind::Human).await;
+        let messages: Vec<_> = (0..EVENT_PAGE_SIZE * 2 + 5)
+            .map(|index| {
+                store
+                    .send(
+                        room.id,
+                        member.token,
+                        SendMessage::new(Uuid::new_v4(), format!("fixture {index}")),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let idle_path = format!(
+            "{}/rooms/{}/events?after={}",
+            wire::API,
+            room.id,
+            messages.last().unwrap().seq,
+        );
+        let idle = request(&router, "GET", &idle_path, Some(member.token), Value::Null).await;
+        assert_eq!(idle.status(), StatusCode::OK);
+        let path = format!("{}/rooms/{}/events?after=0", wire::API, room.id);
+        let replay = || {
+            router.clone().oneshot(
+                Request::builder()
+                    .uri(&path)
+                    .header(header::AUTHORIZATION, format!("Bearer {}", member.token))
+                    .header("last-event-id", "1")
+                    .header(wire::AFTER_ID_HEADER, messages[0].message_id.to_string())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let response = replay().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body().into_data_stream();
+        for message in &messages[1..] {
+            let frame = tokio::time::timeout(Duration::from_secs(3), body.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(String::from_utf8_lossy(&frame).contains(&format!("id: {}\n", message.seq)));
+        }
+        drop(body);
+
+        // Leave part of a batch buffered. A stalled client must check its
+        // membership before receiving it after the batch expires.
+        let response = replay().await.unwrap();
+        let mut body = response.into_body().into_data_stream();
+        let first = body.next().await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&first).contains("id: 2\n"));
+        Store::open(&db)
+            .unwrap()
+            .revoke(room.id, member.member.id)
+            .unwrap();
+        tokio::time::sleep(EVENT_POLL_INTERVAL).await;
+        let frame = tokio::time::timeout(Duration::from_secs(3), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&frame).contains("event: access_revoked"));
+        assert!(body.next().await.is_none());
+        drop(idle);
     }
 
     #[tokio::test]
