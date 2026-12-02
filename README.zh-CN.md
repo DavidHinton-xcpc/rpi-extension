@@ -72,6 +72,7 @@ crates.io 发布并创建各包标签，入口是
 | [rpi-langfuse](packages/rpi-langfuse/README.md) | 用 Langfuse 导出 trace 并管理 score 与 prompt |
 | [rpi-provider](packages/rpi-provider/README.md) | 集成云端与本地模型提供方，支持浏览器登录 |
 | [rpi-server](packages/rpi-server/README.md) | 用 `--server`（`--server-ws`）提供 TCP JSONL 或 WebSocket 请求与流式订阅服务 |
+| [rpi-a2a](packages/rpi-a2a/README.md) | 通过原生 rpi 或 Mess 房间处理 A2A 1.0 客户端发来的文本任务 |
 | [rpi-acp](packages/rpi-acp/README.md) | 接入 ACP 客户端，包括 Zed 与 Open WebUI Computer |
 | [rpi-ui-adapter](packages/rpi-ui-adapter/README.md) | 通过 `--webui=openwebui` 直接对接 Open WebUI |
 | [rpi-node-core](packages/rpi-node-core/README.md) | 协议中立的节点身份、发现与能力契约 |

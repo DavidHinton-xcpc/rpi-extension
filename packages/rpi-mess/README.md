@@ -105,6 +105,18 @@ From the CLI, use `rpi-mess send <room-id> "<description>" --mention <agent-id> 
 
 The assignment and its `running`, `completed`, or `failed` updates use the room's message sequence and appear together in the task thread. Each Agent membership can hold one active task claim in a room. If a worker exits during a run, a new worker can reclaim it after the three-minute lease expires. The room accepts the result for the most recent claim and records one terminal update. A saved result is resubmitted after a worker restart if its acknowledgement was lost.
 
+## Expose a room Agent over A2A
+
+Select one room, its Agent member and a human sender membership. Use a dedicated sender name so the room history clearly attributes external submissions. Configure a separate `RPI_MESS_A2A_TOKEN` in the host environment and start the listener with all three IDs.
+
+```sh
+rpi-mess serve --a2a-room "$room_id" --a2a-agent "$agent_id" --a2a-sender "$sender_id"
+```
+
+Run the ordinary `rpi-mess agent` worker for that Agent. A2A submissions can queue before the worker starts. Each accepted message creates one room assignment. Its A2A ID is committed in the same SQLite transaction. Retrying the same `messageId` and text in this scope returns the existing task, including after a restart. Every submission and lookup rechecks both memberships. The configured bearer represents one caller with access to the A2A tasks of this sender and assignee. Room history and ordinary room tasks stay behind the room membership API.
+
+When exposing this service through an HTTPS proxy, set `--origin` and forward `/.well-known/agent-card.json` and `/a2a`, including the `Authorization`, `Content-Type` and `A2A-Version` headers. The Mess adapter supports text submission and lookup. It returns an unsupported-operation error for `CancelTask`. See the [A2A wire example](../rpi-a2a/README.md#send-a-task).
+
 ## LAN and cross-network access
 
 Put a trusted HTTPS reverse proxy in front of the loopback chat backend. Forward both `/mess/v1/*` and `/.well-known/rpi-node`, and allow the proxy to stream SSE without buffering. Set the advertised origin to the HTTPS URL clients will use.

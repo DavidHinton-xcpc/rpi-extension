@@ -1,0 +1,42 @@
+[package]
+name = "rpi-a2a"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Agent2Agent JSON-RPC adapter and native rpi service"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "rpi-a2a"
+path = "src/main.rs"
+
+[package.metadata.rpi.prebuilt]
+supported-targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+[dependencies]
+async-trait.workspace = true
+axum = "0.8.9"
+clap = { version = "4", features = ["derive", "env"] }
+rpi-a2a-core = { path = "../rpi-a2a-core", version = "0.1.0" }
+rpi-extcore = { path = "../rpi-extcore", version = "0.2.21" }
+rpi-plugin-sdk.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "net", "signal"] }
+url.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[lints]
+workspace = true

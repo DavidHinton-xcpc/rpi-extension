@@ -14,8 +14,12 @@ use uuid::Uuid;
 
 pub struct Store(Mutex<Connection>);
 
+#[path = "a2a_store.rs"]
+mod a2a;
 #[path = "tasks.rs"]
 mod tasks;
+
+pub(super) use a2a::{A2aScope, A2aTask};
 
 #[derive(Debug)]
 pub enum Error {
@@ -184,7 +188,15 @@ impl Store {
                  FOREIGN KEY (room, seq) REFERENCES messages(room, seq),
                  FOREIGN KEY (room, task_seq) REFERENCES room_tasks(room, seq)
              );
-             CREATE INDEX IF NOT EXISTS task_events_thread ON task_events(room, task_seq, seq);",
+             CREATE INDEX IF NOT EXISTS task_events_thread ON task_events(room, task_seq, seq);
+             CREATE TABLE IF NOT EXISTS a2a_tasks (
+                 task_id TEXT NOT NULL PRIMARY KEY,
+                 room TEXT NOT NULL, task_seq INTEGER NOT NULL,
+                 assignee TEXT NOT NULL REFERENCES members(id),
+                 sender TEXT NOT NULL REFERENCES members(id), message_id TEXT NOT NULL,
+                 UNIQUE (room, assignee, sender, message_id), UNIQUE (room, task_seq),
+                 FOREIGN KEY (room, task_seq) REFERENCES room_tasks(room, seq)
+             );",
         )?;
         conn.execute(
             "INSERT OR IGNORE INTO metadata(key, value) VALUES ('replication_stamp', ?1)",
@@ -417,24 +429,7 @@ impl Store {
                 ))
             }
         }
-        let seq = next_seq(&tx, &room_id)?;
-        let message = Message {
-            seq,
-            sent_at: now(),
-            message_id: request.message_id,
-            text: request.text,
-            sender,
-            mention: request.mention,
-            reply_to: request.reply_to,
-            task: request.task.then_some(TaskEvent {
-                task_seq: seq,
-                state: TaskState::Queued,
-            }),
-        };
-        append_message(&tx, &room_id, &message)?;
-        if let (Some(assignee), Some(_)) = (message.mention, &message.task) {
-            tasks::enqueue(&tx, &room_id, seq, assignee)?;
-        }
+        let message = append_send(&tx, &room_id, sender, request)?;
         record_revision(&tx)?;
         tx.commit()?;
         Ok(message)
@@ -592,6 +587,33 @@ fn record_revision(conn: &Connection) -> Result<(), Error> {
         [format!("{revision}:{}", Uuid::new_v4())],
     )?;
     Ok(())
+}
+
+fn append_send(
+    tx: &rusqlite::Transaction<'_>,
+    room: &str,
+    sender: Member,
+    request: Send,
+) -> Result<Message, Error> {
+    let seq = next_seq(tx, room)?;
+    let message = Message {
+        seq,
+        sent_at: now(),
+        message_id: request.message_id,
+        text: request.text,
+        sender,
+        mention: request.mention,
+        reply_to: request.reply_to,
+        task: request.task.then_some(TaskEvent {
+            task_seq: seq,
+            state: TaskState::Queued,
+        }),
+    };
+    append_message(tx, room, &message)?;
+    if let (Some(assignee), Some(_)) = (message.mention, &message.task) {
+        tasks::enqueue(tx, room, seq, assignee)?;
+    }
+    Ok(message)
 }
 
 fn append_message(conn: &Connection, room: &str, message: &Message) -> rusqlite::Result<()> {
