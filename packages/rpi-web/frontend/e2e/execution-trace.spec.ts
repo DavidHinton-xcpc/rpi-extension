@@ -786,6 +786,81 @@ test("details sheet, execution trace pane and settings are mutually exclusive", 
   // Files capability is intentionally absent: no Workbench filesystem reads.
 });
 
+test("embedded trace stays inside the details sheet, never overlays it", async ({
+  page,
+  host,
+}) => {
+  await open(page, host);
+  await detailsJump(page).click();
+  const details = page.getByRole("heading", {
+    name: "Session details",
+    exact: true,
+  });
+  const trace = pane(page);
+  await expect(details).toBeVisible();
+  await expect(trace).toBeVisible();
+  // Desktops: a bounded block in the sheet's scroll flow — never a fixed
+  // overlay above the composer footer.
+  await expect(trace).toHaveCSS("position", "static");
+  // The trace carries `inspector` itself, so `closest("aside.inspector")`
+  // returns the trace: an inside-check against it would be a tautology. Use the
+  // enclosing details sheet, which is a different element.
+  const bounds = await trace.evaluate((el) => {
+    const panel = el.parentElement?.closest("aside.inspector");
+    if (!panel || panel === el) return null;
+    // The sheet scrolls, so a block below the fold legitimately sits outside
+    // the panel's visible box. Bring it into view first, then measure.
+    el.scrollIntoView({ block: "nearest" });
+    const rect = el.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    return {
+      nested: panel.contains(el),
+      inside:
+        rect.top >= panelRect.top - 1 && rect.bottom <= panelRect.bottom + 1,
+      height: rect.height,
+      capped: rect.height <= panelRect.height,
+      maxHeight: getComputedStyle(el).maxHeight,
+      // A bounded block must scroll internally, not stretch the sheet.
+      panelScrolls: ["auto", "scroll"].includes(
+        getComputedStyle(panel).overflowY,
+      ),
+    };
+  });
+  expect(bounds).not.toBeNull();
+  expect(bounds!.nested).toBe(true);
+  expect(bounds!.inside).toBe(true);
+  expect(bounds!.capped).toBe(true);
+  expect(bounds!.height).toBeGreaterThan(0);
+  // The bound is what keeps the open sheet from being swallowed by the trace.
+  expect(bounds!.maxHeight).not.toBe("none");
+  expect(bounds!.panelScrolls).toBe(true);
+  // Mobile: the old rule pinned the embedded trace fixed over the whole
+  // screen above the panel; it must still scroll inside the details sheet.
+  await page.setViewportSize({ width: 480, height: 800 });
+  await page.waitForTimeout(300);
+  await expect(trace).toHaveCSS("position", "static");
+  const mobile = await trace.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const panel = el.parentElement?.closest("aside.inspector");
+    if (!panel || panel === el) return null;
+    el.scrollIntoView({ block: "nearest" });
+    const rect = el.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    return {
+      nested: panel.contains(el),
+      inside:
+        rect.top >= panelRect.top - 1 && rect.bottom <= panelRect.bottom + 1,
+      zIndex: cs.zIndex,
+      maxHeight: cs.maxHeight,
+    };
+  });
+  expect(mobile).not.toBeNull();
+  expect(mobile!.nested).toBe(true);
+  expect(mobile!.inside).toBe(true);
+  expect(mobile!.zIndex).not.toBe("30");
+  expect(mobile!.maxHeight).not.toBe("none");
+});
+
 test("details are inert plain text with secrets, thinking and image data removed", async ({
   page,
   host,

@@ -945,14 +945,10 @@ test("stopping a run keeps queued messages in the queue", async ({ page }) => {
   );
 });
 
-test("history records expand and queue history toggles", async ({ page }) => {
+test("queue history toggles in the details sheet", async ({ page }) => {
   await mockHost(page);
   await page.goto("/");
   await openRuntimePanel(page);
-  const historyItem = page.locator(".history-timeline-item");
-  await expect(historyItem).toHaveCount(1);
-  await historyItem.locator("summary").click();
-  await expect(historyItem.locator("pre")).toContainText("operation_finished");
   await page.getByRole("button", { name: "History", exact: true }).click();
   await expect(
     page.locator(".queue-item").filter({ hasText: "cancelled" }),
@@ -5778,8 +5774,6 @@ test.describe("mobile fork regression", () => {
       .last()
       .locator("button")
       .nth(1);
-  const historyFork = (page: Page) =>
-    page.locator(".history-actions button").first();
   const titleDialog = (page: Page) =>
     page.getByRole("dialog", { name: "Name the new fork", exact: true });
 
@@ -5871,17 +5865,9 @@ test.describe("mobile fork regression", () => {
     return { requests, release };
   }
 
-  async function openHistory(page: Page) {
-    await openRuntimePanel(page);
-    await page.locator(".history-timeline-item summary").click();
-    await expect(historyFork(page)).toBeEnabled();
-  }
-
   async function assertLocked(page: Page, locked: boolean) {
-    for (const button of [messageFork(page), historyFork(page)]) {
-      if (locked) await expect(button).toBeDisabled();
-      else await expect(button).toBeEnabled();
-    }
+    if (locked) await expect(messageFork(page)).toBeDisabled();
+    else await expect(messageFork(page)).toBeEnabled();
     await expect(toolbarFork(page)).toHaveCount(0);
   }
 
@@ -5970,86 +5956,67 @@ test.describe("mobile fork regression", () => {
     });
   }
 
-  for (const origin of ["message", "history"] as const) {
-    test(`${origin} fork is single-flight through title and API, preserving source and chosen entry`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({
-        width: origin === "toolbar" ? 375 : 1280,
-        height: 844,
-      });
-      const mock = await host(page, { hold: true });
-      try {
-        await page.goto("/?session=session-1");
-        await openHistory(page);
-        // Same-task activation covers the ref guard before React publishes the
-        // disabled state; another entry point must not replace the first prompt.
-        await page.evaluate((origin) => {
-          const message = document.querySelectorAll<HTMLButtonElement>(
-            ".message.assistant .message-actions button",
-          )[1]!;
-          const history = document.querySelector<HTMLButtonElement>(
-            ".history-actions button",
-          )!;
-          const first = origin === "message" ? message : history;
-          const second = origin === "message" ? history : message;
-          first.click();
-          second.click();
-          first.click();
-        }, origin);
-        await expect(titleDialog(page)).toBeVisible();
-        await assertLocked(page, true);
-        expect(mock.requests).toEqual([]);
-        await titleDialog(page).getByRole("textbox").fill("Chosen fork title");
-        await titleDialog(page)
-          .getByRole("button", { name: "Submit", exact: true })
-          .click();
-        await expect.poll(() => mock.requests.length).toBe(1);
-        await expect(titleDialog(page)).toHaveCount(0);
-        await assertLocked(page, true);
-        await messageFork(page).evaluate((button: HTMLButtonElement) =>
-          button.click(),
-        );
-        await historyFork(page).evaluate((button: HTMLButtonElement) =>
-          button.click(),
-        );
-        expect(mock.requests).toEqual([
-          {
-            method: "POST",
-            source: sessionId,
-            body: {
-              title: "Chosen fork title",
-              ...(origin === "message"
-                ? { entryId: "assistant-session-1" }
-                : { entryId: forkEntryId }),
-            },
+  test("message fork is single-flight through title and API, preserving source and chosen entry", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 844 });
+    const mock = await host(page, { hold: true });
+    try {
+      await page.goto("/?session=session-1");
+      // Same-task activation covers the ref guard before React publishes the
+      // disabled state; a second activation must not replace the first prompt.
+      await messageFork(page).evaluate((button: HTMLButtonElement) =>
+        button.click(),
+      );
+      await messageFork(page).evaluate((button: HTMLButtonElement) =>
+        button.click(),
+      );
+      await expect(titleDialog(page)).toBeVisible();
+      await assertLocked(page, true);
+      expect(mock.requests).toEqual([]);
+      await titleDialog(page).getByRole("textbox").fill("Chosen fork title");
+      await titleDialog(page)
+        .getByRole("button", { name: "Submit", exact: true })
+        .click();
+      await expect.poll(() => mock.requests.length).toBe(1);
+      await expect(titleDialog(page)).toHaveCount(0);
+      await assertLocked(page, true);
+      await messageFork(page).evaluate((button: HTMLButtonElement) =>
+        button.click(),
+      );
+      expect(mock.requests).toEqual([
+        {
+          method: "POST",
+          source: sessionId,
+          body: {
+            title: "Chosen fork title",
+            entryId: "assistant-session-1",
           },
-        ]);
-        mock.release();
-        await expect(page).toHaveURL(/session=fork-new/);
-        await expect(page.locator(".toolbar .breadcrumb")).toContainText(
-          "Chosen fork title",
-        );
-        await expect(page.locator(".message.user")).toContainText(
-          "Transcript: fork-new",
-        );
-        await expect(messageFork(page)).toBeEnabled();
-        expect(mock.requests).toHaveLength(1);
-      } finally {
-        mock.release();
-      }
-    });
-  }
+        },
+      ]);
+      mock.release();
+      await expect(page).toHaveURL(/session=fork-new/);
+      await expect(page.locator(".toolbar .breadcrumb")).toContainText(
+        "Chosen fork title",
+      );
+      await expect(page.locator(".message.user")).toContainText(
+        "Transcript: fork-new",
+      );
+      await expect(messageFork(page)).toBeEnabled();
+      expect(mock.requests).toHaveLength(1);
+    } finally {
+      mock.release();
+    }
+  });
 
   for (const outcome of ["cancel", "error"] as const) {
-    test(`${outcome} unlocks both fork entry points for an explicit retry`, async ({
+    test(`${outcome} unlocks the message fork for an explicit retry`, async ({
       page,
     }) => {
       const mock = await host(page, { hold: true, error: true });
       try {
         await page.goto("/?session=session-1");
-        await openHistory(page);
-        await historyFork(page).click();
+        await messageFork(page).click();
         await assertLocked(page, true);
         if (outcome === "cancel") {
           await titleDialog(page)
@@ -6083,108 +6050,93 @@ test.describe("mobile fork regression", () => {
     });
   }
 
-  for (const origin of ["message", "history"] as const) {
-    for (const outcome of ["cancel", "submit"] as const) {
-      test(`${origin} fork unlocks when a keyboard-opened clone replaces its prompt (${outcome})`, async ({
-        page,
-      }) => {
-        await page.setViewportSize({ width: 1280, height: 844 });
-        const mock = await host(page);
-        const cloneRequests: Array<{
-          method: string;
-          source: string;
-          body: unknown;
-        }> = [];
-        await page.route("**/api/v1/sessions/*/clone", (route) => {
-          const request = route.request();
-          cloneRequests.push({
-            method: request.method(),
-            source: new URL(request.url()).pathname.split("/")[4],
-            body: request.postDataJSON(),
-          });
-          // Reuse the host's other mocked session; never contact a real clone API.
-          return route.fulfill({
-            status: 201,
-            json: { sessionId: "session-2" },
-          });
+  for (const outcome of ["cancel", "submit"] as const) {
+    test(`message fork unlocks when a keyboard-opened clone replaces its prompt (${outcome})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 844 });
+      const mock = await host(page);
+      const cloneRequests: Array<{
+        method: string;
+        source: string;
+        body: unknown;
+      }> = [];
+      await page.route("**/api/v1/sessions/*/clone", (route) => {
+        const request = route.request();
+        cloneRequests.push({
+          method: request.method(),
+          source: new URL(request.url()).pathname.split("/")[4],
+          body: request.postDataJSON(),
         });
-        await page.goto("/?session=session-1");
-        await openHistory(page);
-        await (
-          origin === "message" ? messageFork(page) : historyFork(page)
-        ).click();
-        await expect(titleDialog(page)).toBeVisible();
-        await titleDialog(page)
-          .getByRole("textbox")
-          .fill("Abandoned fork title");
-        await assertLocked(page, true);
+        // Reuse the host's other mocked session; never contact a real clone API.
+        return route.fulfill({
+          status: 201,
+          json: { sessionId: "session-2" },
+        });
+      });
+      await page.goto("/?session=session-1");
+      await messageFork(page).click();
+      await expect(titleDialog(page)).toBeVisible();
+      await titleDialog(page).getByRole("textbox").fill("Abandoned fork title");
+      await assertLocked(page, true);
 
-        const clone = page.getByRole("button", {
-          name: "Clone current session",
-          exact: true,
-        });
-        // The modal has no focus trap/inert background. Exercise real keyboard
-        // activation of the top-bar clone, not a pointer through its backdrop.
-        await clone.focus();
-        await page.keyboard.press("Enter");
-        const cloneDialog = page.getByRole("dialog", {
-          name: "Name the cloned session",
-          exact: true,
-        });
-        await expect(cloneDialog).toBeVisible();
-        await expect(titleDialog(page)).toHaveCount(0);
-        // Replacement must settle the abandoned fork, even before clone finishes.
-        await assertLocked(page, false);
-        expect(mock.requests).toEqual([]);
-        if (outcome === "submit") {
-          await cloneDialog
-            .getByRole("textbox")
-            .fill("Replacement clone title");
-          await cloneDialog
-            .getByRole("button", { name: "Submit", exact: true })
-            .click();
-          await expect(page).toHaveURL(/session=session-2/);
-          await expect(page.locator(".message.user")).toContainText(
-            "Transcript: session-2",
-          );
-          // The right-hand slot is per session, so navigation closes it. A new
-          // session starts with its history details collapsed.
-          await openRuntimePanel(page);
-          await page.locator(".history-timeline-item summary").click();
-          await expect(historyFork(page)).toBeVisible();
-        } else {
-          await cloneDialog
-            .getByRole("button", { name: "Cancel", exact: true })
-            .click();
-          await expect(page).toHaveURL(/session=session-1/);
-        }
-        await expect(cloneDialog).toHaveCount(0);
-        await assertLocked(page, false);
-        // Retry through the opposite entry point proves the shared ref lock cleared.
-        await (
-          origin === "message" ? historyFork(page) : messageFork(page)
-        ).click();
-        await expect(titleDialog(page)).toBeVisible();
-        await assertLocked(page, true);
-        await titleDialog(page)
+      const clone = page.getByRole("button", {
+        name: "Clone current session",
+        exact: true,
+      });
+      // The modal has no focus trap/inert background. Exercise real keyboard
+      // activation of the top-bar clone, not a pointer through its backdrop.
+      await clone.focus();
+      await page.keyboard.press("Enter");
+      const cloneDialog = page.getByRole("dialog", {
+        name: "Name the cloned session",
+        exact: true,
+      });
+      await expect(cloneDialog).toBeVisible();
+      await expect(titleDialog(page)).toHaveCount(0);
+      // Replacement must settle the abandoned fork, even before clone finishes.
+      await assertLocked(page, false);
+      expect(mock.requests).toEqual([]);
+      if (outcome === "submit") {
+        await cloneDialog.getByRole("textbox").fill("Replacement clone title");
+        await cloneDialog
+          .getByRole("button", { name: "Submit", exact: true })
+          .click();
+        await expect(page).toHaveURL(/session=session-2/);
+        await expect(page.locator(".message.user")).toContainText(
+          "Transcript: session-2",
+        );
+        // The right-hand slot is per session, so navigation closes it.
+      } else {
+        await cloneDialog
           .getByRole("button", { name: "Cancel", exact: true })
           .click();
-        await assertLocked(page, false);
-        expect(mock.requests).toEqual([]);
-        expect(cloneRequests).toEqual(
-          outcome === "submit"
-            ? [
-                {
-                  method: "POST",
-                  source: sessionId,
-                  body: { title: "Replacement clone title" },
-                },
-              ]
-            : [],
-        );
-        await expect(page.locator(".error-banner")).toHaveCount(0);
-      });
-    }
+        await expect(page).toHaveURL(/session=session-1/);
+      }
+      await expect(cloneDialog).toHaveCount(0);
+      await assertLocked(page, false);
+      // Retry proves the shared ref lock cleared.
+      await messageFork(page).click();
+      await expect(titleDialog(page)).toBeVisible();
+      await assertLocked(page, true);
+      await titleDialog(page)
+        .getByRole("button", { name: "Cancel", exact: true })
+        .click();
+      await assertLocked(page, false);
+      expect(mock.requests).toEqual([]);
+      expect(cloneRequests).toEqual(
+        outcome === "submit"
+          ? [
+              {
+                method: "POST",
+                source: sessionId,
+                body: { title: "Replacement clone title" },
+              },
+            ]
+          : [],
+      );
+      await expect(page.locator(".error-banner")).toHaveCount(0);
+    });
   }
 
   for (const destination of ["project", "session"] as const) {
@@ -6552,6 +6504,94 @@ test("provider changes clear secret drafts and an old save cannot clear a new dr
   await expect(page.locator("input[type=password]")).toHaveValue("");
 });
 
+test("rewind is offered only when the host advertises history_mutation", async ({
+  page,
+}) => {
+  // The entry point moved from the history record list to the message rows, so
+  // it must carry the capability gate that guarded the old button. Without the
+  // action a click would send `navigate` to a host that refuses it.
+  const messages = [
+    { role: "user", entryId: "u1", content: "Transcript question" },
+    { role: "assistant", entryId: "a1", content: "Transcript answer" },
+  ];
+  await mockHost(page, { snapshotMessages: messages });
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        supportedActions: capabilities.supportedActions.filter(
+          (action) => action !== "history_mutation",
+        ),
+      },
+    }),
+  );
+  await page.goto("/");
+  await expect(page.locator(".message.user")).toContainText(
+    "Transcript question",
+  );
+  const rewind = page.getByRole("button", {
+    name: "Rewind branch to this point",
+    exact: true,
+  });
+  await expect(rewind).toHaveCount(0);
+  // With the action present the same control is offered, so the zero count
+  // proves the gate rather than a broken selector.
+  await page.unroute("**/api/v1/capabilities");
+  await page.reload();
+  await expect(page.locator(".message.user")).toContainText(
+    "Transcript question",
+  );
+  await expect(rewind.first()).toHaveCount(1);
+});
+test("diagnostics keeps the operation-count breakdown", async ({ page }) => {
+  // The details rewrite removed the duplicate stat rows; the operation-count
+  // bars were the only renderer of `operationCounts`, so they had to stay.
+  await mockHost(page);
+  await page.route(
+    `**/api/v1/sessions/${sessionId}/commands`,
+    async (route) => {
+      const body = route.request().postDataJSON() as { type?: string };
+      if (body.type !== "get_stats") return route.fallback();
+      return route.fulfill({
+        json: response(
+          {
+            messageCount: 2,
+            inputTokens: 100,
+            outputTokens: 50,
+            cachedTokens: 20,
+            uncachedTokens: 80,
+            totalTokens: 150,
+            cached: 20,
+            cacheHitRatio: 0.2,
+            costTotal: 0.01,
+            provider: "fixture-provider",
+            modelId: "fixture-model",
+            operationCounts: { run: 3, tool: 1 },
+          },
+          body.type,
+        ),
+      });
+    },
+  );
+  await page.goto("/");
+  await openRuntimePanel(page);
+  const diagnostics = page.locator("aside.inspector").filter({
+    has: page.getByRole("heading", { name: "Session details" }),
+  });
+  await diagnostics
+    .locator("details.diagnostic-fold")
+    .filter({ hasText: /Diagnostics|会话诊断/ })
+    .locator("summary")
+    .click();
+  const breakdown = diagnostics.locator(".stats-breakdown");
+  await expect(breakdown).toContainText("fixture-provider");
+  await expect(breakdown).toContainText("fixture-model");
+  const bars = breakdown.locator(".stats-bar-row");
+  await expect(bars).toHaveCount(2);
+  await expect(bars.filter({ hasText: "run" })).toContainText("3");
+  await expect(bars.filter({ hasText: "tool" })).toContainText("1");
+});
+
 test("rewinding the current chat reloads its native transcript", async ({
   page,
 }) => {
@@ -6608,9 +6648,9 @@ test("rewinding the current chat reloads its native transcript", async ({
   await expect(page.locator(".message.user")).toContainText(
     "Original transcript",
   );
-  await openRuntimePanel(page);
-  await page.locator(".history-timeline-item summary").click();
-  await page.getByRole("button", { name: "Rewind", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Rewind branch to this point", exact: true })
+    .click();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Submit", exact: true })
@@ -8452,9 +8492,9 @@ test("late message pagination from before rewind cannot enter the restored branc
   await page.goto("/");
   await openTimeline(page);
   await expect.poll(() => pending).toBe(true);
-  await openRuntimePanel(page);
-  await page.locator(".history-timeline-item summary").click();
-  await page.getByRole("button", { name: "Rewind", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Rewind branch to this point", exact: true })
+    .click();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Submit", exact: true })
@@ -9471,6 +9511,12 @@ for (const mode of [
       const tokenDiagnostics = page.locator("aside.inspector").filter({
         has: page.getByRole("heading", { name: "Session details" }),
       });
+      // Token readouts live in the collapsible diagnostics section.
+      await tokenDiagnostics
+        .locator("details.diagnostic-fold")
+        .filter({ hasText: /Diagnostics|会话诊断/ })
+        .locator("summary")
+        .click();
       await expect(tokenDiagnostics).toContainText("Input tokens");
       await expect(tokenDiagnostics).toContainText("Cached tokens");
       await expect(tokenDiagnostics).toContainText(
@@ -9640,11 +9686,15 @@ test("automatic compaction resets footer CH and context without a new prompt", a
   const inspector = page
     .locator("aside.inspector")
     .filter({ has: page.getByRole("heading", { name: "Session details" }) });
-  await expect(
-    inspector
-      .locator(".stat-row")
-      .filter({ has: page.getByText("Context", { exact: true }) }),
-  ).toContainText("1.2% / 1.0M");
+  // Usage owns the context readout now that the duplicated stat row is gone:
+  // bar plus "tokens / window · percent".
+  await expect(inspector).toContainText("12k / 1.0M · 1.2%");
+  // Token readouts live in the collapsible diagnostics section.
+  await inspector
+    .locator("details.diagnostic-fold")
+    .filter({ hasText: /Diagnostics|会话诊断/ })
+    .locator("summary")
+    .click();
   await expect(inspector).toContainText("Input tokens");
   await expect(inspector).toContainText("\u2014");
 });
