@@ -1179,7 +1179,8 @@ export default function App() {
     rows: Row[];
   } | null>(null);
   const visiblePreview =
-    previewRows?.sessionId === sessionId &&
+    previewRows !== null &&
+    previewRows.sessionId === sessionId &&
     previewRows.navigation === navigationRevision.current
       ? previewRows.rows
       : null;
