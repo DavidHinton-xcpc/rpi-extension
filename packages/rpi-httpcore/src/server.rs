@@ -1,6 +1,9 @@
 use crate::{access::Admission, security::Security};
 use axum::{middleware::from_fn_with_state, Router};
-use rpi_extcore::service::{BackendConfig, Service};
+use rpi_extcore::{
+    external_tools::ClientTools,
+    service::{BackendConfig, Service},
+};
 use rpi_node_core::NodeDiscoveryDocument;
 use std::{io::Write, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::watch;
@@ -83,7 +86,7 @@ pub async fn serve_until_with_host_area(
     stop: impl std::future::Future<Output = ()> + Send + 'static,
     area: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    serve_with_native(config, frontend, on_listen, stop, area, None).await
+    serve_with_native(config, frontend, on_listen, stop, area, None, None).await
 }
 
 pub async fn serve_until_with_local_host_socket(
@@ -93,7 +96,19 @@ pub async fn serve_until_with_local_host_socket(
     stop: impl std::future::Future<Output = ()> + Send + 'static,
     socket: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    serve_with_native(config, frontend, on_listen, stop, None, Some(socket)).await
+    serve_with_native(config, frontend, on_listen, stop, None, Some(socket), None).await
+}
+
+pub async fn serve_until_with_client_tools(
+    config: crate::config::AppConfig,
+    frontend: Router,
+    on_listen: impl FnOnce(Listening),
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+    area: Option<&str>,
+    socket: Option<std::path::PathBuf>,
+    tools: ClientTools,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_with_native(config, frontend, on_listen, stop, area, socket, Some(tools)).await
 }
 
 async fn serve_with_native(
@@ -103,6 +118,7 @@ async fn serve_with_native(
     stop: impl std::future::Future<Output = ()> + Send + 'static,
     area: Option<&str>,
     socket: Option<std::path::PathBuf>,
+    tools: Option<ClientTools>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let admission = Admission::new(config.admission_limit).map_err(|_| {
         std::io::Error::new(
@@ -132,10 +148,7 @@ async fn serve_with_native(
         ..BackendConfig::default()
     };
     let prepare_backend = async {
-        let backend = match socket {
-            Some(socket) => Service::with_local_host_socket(backend_config, socket).await?,
-            None => Service::new(backend_config)?,
-        };
+        let backend = Service::with_client_tools(backend_config, socket, tools).await?;
         if let Some(area) = area {
             backend
                 .attach_host_area(area)

@@ -103,6 +103,36 @@ preference is retained. Choose an available model in Runtime settings before
 sending, or clear the preference for future sessions. No retry or prompt is
 sent automatically.
 
+### Web presentation tools
+
+Web-owned sessions using the default resource selection can use two read-only
+tools. On compatible hosts, a short system prompt section identifies rpi Web
+as the current platform and tells the model when to use each tool.
+
+- `web-docs` takes `{}` and returns examples for browser-friendly Markdown,
+  previews, inline images, tables, and Mermaid.
+- `webfile` takes `{"path":"artifacts/report.pdf"}` and returns Markdown for an
+  existing file in the session's project or linked Git worktree. Supply `label`
+  for the link text or image alt text. The default `display` of `auto` embeds
+  verified raster images. Use `"display":"link"` for a clickable file link.
+  The browser opens that link with its usual preview and download controls.
+
+Hosts with external tool support can still expose both tools through their
+Web-specific tool descriptions when they lack the system-prompt capability.
+
+Run the loopback smoke test with the built binaries:
+
+```bash
+cargo build --locked -p rpi-web
+python3 packages/rpi-web/scripts/verify-web-docs.py \
+  --rpi /absolute/path/to/rpi \
+  --web /absolute/path/to/rpi-web \
+  --extension /absolute/path/to/built/librpi_web_extension.dylib
+```
+
+Add `--legacy-host` when testing a host that supports external tools without
+advertising `maxAppendSystemPromptBytes`.
+
 ### File-reference guidance for model replies
 
 When the native host **loads the `rpi-web` extension**, its `BeforeAgentStart`

@@ -49,11 +49,19 @@ export function projectImageSource(
   }
   // Existing API and bundled assets already have explicit resource identities.
   if (/^\/(?:api|assets)(?:\/|$)/.test(path)) return source;
+  const drivePath = /^[a-z]:[\\/]/i;
+  if (!drivePath.test(path) && /^[a-z][a-z0-9+.-]*:/i.test(path)) return source;
+  // Match the decoded directory name so encoded spaces in worktree paths work.
+  try {
+    path = decodeURIComponent(path.split(/[?#]/, 1)[0]);
+  } catch {
+    return "";
+  }
   // An absolute path (native Windows or Unix) is accepted only inside the
   // selected project or one of its linked worktrees. The matched root travels
   // with the request so the image is read from the checkout that wrote it.
   let root: string | undefined;
-  if (/^[a-z]:[\\/]/i.test(path)) {
+  if (drivePath.test(path)) {
     const match = matchProjectRoot(path.replace(/\\/g, "/"), project);
     if (!match) return "";
     path = match.path;
@@ -70,14 +78,6 @@ export function projectImageSource(
     } else if (isSiblingProjectPath(path, project.path)) {
       return "";
     }
-  } else if (/^[a-z][a-z0-9+.-]*:/i.test(path)) {
-    return source; // Keep the caller's existing URL safety transform in charge.
-  }
-  path = path.split(/[?#]/, 1)[0];
-  try {
-    path = decodeURIComponent(path);
-  } catch {
-    return "";
   }
   // Inside a rendered file, `./chart.png` means next to that file. The caller's
   // base wins over the project root and keeps the worktree identity.

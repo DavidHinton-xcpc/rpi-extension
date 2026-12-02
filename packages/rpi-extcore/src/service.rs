@@ -251,6 +251,7 @@ struct TurnEndWatcher {
 pub struct Service {
     pub config: BackendConfig,
     local_host_socket: Option<PathBuf>,
+    client_tools: Option<crate::external_tools::ClientTools>,
     projects: Arc<RwLock<Projects>>,
     project_worktree_workers: Arc<tokio::sync::Semaphore>,
     project_creation: Arc<Mutex<()>>,
@@ -290,7 +291,7 @@ impl Service {
     pub fn new(
         config: BackendConfig,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
-        Self::build(config, None)
+        Self::build(config, None, None)
     }
 
     /// Use one prestarted local Host for all native sessions owned by this service.
@@ -298,6 +299,17 @@ impl Service {
         config: BackendConfig,
         socket: PathBuf,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        Self::with_client_tools(config, Some(socket), None).await
+    }
+
+    pub async fn with_client_tools(
+        config: BackendConfig,
+        socket: Option<PathBuf>,
+        tools: Option<crate::external_tools::ClientTools>,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        let Some(socket) = socket else {
+            return Self::build(config, None, tools);
+        };
         #[cfg(unix)]
         {
             if !config
@@ -309,11 +321,11 @@ impl Service {
             }
             // A connection without an opening frame allocates no native session.
             crate::host::local_socket::connect(&socket).await?;
-            Self::build(config, Some(socket))
+            Self::build(config, Some(socket), tools)
         }
         #[cfg(not(unix))]
         {
-            let _ = (config, socket);
+            let _ = (config, socket, tools);
             Err("local Host socket requires Unix-domain sockets".into())
         }
     }
@@ -328,12 +340,13 @@ impl Service {
         config: BackendConfig,
         socket: PathBuf,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
-        Self::build(config, Some(socket))
+        Self::build(config, Some(socket), None)
     }
 
     fn build(
         config: BackendConfig,
         local_host_socket: Option<PathBuf>,
+        client_tools: Option<crate::external_tools::ClientTools>,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         let mut projects = vec![Project::new(&config.project)?];
         for path in &config.projects {
@@ -356,6 +369,7 @@ impl Service {
         let service = Arc::new(Self {
             config,
             local_host_socket,
+            client_tools,
             projects: Arc::new(RwLock::new(projects)),
             project_worktree_workers: Arc::new(tokio::sync::Semaphore::new(
                 PROJECT_WORKTREE_CONCURRENCY,
@@ -391,23 +405,39 @@ impl Service {
     async fn start_native_session(
         &self,
         options: crate::host::SessionOptions,
+        project: &Project,
         fork_cut: Option<&str>,
         reopening: bool,
     ) -> Result<Arc<HostSession>, String> {
-        if let Some(socket) = &self.local_host_socket {
+        // Exact selections own the complete native tool set.
+        let client_tools = self.client_tools.filter(|_| options.resources.is_none());
+        let session = if let Some(socket) = &self.local_host_socket {
             #[cfg(unix)]
-            return HostSession::connect_local_socket(options, fork_cut, socket).await;
+            {
+                HostSession::connect_local_socket(options, fork_cut, socket).await?
+            }
             #[cfg(not(unix))]
             {
                 let _ = socket;
                 return Err("local Host socket requires Unix-domain sockets".into());
             }
-        }
-        if reopening {
-            HostSession::reopen_options(options).await
+        } else if reopening {
+            HostSession::reopen_options(options).await?
         } else {
-            HostSession::spawn_options_with_fork_cut(options, fork_cut).await
+            HostSession::spawn_options_with_fork_cut(options, fork_cut).await?
+        };
+        if let Some(tools) = client_tools {
+            if let Err(error) = session.configure_client_tools(tools, project).await {
+                // Explicit native rejection leaves the original session usable.
+                // An ambiguous registration closes the connection in extcore.
+                if *session.closed_receiver().borrow() {
+                    session.shutdown().await;
+                    return Err(error);
+                }
+                eprintln!("[rpi-extcore] client tools unavailable: {error}");
+            }
         }
+        Ok(session)
     }
 
     /// The native host's own version.
@@ -1091,7 +1121,9 @@ async fn spawn_host(
         .await
         .map_err(|e| e.to_string())?;
     options.saved_session = saved_session;
-    let session = state.start_native_session(options, None, reopening).await?;
+    let session = state
+        .start_native_session(options, project, None, reopening)
+        .await?;
     match resources::prepare_open_observation(state, id, &session).await {
         Ok(record) => Ok((session, record)),
         Err(error) => {
@@ -1312,7 +1344,7 @@ async fn fork_session_owned(
     fork_options.session_id = requested_id.clone();
     fork_options.fork_source = Some(source_id.to_owned());
     let session = match state
-        .start_native_session(fork_options, entry_id.as_deref(), false)
+        .start_native_session(fork_options, &project, entry_id.as_deref(), false)
         .await
     {
         Ok(session) => session,
