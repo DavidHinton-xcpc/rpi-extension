@@ -1092,11 +1092,15 @@ export const api = {
       `/sessions${query ? `?${query}` : ""}`,
     );
   },
-  createSession: (projectId?: string) =>
-    request<{ sessionId: string; status: string }>("/sessions", {
-      method: "POST",
-      body: JSON.stringify({ projectId }),
-    }),
+  createSession: async (projectId?: string) => {
+    const created = await request<{ sessionId: string; status: string }>(
+      "/sessions",
+      { method: "POST", body: JSON.stringify({ projectId }) },
+    );
+    if (typeof created?.sessionId !== "string" || !created.sessionId.trim())
+      throw new Error("Invalid session creation response");
+    return created;
+  },
   deleteSession: (id: string) =>
     request<void>(`/sessions/${id}`, { method: "DELETE" }),
   getSession: (id: string) => request<SessionSummary>(`/sessions/${id}`),
