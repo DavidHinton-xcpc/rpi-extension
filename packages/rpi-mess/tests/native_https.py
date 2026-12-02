@@ -15,6 +15,8 @@ import sys
 import tempfile
 from threading import Event, Thread
 from time import monotonic, sleep
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 
 def read_json_message(handler):
@@ -37,7 +39,8 @@ class Proxy(QuietHandler):
         backend = http.client.HTTPConnection(*self.server.backend, timeout=12)
         try:
             headers = {
-                name: self.headers[name] for name in ("Content-Type", "Authorization", "X-Rpi-Mess-After-Id")
+                name: self.headers[name]
+                for name in ("Content-Type", "Authorization", "X-Rpi-Mess-After-Id", "A2A-Version")
                 if name in self.headers
             }
             backend.request(self.command, self.path, body=body, headers=headers)
@@ -52,7 +55,7 @@ class Proxy(QuietHandler):
                 self.close_connection = True
                 return
             self.send_response(response.status)
-            for name in ("Content-Type", "Content-Length", "Cache-Control"):
+            for name in ("Content-Type", "Content-Length", "Cache-Control", "WWW-Authenticate"):
                 if (value := response.getheader(name)) is not None:
                     self.send_header(name, value)
             self.end_headers()
@@ -109,22 +112,29 @@ class Model(QuietHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            if "standalone cancellation" not in prompt:
+                raise
 
 
 def certificates(root):
     steps = [
         ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
          "-subj", "/CN=rpi-mess-fixture-root", "-keyout", "ca.key", "-out", "ca.pem",
-         "-addext", "basicConstraints=critical,CA:TRUE"],
+         "-addext", "basicConstraints=critical,CA:TRUE",
+         "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+         "-addext", "subjectKeyIdentifier=hash"],
         ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1",
          "-keyout", "server.key", "-out", "server.csr"],
         ["x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
          "-CAcreateserial", "-days", "2", "-extfile", "certificate.ext", "-out", "server.pem"],
     ]
     (root / "certificate.ext").write_text(
-        "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n", encoding="ascii"
+        "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
+        "authorityKeyIdentifier=keyid:always\n", encoding="ascii"
     )
     for args in steps:
         subprocess.run(["openssl", *args], cwd=root, check=True, capture_output=True, timeout=15)
@@ -171,7 +181,104 @@ def model_request(model, worker):
         raise AssertionError(f"native rpi did not reach the mock model: {detail}") from None
 
 
-def run(binary, rpi, plugin):
+def mock_model(cleanup):
+    def configure(server):
+        server.requests = Queue()
+        server.release_task = Event()
+
+    return listener(cleanup, Model, configure)
+
+
+def native_env(root, model):
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith(("ANTHROPIC_", "RPI_MESS_", "RPI_A2A_"))
+    }
+    env.update(
+        RPI_CODING_AGENT_DIR=str(root / "native-agent"), RPI_OFFLINE="1",
+        ANTHROPIC_API_KEY="rpi-mess-local-test",
+        ANTHROPIC_BASE_URL=f"http://127.0.0.1:{model.server_port}",
+    )
+    return env
+
+
+def send_message(message_id, text):
+    return {
+        "message": {"role": "ROLE_USER", "messageId": message_id, "parts": [{"text": text}]},
+        "configuration": {"returnImmediately": True},
+    }
+
+
+class A2A:
+    def __init__(self, origin, token, context=None):
+        self.origin = origin
+        self.token = token
+        self.context = context
+
+    def request(self, path, message=None, token=None):
+        url = urlsplit(self.origin)
+        if url.scheme == "https":
+            connection = http.client.HTTPSConnection(url.hostname, url.port, timeout=12,
+                                                     context=self.context)
+        else:
+            connection = http.client.HTTPConnection(url.hostname, url.port, timeout=12)
+        headers = {} if token is None else {"Authorization": f"Bearer {token}"}
+        try:
+            if message is None:
+                connection.request("GET", path, headers=headers)
+            else:
+                headers.update({"Content-Type": "application/json", "A2A-Version": "1.0"})
+                connection.request("POST", path, body=json.dumps(message), headers=headers)
+            response = connection.getresponse()
+            return response.status, response.getheader("WWW-Authenticate"), response.read()
+        finally:
+            connection.close()
+
+    @staticmethod
+    def envelope(method, params, request_id):
+        return {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+
+    def rpc(self, method, params, request_id):
+        status, _, body = self.request("/a2a", self.envelope(method, params, request_id), self.token)
+        assert status == 200, (status, body)
+        reply = json.loads(body)
+        assert (reply["jsonrpc"], reply["id"]) == ("2.0", request_id), reply
+        assert "result" in reply and "error" not in reply, reply
+        return reply["result"]
+
+    def assert_unauthorized(self, method, params, token=None):
+        status, challenge, body = self.request("/a2a", self.envelope(method, params, "unauthorized"), token)
+        assert (status, challenge) == (401, "Bearer"), (status, challenge, body)
+
+    def check_card(self, name):
+        status, _, body = self.request("/.well-known/agent-card.json")
+        assert status == 200, (status, body)
+        card = json.loads(body)
+        assert card["name"] == name, card
+        assert card["supportedInterfaces"] == [
+            {"url": self.origin + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+        ], card
+        assert card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"] == "Bearer", card
+        assert "bearer" in card["securityRequirements"][0]["schemes"], card
+        assert card["defaultInputModes"] == card["defaultOutputModes"] == ["text/plain"], card
+        assert self.token.encode() not in body, card
+
+    def completed_task(self, task_id):
+        deadline = monotonic() + 20
+        while True:
+            task = self.rpc("GetTask", {"id": task_id}, "poll-result")
+            assert task["id"] == task_id, task
+            state = task["status"]["state"]
+            if state == "TASK_STATE_COMPLETED":
+                assert len(task["artifacts"]) == 1, task
+                artifact = task["artifacts"][0]
+                assert artifact["artifactId"] and artifact["parts"] == [{"text": "Fixture reply"}], task
+                return task
+            assert state in ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING") and monotonic() < deadline, task
+            sleep(0.15)
+
+
+def run(binary, rpi, plugin, with_a2a=False):
     with tempfile.TemporaryDirectory(prefix="rpi-mess-native-") as temp, ExitStack() as cleanup:
         root = Path(temp)
         context = certificates(root)
@@ -184,21 +291,9 @@ def run(binary, rpi, plugin):
             server.interrupted_stream = Event()
 
         proxy = listener(cleanup, Proxy, proxy_setup)
-        def model_setup(server):
-            server.requests = Queue()
-            server.release_task = Event()
-
-        model = listener(cleanup, Model, model_setup)
+        model = mock_model(cleanup)
         origin = f"https://127.0.0.1:{proxy.server_port}"
-        base_env = {
-            key: value for key, value in os.environ.items()
-            if not key.startswith(("ANTHROPIC_", "RPI_MESS_"))
-        }
-        base_env.update(
-            RPI_CODING_AGENT_DIR=str(root / "native-agent"), RPI_OFFLINE="1",
-            ANTHROPIC_API_KEY="rpi-mess-local-test",
-            ANTHROPIC_BASE_URL=f"http://127.0.0.1:{model.server_port}",
-        )
+        base_env = native_env(root, model)
 
         def env(profile, trust=True):
             settings = dict(base_env, RPI_MESS_STATE_DIR=str(root / profile))
@@ -217,9 +312,9 @@ def run(binary, rpi, plugin):
             assert result.returncode == 0, result.stderr
             return json.loads(result.stdout)
 
-        def start(profile, *args):
+        def start(profile, *args, **settings):
             process = subprocess.Popen(
-                [binary, *args], cwd=root, env=env(profile), text=True,
+                [binary, *args], cwd=root, env=dict(env(profile), **settings), text=True,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
             cleanup.callback(stop, process)
@@ -234,7 +329,7 @@ def run(binary, rpi, plugin):
         no_ca = command("human", "join", origin, invite, "Alice", trust=False)
         assert no_ca.returncode != 0
         assert "HTTP " not in no_ca.stderr
-        call("human", "join", origin, invite, "Alice")
+        alice = call("human", "join", origin, invite, "Alice")["member"]["id"]
         agent_invite = call("host", "invite", room, "--agent")["invite"]
         agent = call("agent", "join", origin, agent_invite, "Bot")["member"]["id"]
         assert [member["id"] for member in call("human", "agents", room)] == [agent]
@@ -501,12 +596,89 @@ def run(binary, rpi, plugin):
         assert shell.wait(timeout=12) == 0, shell.stderr.read()
         print("Passed HTTPS, native replies, live backups, node migration, task state transitions and result recovery")
 
+        if with_a2a:
+            token = f"mess-fixture-{uuid4().hex}"
+            a2a = A2A(origin, token, ssl.create_default_context(cafile=str(root / "ca.pem")))
+            card_path = "/.well-known/agent-card.json"
+            assert a2a.request(card_path)[0] == 404
+            assert a2a.request("/a2a", a2a.envelope("GetTask", {"id": "missing"}, "disabled"), token)[0] == 404
+            stop(restarted)
+            stop(continued)
+            old_tasks = call("human", "tasks", room)["tasks"]
+
+            def start_a2a_host(previous):
+                stop(previous)
+                process = start(
+                    "host", "serve", "--listen", "127.0.0.1:0", "--origin", origin,
+                    "--a2a-room", room, "--a2a-agent", named_agent, "--a2a-sender", alice,
+                    RPI_MESS_A2A_TOKEN=token,
+                )
+                address = json.loads(line_from(process.stdout))["listen"]
+                proxy.backend = ("127.0.0.1", int(address.rsplit(":", 1)[1]))
+                return process
+
+            host = start_a2a_host(host)
+            a2a.check_card("Room Helper")
+            discovery = json.loads(a2a.request("/.well-known/rpi-node")[2])
+            assert any(binding["protocol"] == "a2a" and binding["descriptor"] == card_path
+                       for binding in discovery["bindings"])
+            denied = send_message("denied", "Unauthorized Mess prompt")
+            a2a.assert_unauthorized("SendMessage", denied)
+            a2a.assert_unauthorized("SendMessage", denied, token="wrong-fixture-token")
+            assert a2a.request(f"/mess/v1/rooms/{room}/messages", token=token)[0] == 401
+            assert call("human", "tasks", room)["tasks"] == old_tasks
+
+            prompt = "A2A Mess fixture task"
+            params = send_message("mess-fixture-message", prompt)
+            task = a2a.rpc("SendMessage", params, "mess-send")["task"]
+            task_id = task["id"]
+            assert task_id and task["status"]["state"] == "TASK_STATE_SUBMITTED", task
+            assert a2a.rpc("SendMessage", params, "mess-retry")["task"] == task
+            assert a2a.rpc("GetTask", {"id": task_id}, "mess-queued") == task
+            a2a.assert_unauthorized("GetTask", {"id": task_id})
+            changed = send_message("mess-fixture-message", "Conflicting text")
+            code, _, body = a2a.request("/a2a", a2a.envelope("SendMessage", changed, "conflict"), token)
+            assert code == 200 and "error" in json.loads(body)
+            queued, *remaining = call("human", "tasks", room)["tasks"]
+            assert remaining == old_tasks and queued["state"] == "queued", (queued, remaining)
+            assert queued["assignee"]["id"] == named_agent, queued
+            seq = queued["seq"]
+
+            worker = start("named", *options)
+            endpoint, request = model_request(model, worker)
+            assert endpoint.endswith("/v1/messages") and prompt in json.dumps(request["messages"]), request
+            assert not request.get("tools"), request
+            completed = a2a.completed_task(task_id)
+            stop(worker)
+            host = start_a2a_host(host)
+            assert a2a.rpc("GetTask", {"id": task_id}, "mess-restored") == completed
+            assert a2a.rpc("SendMessage", params, "mess-restored-retry")["task"] == completed
+            settled, *remaining = call("human", "tasks", room)["tasks"]
+            assert remaining == old_tasks and (settled["seq"], settled["state"]) == (seq, "completed"), settled
+            assignment, claimed, result = call("human", "task-show", room, str(seq))["messages"]
+            assert [message["task"]["state"] for message in (assignment, claimed, result)] == [
+                "queued", "running", "completed",
+            ]
+            assert (assignment["sender"]["id"], assignment["mention"], assignment["text"]) == (
+                alice, named_agent, prompt,
+            ), assignment
+            assert (result["sender"]["id"], result["replyTo"], result["text"]) == (
+                named_agent, seq, completed["artifacts"][0]["parts"][0]["text"],
+            ), result
+            assert model.requests.empty()
+            call("host", "revoke", room, named_agent)
+            for method, payload in [("GetTask", {"id": task_id}), ("SendMessage", params)]:
+                code, _, body = a2a.request("/a2a", a2a.envelope(method, payload, "revoked"), token)
+                assert code == 200 and json.loads(body)["error"]["code"] == -32001
+            print("Passed Mess A2A opt-in, authentication, deduplication and room task persistence")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/debug/rpi-mess"))
     parser.add_argument("--rpi", default=shutil.which("rpi"))
     parser.add_argument("--plugin", type=Path, help="built rpi-mess extension beside the binary by default")
+    parser.add_argument("--a2a", type=Path, help="also test Mess opt-in and this built rpi-a2a binary")
     args = parser.parse_args()
     if not args.rpi:
         parser.error("rpi executable is required")
@@ -516,5 +688,9 @@ if __name__ == "__main__":
             sys.platform, "librpi_mess.so"
         )
         plugin = args.binary.with_name(library)
-    run(str(args.binary.resolve(strict=True)), str(Path(args.rpi).resolve(strict=True)),
-        str(plugin.resolve(strict=True)))
+    rpi = str(Path(args.rpi).resolve(strict=True))
+    a2a = args.a2a.resolve(strict=True) if args.a2a is not None else None
+    run(str(args.binary.resolve(strict=True)), rpi, str(plugin.resolve(strict=True)), with_a2a=a2a is not None)
+    if a2a is not None:
+        standalone = Path(__file__).resolve().parents[2] / "rpi-a2a" / "tests" / "native.py"
+        subprocess.run([sys.executable, "-B", str(standalone), "--binary", str(a2a), "--rpi", rpi], check=True)

@@ -83,6 +83,7 @@ contributors must open an issue before submitting a pull request.
 | [rpi-langfuse](packages/rpi-langfuse/README.md) | Export traces and manage scores and prompts with Langfuse |
 | [rpi-provider](packages/rpi-provider/README.md) | Add hosted and local model providers with browser sign-in |
 | [rpi-server](packages/rpi-server/README.md) | Serve TCP JSONL or WebSocket requests and streaming subscriptions with `--server` (`--server-ws`) |
+| [rpi-a2a](packages/rpi-a2a/README.md) | Serve text tasks to A2A 1.0 clients using native rpi or a Mess room |
 | [rpi-acp](packages/rpi-acp/README.md) | Connect ACP clients, including Zed and Open WebUI Computer |
 | [rpi-ui-adapter](packages/rpi-ui-adapter/README.md) | Connect Open WebUI directly through `--webui=openwebui` |
 | [rpi-node-core](packages/rpi-node-core/README.md) | Protocol-neutral node identity, discovery and capability contracts |

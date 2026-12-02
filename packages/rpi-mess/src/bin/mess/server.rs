@@ -25,6 +25,10 @@ use tokio::{
 use url::Url;
 use uuid::Uuid;
 
+#[path = "a2a_http.rs"]
+mod a2a;
+pub(super) use a2a::A2aConfig;
+
 const MAX_EVENT_STREAMS: usize = 64;
 const EVENT_PAGE_SIZE: u32 = 16;
 const SHARED_EVENT_PAGE_SIZE: u32 = 4;
@@ -40,6 +44,24 @@ struct App {
 }
 
 struct HttpError(StatusCode, &'static str);
+
+enum DatabaseError {
+    Busy,
+    Unavailable,
+    Store(Error),
+}
+
+impl From<DatabaseError> for HttpError {
+    fn from(error: DatabaseError) -> Self {
+        match error {
+            DatabaseError::Busy => Self(StatusCode::SERVICE_UNAVAILABLE, "room service busy"),
+            DatabaseError::Unavailable => {
+                Self(StatusCode::SERVICE_UNAVAILABLE, "room storage unavailable")
+            }
+            DatabaseError::Store(error) => error.into(),
+        }
+    }
+}
 
 impl From<Error> for HttpError {
     fn from(error: Error) -> Self {
@@ -73,12 +95,12 @@ impl App {
     async fn database<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&Store) -> Result<T, Error> + Send + 'static,
-    ) -> Result<T, HttpError> {
+    ) -> Result<T, DatabaseError> {
         let permit = self
             .operations
             .clone()
             .try_acquire_owned()
-            .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE, "room service busy"))?;
+            .map_err(|_| DatabaseError::Busy)?;
         self.database_with_permit(permit, operation).await
     }
 
@@ -86,15 +108,15 @@ impl App {
         &self,
         permit: OwnedSemaphorePermit,
         operation: impl FnOnce(&Store) -> Result<T, Error> + Send + 'static,
-    ) -> Result<T, HttpError> {
+    ) -> Result<T, DatabaseError> {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             operation(&store)
         })
         .await
-        .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE, "room storage unavailable"))?
-        .map_err(HttpError::from)
+        .map_err(|_| DatabaseError::Unavailable)?
+        .map_err(DatabaseError::Store)
     }
 
     async fn event_page(
@@ -132,16 +154,28 @@ impl App {
             Ok((page, Instant::now()))
         })
         .await
+        .map_err(HttpError::from)
     }
 }
 
-pub fn document(identity: &NodeIdentity, origin: &Url) -> NodeDiscoveryDocument {
-    let bindings = vec![ProtocolBinding {
+pub fn document(identity: &NodeIdentity, origin: &Url, a2a: bool) -> NodeDiscoveryDocument {
+    let mut bindings = vec![ProtocolBinding {
         protocol: wire::PROTOCOL.into(),
         version: wire::VERSION.into(),
         transport: NodeTransport::http(origin.origin().ascii_serialization()),
         descriptor: None,
     }];
+    if a2a {
+        bindings.push(ProtocolBinding {
+            protocol: "a2a".into(),
+            version: "1.0".into(),
+            transport: NodeTransport::http(format!(
+                "{}/a2a",
+                origin.origin().ascii_serialization()
+            )),
+            descriptor: Some("/.well-known/agent-card.json".into()),
+        });
+    }
     let manifest = NodeManifest {
         extension_id: wire::PROTOCOL.into(),
         extension_version: env!("CARGO_PKG_VERSION").into(),
@@ -174,7 +208,8 @@ pub fn router(
     store: Arc<Store>,
     document: Arc<NodeDiscoveryDocument>,
     shutdown: watch::Receiver<bool>,
-) -> Router {
+    a2a: Option<A2aConfig>,
+) -> Result<Router, String> {
     let app = App {
         store,
         shutdown,
@@ -192,8 +227,12 @@ pub fn router(
         .route("/rooms/{room}/tasks/{seq}/finish", post(finish_task))
         .route("/rooms/{room}/events", get(events))
         .layer(DefaultBodyLimit::max(32 * 1024))
-        .with_state(app);
-    discovery(document).nest(wire::API, api)
+        .with_state(app.clone());
+    let router = discovery(document).nest(wire::API, api);
+    Ok(match a2a {
+        Some(config) => router.merge(config.router(app)?),
+        None => router,
+    })
 }
 
 fn reject_browser(headers: &HeaderMap) -> Result<(), HttpError> {
@@ -434,10 +473,14 @@ mod tests {
 
     fn app(store: Arc<Store>) -> (Router, watch::Sender<bool>, NodeIdentity) {
         let identity = store.identity().unwrap();
-        let node = document(&identity, &"http://127.0.0.1:17839".parse().unwrap());
+        let node = document(&identity, &"http://127.0.0.1:17839".parse().unwrap(), false);
         node.validate().unwrap();
         let (shutdown, receiver) = watch::channel(false);
-        (router(store, Arc::new(node), receiver), shutdown, identity)
+        (
+            router(store, Arc::new(node), receiver, None).unwrap(),
+            shutdown,
+            identity,
+        )
     }
 
     async fn request(

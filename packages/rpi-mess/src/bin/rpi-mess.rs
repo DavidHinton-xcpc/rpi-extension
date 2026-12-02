@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use store::Store;
+use store::{A2aScope, Store};
 use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 use uuid::Uuid;
 
@@ -51,6 +51,15 @@ enum Command {
         /// Publish a metadata-only listener via LAN mDNS. Requires an HTTPS origin.
         #[arg(long)]
         lan_discovery: Option<u16>,
+        /// Room to expose through A2A. Requires --a2a-agent, --a2a-sender, and RPI_MESS_A2A_TOKEN.
+        #[arg(long)]
+        a2a_room: Option<Uuid>,
+        /// Existing Agent member to receive A2A tasks.
+        #[arg(long)]
+        a2a_agent: Option<Uuid>,
+        /// Existing human member to attribute A2A task submissions to.
+        #[arg(long)]
+        a2a_sender: Option<Uuid>,
     },
     /// Create a room in the local host database.
     Create { name: String },
@@ -304,6 +313,7 @@ async fn serve(
     listen: SocketAddr,
     origin: Option<String>,
     lan_discovery: Option<u16>,
+    a2a: Option<A2aScope>,
 ) -> Result<(), String> {
     if !listen.ip().is_loopback() {
         return Err("the chat backend must bind to a loopback IP; use an HTTPS reverse proxy for network access".into());
@@ -317,9 +327,17 @@ async fn serve(
         .map_err(|error| error.to_string())?;
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     let origin = client::parse_origin(&origin.unwrap_or_else(|| format!("http://{address}")))?;
-    let document = Arc::new(server::document(&identity, &origin));
+    let document = Arc::new(server::document(&identity, &origin, a2a.is_some()));
     document.validate().map_err(|error| error.to_string())?;
+    let a2a = a2a
+        .map(|scope| {
+            let token = std::env::var("RPI_MESS_A2A_TOKEN")
+                .map_err(|_| "A2A requires RPI_MESS_A2A_TOKEN to be set".to_owned())?;
+            server::A2aConfig::new(&store, scope, origin.clone(), token)
+        })
+        .transpose()?;
     let (shutdown, rx) = watch::channel(false);
+    let router = server::router(Arc::new(store), document.clone(), rx.clone(), a2a)?;
     let mut tasks = JoinSet::new();
 
     let lan = if let Some(port) = lan_discovery {
@@ -351,7 +369,6 @@ async fn serve(
         None
     };
 
-    let router = server::router(Arc::new(store), document, rx.clone());
     tasks.spawn(async move {
         let mut stop = rx;
         axum::serve(listener, router)
@@ -395,12 +412,25 @@ async fn run(cli: Cli) -> Result<(), String> {
             listen,
             origin,
             lan_discovery,
+            a2a_room,
+            a2a_agent,
+            a2a_sender,
         } => {
+            let a2a = match (a2a_room, a2a_agent, a2a_sender) {
+                (None, None, None) => None,
+                (Some(room), Some(agent), Some(sender)) => Some(A2aScope {
+                    room,
+                    agent,
+                    sender,
+                }),
+                _ => return Err("A2A requires --a2a-room, --a2a-agent, and --a2a-sender".into()),
+            };
             serve(
-                &database_path(&dir, cli.db.as_deref())?,
+                &database_path(&dir, configured)?,
                 listen,
                 origin,
                 lan_discovery,
+                a2a,
             )
             .await
         }
