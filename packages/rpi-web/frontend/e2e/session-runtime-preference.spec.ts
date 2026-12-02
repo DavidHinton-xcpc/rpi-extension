@@ -299,6 +299,7 @@ async function runtime(page: Page) {
 }
 async function choose(page: Page) {
   await chooseMenuOption(page, "Choose model", { label: "Chosen model" });
+  await waitForRuntimeChoice(page, { provider: "chosen", modelId: "special" });
 }
 async function newSession(page: Page, project = 1) {
   await clickRowAction(page, `New session in: Project ${project}`);
@@ -313,9 +314,25 @@ async function stored(page: Page) {
   );
 }
 
+async function waitForRuntimeChoice(page: Page, choice: Json) {
+  const sessionId = new URL(page.url()).searchParams.get("session") ?? "";
+  expect(sessionId).not.toBe("");
+  await expect
+    .poll(async () => {
+      const entry = (await stored(page)).find(
+        ([key]) =>
+          key.startsWith("rpi-web-session-runtime:") &&
+          key.endsWith(`:${encodeURIComponent(sessionId)}`),
+      );
+      return entry ? JSON.parse(entry[1]) : null;
+    })
+    .toMatchObject(choice);
+}
+
 async function chooseThinking(page: Page, level: string) {
   await runtime(page);
   await chooseMenuOption(page, "Thinking level", { label: level });
+  await waitForRuntimeChoice(page, { thinkingLevel: level });
   await page.keyboard.press("Escape");
 }
 
@@ -393,15 +410,23 @@ test("repair happens before the first prompt after a host reopen", async ({
   host.resetHost();
   const hold = gate();
   host.holdNext = hold;
-  await page.reload();
-  await expect.poll(() => host.writes("old").length).toBeGreaterThan(0);
-  hold.release();
-  await ready(page);
   const input = page.getByRole("textbox", {
     name: "Send a prompt, or type / for commands…",
     exact: true,
   });
-  await input.fill("Prompt after reopen");
+  try {
+    await page.reload();
+    await expect.poll(() => host.writes("old").length).toBeGreaterThan(0);
+    await input.fill("Prompt after reopen");
+    await expect(
+      page.getByRole("button", { name: "Send message", exact: true }),
+    ).toBeDisabled();
+    await input.press("Enter");
+    expect(host.calls.some((call) => call.type === "prompt")).toBe(false);
+  } finally {
+    hold.release();
+  }
+  await ready(page);
   await input.press("Enter");
   await expect
     .poll(() =>
