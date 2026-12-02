@@ -76,3 +76,32 @@ export function messageContext(
     trailingTokens: 0,
   };
 }
+
+/**
+ * Merge a freshly read `get_state` into the runtime state the page already has.
+ *
+ * The initial open read runs once per connection and must not undo a newer
+ * settlement read that landed while it was in flight, so `settlementGeneration`
+ * lets the caller reject that case before calling this. Everything else here
+ * is field policy:
+ *
+ * - A missing or `null` field means "this host did not answer that key"; the
+ *   previous value stays.
+ * - `context` is a point-in-time estimate, not a preference. A value left over
+ *   from an earlier read is never newer than the one just read, so the read
+ *   always wins. Leaving it to the "missing only" rule froze the footer meter.
+ */
+export function mergeRuntimeRead(
+  previous: RuntimeState | null,
+  read: RuntimeState,
+): RuntimeState {
+  if (!previous) return read;
+  const merged: RuntimeState = { ...previous };
+  for (const key of Object.keys(read) as Array<keyof RuntimeState>) {
+    const observed = read[key];
+    if (observed === undefined || observed === null) continue;
+    if (key !== "context" && merged[key] !== undefined) continue;
+    (merged as unknown as Record<string, unknown>)[key] = observed;
+  }
+  return merged;
+}

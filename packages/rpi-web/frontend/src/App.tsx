@@ -99,7 +99,11 @@ import { useHistoricalMessages } from "./useHistoricalMessages";
 import { AskCard } from "./AskCard";
 import { askInfo, isAskTool } from "./ask";
 import { DelegationCard } from "./DelegationCard";
-import { latestMessageStats, messageContext } from "./messageStats";
+import {
+  latestMessageStats,
+  mergeRuntimeRead,
+  messageContext,
+} from "./messageStats";
 import {
   delegationInfo,
   isDelegationTool,
@@ -2415,6 +2419,10 @@ export default function App() {
     );
   }, []);
 
+  // A settlement refresh is a full `get_state` patch; its generation stamps
+  // every partial refresh so an older reply can never overwrite a newer read.
+  const lastRuntimeSettlement = useRef(0);
+
   /**
    * The context meter lives outside the event stream: native `get_state` is the
    * only source of `context`, and the footer reads `runtime.context` directly.
@@ -2425,11 +2433,15 @@ export default function App() {
   const refreshRuntimeContext = useCallback((seq: number) => {
     const id = activeSessionRef.current;
     if (!id) return;
+    // A settlement read started after this one reports a newer estimate; its
+    // full state patch owns the runtime, so this partial patch must stand down.
+    const settlement = lastRuntimeSettlement.current;
     void api
       .runtimeState(id)
       .then((state) => {
         if (
           activeSessionRef.current !== id ||
+          lastRuntimeSettlement.current !== settlement ||
           (seq > 0 && lastSeq.current > seq) ||
           !state.context
         )
@@ -3737,27 +3749,20 @@ export default function App() {
       }
 
       const readRuntime = async () => {
+        // A settlement refresh that starts while this read is in flight owns a
+        // newer `get_state`, so its patch must not be replaced by this one.
+        const settlement = lastRuntimeSettlement.current;
         const state = await api.runtimeState(sessionId, requests.signal);
         if (isCurrent()) {
           // A settlement or user action may already have refreshed metadata.
           // This initial read fills missing fields, not newer authoritative data.
-          // A stale `previous.context` must never shadow the freshly-read one,
-          // or the footer context meter freezes until a full page reload.
-          setRuntime((previous) => {
-            if (!previous) return state;
-            const merged: RuntimeState = { ...previous };
-            for (const key of Object.keys(state) as Array<keyof RuntimeState>) {
-              const observed = state[key];
-              if (
-                observed === undefined ||
-                observed === null ||
-                merged[key] !== undefined
-              )
-                continue;
-              (merged as unknown as Record<string, unknown>)[key] = observed;
-            }
-            return merged;
-          });
+          setRuntime((previous) =>
+            // A settlement read that started after this one already wrote newer
+            // state; replaying this older read would overwrite it.
+            lastRuntimeSettlement.current !== settlement
+              ? previous
+              : mergeRuntimeRead(previous, state),
+          );
           const activeCompacting = state.activeOperation?.kind === "compact";
           if (activeCompacting || !state.activeOperation) {
             patchCompacting(activeCompacting);
@@ -4190,7 +4195,6 @@ export default function App() {
     setHistoryHasMore(Boolean(value?.hasMore));
   }
 
-  const lastRuntimeSettlement = useRef(0);
   useEffect(() => {
     // A remembered settlement tick is not a new settlement on session switch.
     if (lastRuntimeSettlement.current === settleTick) return;

@@ -180,3 +180,44 @@ test("footer context falls back to the last assistant message usage", async ({
     page.locator(".composer-metric", { hasText: "0%" }),
   ).toBeVisible();
 });
+
+// `readRuntime` runs on every open and merges into the state the page already
+// has. Only missing fields used to be copied, so a `context` from the previous
+// read — always present after the first one — shadowed every later estimate and
+// the footer froze until a full page reload rebuilt the state.
+test("a later runtime read replaces the context estimate it already holds", async () => {
+  const { mergeRuntimeRead } = await import("../src/messageStats");
+  const usage = (tokens: number) => ({
+    tokens,
+    window: 8_000,
+    threshold: 8_000,
+    percent: 1,
+    reserveTokens: 0,
+    keepRecentTokens: 0,
+    compactionEnabled: false,
+    estimated: true,
+    trailingTokens: 0,
+  });
+  const previous = {
+    sessionId: "s1",
+    modelId: "m1",
+    context: usage(1_000),
+  };
+  // The read answers the same keys with a newer estimate.
+  const read = { sessionId: "s1", modelId: "m1", context: usage(4_000) };
+  const merged = mergeRuntimeRead(previous, read);
+  expect(merged.context?.tokens).toBe(4_000);
+  // Fields the read omits keep their previous value: an older host that only
+  // answers a subset must not blank the rest of the panel.
+  expect(merged.modelId).toBe("m1");
+  expect(merged.sessionId).toBe("s1");
+  // A null/absent field is "not answered", not "clear it".
+  expect(mergeRuntimeRead(previous, { sessionId: "s1" }).context?.tokens).toBe(
+    1_000,
+  );
+  expect(mergeRuntimeRead(previous, { context: null }).context?.tokens).toBe(
+    1_000,
+  );
+  // With no previous state the read is the whole state.
+  expect(mergeRuntimeRead(null, read)).toEqual(read);
+});
