@@ -14,8 +14,10 @@ unpublished changes, regenerates changelogs and synchronizes
 `catalog/packages.json`; the workflow then tests the workspace, dry-runs
 `cargo publish --workspace`, merges the prepared metadata through a version pull
 request and publishes the crates with per-package `<package>-v<version>` tags
-and GitHub Releases. The job needs the `CARGO_REGISTRY_TOKEN` secret; `dry-run`
-validates every step without uploading. Versions already on crates.io are
+and GitHub Releases. Publish mode needs the `CARGO_REGISTRY_TOKEN` secret.
+`dry-run` validates the candidate metadata, workspace tests and crate packages
+in the runner checkout. Version PRs, release tags, uploads, and the
+cross-platform asset jobs require `publish`. Versions already on crates.io are
 skipped.
 
 Prebuilt assets are built from the exact release commit for Windows x64, Linux
@@ -31,6 +33,12 @@ already versioned packages, and publishes drafts only after every supported
 platform succeeds. Do not run it for versions that the crates.io flow is
 releasing in the same batch. See [the GitHub release guide](github-releases.md)
 for that path, retries, optional credentials and Android requirements.
+
+For a manual **Build portable Web releases** (`release-web.yml`) run, create a
+GitHub Release for the existing `rpi-web-vX.Y.Z` or `rpi-web-vX.Y.Z-preview` tag
+before dispatch. Use the exact commit SHA referenced by the tag. Mark a preview
+as a prerelease. If upload failed after the platform builds completed, fix the
+release and rerun the failed jobs to reuse the original build artifacts.
 
 Host developers can implement prebuilt installation using the discovery
 protocol below and its [JSON schema](rpi-extension.schema.json). Use
@@ -186,8 +194,10 @@ directly to protected `main`. The repository must allow Actions to create PRs.
 Because the required `require-issue` context only starts after the PR exists, the
 workflow waits up to 20 minutes for that check to report success before merging
 (`RELEASE_REQUIRED_CHECK` and `RELEASE_CHECK_TIMEOUT_SECONDS` override the
-context and the bound). A failing or timed-out check ends the run without a
-merge and leaves the version PR open, so merge it or rerun on a later `main`.
+context and the bound). A failing or timed-out check ends the run and leaves
+the version PR open. The workflow checks `main` again after the required check
+passes. If `main` advanced while waiting, rerun the release on the new commit
+to regenerate and validate the version metadata.
 If approval or additional required checks are added later, merge that PR
 through the normal review flow
 and rerun the release workflow on `main`. The comparison checkout uses the newest
@@ -199,13 +209,14 @@ The workflow then publishes crates, creates per-package tags/Releases, and
 calls the cross-platform build workflow directly. This direct call is needed
 because pushes/releases made with `GITHUB_TOKEN` do not trigger another
 workflow automatically (see [GitHub's token event behavior](https://docs.github.com/en/actions/concepts/security/github_token)).
-When organization policy permits Actions PR creation,
-the built-in token is sufficient. Otherwise set `RELEASE_GITHUB_TOKEN` to a
-repository-scoped GitHub App token or fine-grained personal access token with
-Contents and Pull requests write permissions. This token is used for the PR
-API only; it does not bypass `main` protection. A version-PR push triggered by
-that token is skipped by the release workflow because the original run already
-publishes the merged commit.
+For unattended version PRs, set `RELEASE_GITHUB_TOKEN` to a repository-scoped
+fine-grained personal access token with Pull requests write permission, or a
+GitHub App installation token supplied at execution time. The built-in
+`GITHUB_TOKEN` can create the PR when repository settings allow it, but does
+not trigger the `pull_request_target` workflow that supplies `require-issue`.
+With the built-in token, a maintainer must update the reviewed version PR to
+trigger the check before the workflow's wait expires. Both paths use the same
+protected merge.
 
 To resume a partial Cargo release after `main` has advanced, dispatch
 `release-cargo.yml` on `main` with `mode=publish` and `source_ref` set to the
@@ -226,8 +237,7 @@ GNU platform bundles from its supplied tag; individual musl package assets are
 built according to each crate's target declaration.
 
 Repository prerequisites: `CARGO_REGISTRY_TOKEN` with publishing permission
-for all extension crates, Actions PR creation enabled or `RELEASE_GITHUB_TOKEN`,
-and permission for the workflow token to push its release branch and create
+for all extension crates, the version PR setup above, and permission for the workflow token to push its release branch and create
 Releases. `main` remains protected against direct pushes, including bot pushes.
 
 ## Optional RustFS/CDN mirror
@@ -252,13 +262,30 @@ rpi-package/releases/<package-tag>/rpi-extension.json
 rpi-package/releases/<package-tag>/<archive>
 rpi-package/releases/<bundle-tag>/rpi-packages.json
 rpi-package/releases/<bundle-tag>/<archive>
+rpi-package/releases/<web-tag>/rpi-web-release.json
+rpi-package/releases/<web-tag>/<archive>
 ```
 
-The mirror is skipped when no RustFS settings are present. A partial
-configuration fails clearly rather than silently publishing an incomplete
-mirror. Existing objects are checked for size and the recorded SHA-256 before
-they are preserved; versioned objects are never overwritten with different
-content. Configure the RustFS bucket/CDN for public object reads without
-public listing, writing or deleting, and use a short cache for manifests and
-long immutable caching for versioned archives. The client continues to trust
-the GitHub manifest and uses the CDN only as an optional archive accelerator.
+The workflow reads each discovery manifest from its GitHub Release. It reuses a
+local archive only when the size and SHA-256 match the published manifest, and
+otherwise downloads and verifies the attached release asset. The workflow copies
+the original manifest after its archives. Rerunning a release can therefore fill
+in missing CDN objects even when the rebuilt archives differ.
+
+Automatic mirroring is skipped when no RustFS settings are present. A partial
+configuration fails the mirror. The uploader retries transient errors and
+checks the destination again before each attempt. It verifies the size and
+SHA-256 of existing objects and uses conditional writes for missing objects.
+Configure the RustFS bucket/CDN for public object reads without public listing,
+writing or deleting. Use a short cache for manifests and long immutable caching
+for versioned archives. The client trusts the GitHub manifest and uses the CDN
+as an optional archive accelerator.
+
+A configured mirror failure appears as a failed asset job for the bundle and
+Web workflows. The independent extension workflow can still finalize its GitHub
+Release when its optional mirror reports a warning. To repair a mirror without
+rebuilding or re-publishing, dispatch `release-cdn.yml` on `main` with the full
+`source_ref` shared by the releases. Pass `package_releases` as a JSON array of
+package tags, `bundle_tag` for a bundle or `web_tag` to copy both Web manifests
+and their archives. Select at least one release. The repair workflow fails if
+RustFS is unconfigured or a selected object cannot be verified or uploaded.

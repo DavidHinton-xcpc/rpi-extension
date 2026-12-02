@@ -99,7 +99,7 @@ jobs:
           RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET: ${{ secrets.RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET }}
         run: |
           if [ -z "$RPI_ANTIGRAVITY_OAUTH_CLIENT_ID" ] || [ -z "$RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET" ]; then
-            echo "::warning::RPI_ANTIGRAVITY_OAUTH_CLIENT_ID or RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET is empty; rpi-providers will build without Antigravity OAuth login."
+            echo "::warning::RPI_ANTIGRAVITY_OAUTH_CLIENT_ID or RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET is empty; rpi-provider will build without Antigravity OAuth login."
           fi
           python - <<'PY'
           import json, os, re, subprocess
@@ -220,6 +220,8 @@ jobs:
         id: rustfs_mirror
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
           PACKAGE_RELEASES: ${{ inputs.package_releases }}
           RPI_RUSTFS_ENDPOINT: ${{ secrets.RPI_RUSTFS_ENDPOINT }}
           RPI_RUSTFS_BUCKET: ${{ secrets.RPI_RUSTFS_BUCKET }}
@@ -228,9 +230,10 @@ jobs:
           RPI_CDN_BASE_URL: ${{ secrets.RPI_CDN_BASE_URL }}
         run: |
           python .github/scripts/prebuilt-assets.py mirror \
+            --repository "$GITHUB_REPOSITORY" --source-ref "$SOURCE_REF" \
             --bundle-tag unused --tags "$PACKAGE_RELEASES"
       - name: Report RustFS mirror failure
         if: steps.rustfs_mirror.outcome == 'failure'
         run: |
-          echo "::warning::RustFS/CDN mirror failed; GitHub Releases remain canonical."
-          echo "- WARNING: RustFS/CDN mirror failed; GitHub Releases remain canonical." >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::RustFS/CDN mirror failed. Retry using release-cdn.yml after the GitHub Release is published."
+          echo "- RustFS/CDN mirror failed. Use \`release-cdn.yml\` after the GitHub Release is published." >> "$GITHUB_STEP_SUMMARY"

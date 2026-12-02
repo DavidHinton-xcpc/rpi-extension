@@ -28,6 +28,11 @@ pub struct AppConfig {
     pub registry: PathBuf,
     /// Idle timeout for live native hosts, in seconds. Zero/None disables it.
     pub session_timeout_seconds: Option<u64>,
+    /// Ask a bounded native child for smart session names.
+    ///
+    /// Off by default: each name is one extra model call, so enabling it is an
+    /// explicit choice through `autoName: true` or `--auto-name`.
+    pub auto_name: bool,
 }
 
 impl Default for AppConfig {
@@ -45,6 +50,7 @@ impl Default for AppConfig {
             local_host_socket: None,
             registry: rpi_httpcore::config::default_registry_path(),
             session_timeout_seconds: Some(30 * 60),
+            auto_name: false,
         }
     }
 }
@@ -76,6 +82,20 @@ pub(crate) async fn run_until(
     if config.local_host_socket.is_some() && host_area.is_some() {
         return Err("localHostSocket and hostArea cannot be enabled together".into());
     }
+    // Route service-manager shutdown through the same drain as Ctrl+C and the
+    // extension lifecycle callback, while native session owners are still alive.
+    #[cfg(unix)]
+    let stop = async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = stop => {},
+                _ = terminate.recv() => {},
+            }
+        } else {
+            stop.await;
+        }
+    };
     let socket = config.local_host_socket.clone();
     let asset_root = asset_root(&config);
     let files = ServeDir::new(asset_root.join("assets"));
@@ -114,6 +134,7 @@ pub(crate) async fn run_until(
         registry: config.registry.clone(),
         session_timeout_seconds: config.session_timeout_seconds,
         admission_limit: 64,
+        auto_name: config.auto_name,
     };
     let on_listen = move |info: rpi_httpcore::Listening| {
         println!(

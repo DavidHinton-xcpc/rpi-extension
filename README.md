@@ -12,9 +12,9 @@ publisher for these extensions, exactly like the upstream repository. Release
 plz bumps versions, updates changelogs and the catalog, then publishes to
 crates.io and creates per-package tags in **Actions → Version and publish
 crates** (dispatch `main`). The `mode` input defaults to `dry-run`, which
-validates the whole path without uploading; choose `publish` to release. It
-requires the `CARGO_REGISTRY_TOKEN` secret. Prebuilt archives and
-`rpi-extension.json` manifests are then attached to
+generates candidate versions, runs workspace tests and checks crate packaging.
+Choose `publish` to release with the `CARGO_REGISTRY_TOKEN` secret.
+Prebuilt archives and `rpi-extension.json` manifests are then attached to
 [Releases](https://github.com/pi-rust/rpi-extension/releases) for six target
 platforms. See [the release guide](docs/github-releases.md).
 
@@ -81,12 +81,12 @@ contributors must open an issue before submitting a pull request.
 | [rpi-voice](packages/rpi-voice/README.md) | Dictation and spoken replies with `/voice`; offline STT enabled by default |
 | [rpi-run-stats](packages/rpi-run-stats/README.md) | Display live usage, timing and cost in the TUI |
 | [rpi-langfuse](packages/rpi-langfuse/README.md) | Export traces and manage scores and prompts with Langfuse |
-| [rpi-providers](packages/rpi-providers/README.md) | Add DeepSeek, OpenRouter, llama.cpp and Proxy providers |
+| [rpi-provider](packages/rpi-provider/README.md) | Add hosted and local model providers with browser sign-in |
 | [rpi-server](packages/rpi-server/README.md) | Serve TCP JSONL or WebSocket requests and streaming subscriptions with `--server` (`--server-ws`) |
 | [rpi-acp](packages/rpi-acp/README.md) | Connect ACP clients, including Zed and Open WebUI Computer |
 | [rpi-ui-adapter](packages/rpi-ui-adapter/README.md) | Connect Open WebUI directly through `--webui=openwebui` |
 | [rpi-node-core](packages/rpi-node-core/README.md) | Protocol-neutral node identity, discovery and capability contracts |
-| [rpi-node](packages/rpi-node/README.md) | Native `rpi --node` lifecycle and open protocol/discovery registries |
+| [rpi-node](packages/rpi-node/README.md) | Run local discovery with `rpi --node`, supervise a local node service, and reuse node APIs from Rust |
 | [rpi-edit-diagnostics](packages/rpi-edit-diagnostics/README.md) | Replace `edit` with exact matching and compiler-style failure reports |
 
 Durable workflow state is owned by the native host; packages do not provide a second durable runtime.
@@ -124,19 +124,19 @@ See the [parity status matrix](docs/codemode-full-parity-matrix.md).
 
 ## Provider integrations
 
-`rpi-providers` is one independently loaded package for DeepSeek, OpenRouter,
-llama.cpp and Proxy. It keeps a single native plugin entry and separate
-provider IDs, model catalogs and authentication policies. Install or upgrade
-one package; maintain vendor implementations in separate modules.
+`rpi-provider` bundles DeepSeek, OpenRouter, OpenCode Go, llama.cpp, Proxy,
+Antigravity and OpenAI Codex. One native plugin entry registers their model
+catalogs and authentication policies. The package also adds ChatGPT sign-in
+for the host’s built-in OpenAI provider.
 
 ```bash
-rpi install rpi-providers --github pi-rust/rpi-extension
+rpi install rpi-provider --github pi-rust/rpi-extension
 ```
 
-Starting with 0.1.2, this package is distributed as prebuilt archives through
-GitHub Releases. It uses `rpi-plugin-sdk` 0.6.3 with the optional `provider`
-feature and matching `rpi-ai` 0.6.3; use the rpi 0.6.3 host for this package.
-See [the package guide](packages/rpi-providers/README.md) for compatibility,
+Use the rpi 0.31.0 host. To migrate an installation of `rpi-providers`,
+uninstall the old package before installing the renamed release. Existing
+provider configuration and credentials carry over.
+See [the package guide](packages/rpi-provider/README.md) for compatibility,
 source linking, migration and tests.
 
 ## Web workspace (rpi-web)
@@ -176,13 +176,11 @@ does not share the live Agent session that loaded the extension. The
 host.
 
 `rpi-extcore` is also published as a reusable crates.io library. Applications
-can depend on the compatible minor line with `rpi-extcore = "0.1"`; it requires
-Rust 1.78+ and a compatible native `rpi --mode rpc` executable at runtime. See
+can use `rpi-extcore = "0.2"` with Rust 1.88 or newer and a compatible native
+`rpi --mode rpc` executable at runtime. See
 [rpi-extcore](packages/rpi-extcore/README.md), [rpi-httpcore](packages/rpi-httpcore/README.md) and the [architecture contract](docs/architecture/extension-core.md). The new packages are ordinary Rust libraries; existing extension installation and startup commands remain the same.
 
 For frontend work, the local hot-reload topology (development worktree, production checkout, ports, launchd services and the deploy helper) is documented in [the Web hot-reload guide](docs/web-hot-reload.md).
-
-For frontend work, the local hot-reload topology (dev HMR page, production page, ports, launchd services and the deploy helper) is documented in [the Web hot-reload guide](docs/web-hot-reload.md).
 
 ## MCP server
 
@@ -274,12 +272,12 @@ commands; Python 3 is required for the ACP integration tests. The `rpi` host
 must already be installed and configured to run the extensions.
 
 ```powershell
-cargo build -p rpi-providers --locked
+cargo build -p rpi-provider --locked
 cargo test --workspace --locked
 task install
 ```
 
-Build `rpi-providers` before running its integration tests, which load the
+Build `rpi-provider` before running its integration tests, which load the
 actual native library.
 
 `task install` builds the workspace and copies catalog extensions to
@@ -300,13 +298,11 @@ rpi install rpi-todo --github pi-rust/rpi-extension
 rpi install rpi-todo --github pi-rust/rpi-extension --version 0.3.4
 ```
 
-For GitHub prebuilt installation, select this repository explicitly, because
-the crates.io metadata of these packages still points at the upstream
-repository:
+To install GitHub prebuilt archives from this repository, specify `--github`:
 
 ```powershell
 rpi install rpi-ui-adapter --github pi-rust/rpi-extension
-rpi install rpi-providers --github pi-rust/rpi-extension
+rpi install rpi-provider --github pi-rust/rpi-extension
 rpi update
 ```
 
@@ -332,10 +328,8 @@ cd .\rpi-packages-windows-x86_64
 .\rpi-package-install.exe install --source-dir .
 ```
 
-Developers can instead clone this repository and run `task install`. Most
-extensions use the published `rpi-plugin-sdk` 0.3.20 pinned in the workspace;
-`rpi-providers` independently pins the published SDK and core dependencies to
-0.6.3, enabling `provider` only for that package. A sibling `pi-rust` checkout
+Developers can instead clone this repository and run `task install`.
+`rpi-provider` enables the workspace SDK’s `provider` feature. A sibling `pi-rust` checkout
 is not needed for the workspace build. Linux builds with voice support also need native audio
 and TLS development libraries (`libasound2-dev`, `libssl-dev` and `pkg-config`
 on Ubuntu).
@@ -380,8 +374,10 @@ synchronizes `catalog/packages.json`, tests the workspace, dry-runs
 request, publishes the crates and creates the `<package>-v<version>` tags and
 GitHub Releases. The workflow then builds the cross-platform assets.
 
-- The `mode` input defaults to `dry-run`, which performs every step except
-  `release-plz release`, so the pipeline is verifiable without uploading.
+- The `mode` input defaults to `dry-run`. It generates candidate versions and
+  changelogs in the runner checkout, tests the workspace and checks crate
+  packaging. Version PRs, crate publication, release tags and cross-platform
+  asset workflows require `publish`.
 - Publishing needs the `CARGO_REGISTRY_TOKEN` repository secret with permission
   for every crate in the workspace.
 - Versions already on crates.io are skipped; only unpublished changes release.

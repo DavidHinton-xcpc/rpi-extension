@@ -23,6 +23,11 @@ flowchart TD
 - **rpi-acp** owns ACP JSON-RPC, capabilities, content conversion, stopReason mapping, tool/diff/plan formatting, client request tasks and Zed/terminal-auth integration. Client request tasks belong here because they manage ACP transport resources; native run, text and answer semantics belong to the core.
 - **rpi-web** owns Vite/React resources, `build.rs` embedding, frontend routes, Web configuration and native-extension/standalone entrypoints. The extracted core and HTTP code link into its existing extension library; users do not install additional extension libraries.
 
+`rpi-stdio` supplies cancellable inherited stdout and byte-write timeouts to
+stdio adapters. ACP and MCP own framing, queues, timeout policy and connection
+cleanup. Native child lifetime and run settlement remain owned by extcore.
+The Windows pipe calls are isolated inside the byte transport crate.
+
 ## Reusable MCP foundation
 
 `rpi-mcp-adapter -> rpi-mcp-core` remains the reusable-library boundary;
@@ -78,8 +83,9 @@ is not part of `rpi-mcp-core` and must not add server policy there:
   stdout line corrupts the MCP session rather than merely adding noise.
 - Bounds are adapter policy: a 16 MiB frame ceiling, at most 16 concurrent
   `tools/call` requests, 64 queued outbound frames and a 256 KiB tool-result text
-  ceiling. Closing stdin drains already-dispatched calls (bounded by 600 s);
-  `SessionShutdown` or an I/O error aborts them.
+  ceiling. Closing stdin drains already-dispatched calls for up to 600 s.
+  A write idle for 30 s while input is open, or for 2 s after EOF, ends the
+  connection. `SessionShutdown` or an I/O error aborts calls and output.
 - The adapter maps answerable native `ui_dialog_request` events to
   `elicitation/create` for clients that advertise elicitation. Core validates
   the answer against the native dialog. Unsupported, declined or expired
@@ -231,13 +237,76 @@ installed-extension qualification, Unix native execution or deployment.
 - Keep ACP v1 initialization, capability negotiation, history replay, permissions/questions, model configuration, error categories and Zed registration.
 - Keep existing Web and ACP transcript/metadata locations. The native host owns transcripts; supplemental indexes and timings do not replace them.
 - Use validated native ready frames in both adapters. Offline peers now advertise the same handshake as the real host.
+- Create, ordinary reopen, fork and clone wait for lifecycle admission in the
+  request future. Cancellation while queued releases the request and any
+  reserved capacity. After admission, the service retains completion and
+  cleanup across request cancellation.
+- Service shutdown closes session admission before waiting for the lifecycle
+  lock. Create, reopen, fork, clone and area attachment recheck admission with
+  the registry write lock before publishing a newly prepared host. A refused
+  candidate is stopped or detached, and native retains ownership of transcript
+  files created during startup.
+- Registry writes open the parent directory on Unix before staging metadata.
+  The writer flushes its temporary file and publishes it by atomic rename.
+  Rename releases ownership of the temporary pathname. On Unix, the writer
+  then syncs the same directory handle.
+- Optional automatic session naming is bound to the native host that accepted
+  the prompt or settled the compaction. Host closure discards queued work and
+  cancels active generation. Results are stored only while the original host
+  is still current. On service shutdown, the service waits for active naming
+  work to finish cleanup before returning. The native naming worker owns its
+  child and piped I/O through completion, timeout and cancellation.
+- Automatic naming keeps up to 16 jobs, including at most two active workers.
+  Each live host can queue one job per session. A replacement may queue its
+  own job while the previous host's job finishes cancellation.
+  A queued prompt retains up to 2,000 characters and a truncation marker.
+  When capacity is reached, the session keeps its existing or fallback title.
+- The turn-end watcher remembers its live session's transcript location for
+  compaction naming. It checks the native header of the opened file before
+  reading the bounded tail and resolves the location again when validation fails.
+  A user-assigned title bypasses the compaction probe.
+- Naming resolves compaction context from the parent chain of the live native
+  leaf. Without a verified compaction, a fork or clone uses up to four user
+  previews from its branch when the bounded tail confirms native copied those
+  entries.
+- Settlement naming retains up to 4,000 summary characters and a truncation
+  marker per job. It asks native for the last user request at the compaction
+  entry. Native verifies that this entry remains on the selected branch, so a
+  later user request cannot change the naming input.
+  A live settlement watcher remembers its own last used compaction ID.
 - Acceptance acknowledges a command; `agent_end` does not complete a run. `agent_settled` determines the outcome. Reconcile cumulative/final text snapshots before responding to clients.
+- Prompt-based naming anchors use a successful native acknowledgement. A
+  rejected prompt leaves the first naming opportunity available. A registry
+  write failure after acceptance leaves the native command response intact.
+  Explicit and generated titles for attached native Areas live in the current
+  service registry in memory. The persisted registry contains standalone sessions.
 - Subscribe before sending an operation whose events you need, or before
   taking a replay boundary. Core publishes the projected state, replay entry
   and live event in sequence order after acquiring both guards. Cancellation
   while waiting for either guard leaves the cursor unchanged. Reconnects read
   the retained bounds and copy only entries newer than the requested cursor.
-  A gap remains an explicit resync condition.
+  A gap remains an explicit resync condition. Once a transcript snapshot has
+  read its native replies and replay boundary, assembly moves their owned
+  message, history and event payloads into the response.
+- A saved-session preview checks native support before starting the reader.
+  On Unix it reuses the last successful check for the same absolute native
+  binary and project until the executable changes. Script wrappers and
+  binaries resolved through PATH still probe on each preview.
+- The service observer persists the latest authoritative settlement timestamp
+  from a dedicated coalescing watch. It reads the retained value when it starts
+  and persists the final value before releasing its subscription at closure.
+  Service shutdown flushes observations still awaiting a registry write and
+  retries the latest observation per session retained after a write failure.
+- Run timing requests wait for reader capacity before acquiring session
+  lifecycle admission. The blocking read owns its slot through completion.
+  Session lifecycle admission covers routing and revalidation around the scan.
+  A changed session source invalidates the result and its cursor. Scans for
+  different native transcript roots maintain independent cursors.
+  Both include retired hosts that have left the live session map.
+  The Local Host socket stays readable after its write half closes. Core
+  correlates and publishes authoritative settlements received during this
+  drain before publishing `host_closed`.
+  The service owns the live session and native host.
 - Preserve request-ID isolation, bounded queues, timeouts and cancellation
   cleanup.
 

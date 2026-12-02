@@ -11,6 +11,7 @@ import {
   useState,
   type FormEvent,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type ReactNode,
 } from "react";
 import {
@@ -76,10 +77,17 @@ import {
   writeSessionRuntimePreference,
   type SessionRuntimeChoice,
 } from "./sessionRuntimePreference";
+import { rememberConnectionError } from "./connectionErrors";
 import {
-  MAX_SESSION_AUTO_ARCHIVE_DAYS,
-  MIN_SESSION_AUTO_ARCHIVE_DAYS,
+  FOOTER_METRICS,
+  normalizeFooterMetrics,
+  readFooterMetricPreference,
+  writeFooterMetricPreference,
+  type FooterMetricPreference,
+} from "./footerMetrics";
+import {
   normalizeSessionAutoArchiveDays,
+  sessionAutoArchiveOptions,
   readSessionAutoArchivePreference,
   staleSessionIds,
   writeSessionAutoArchivePreference,
@@ -91,6 +99,7 @@ import { useHistoricalMessages } from "./useHistoricalMessages";
 import { AskCard } from "./AskCard";
 import { askInfo, isAskTool } from "./ask";
 import { DelegationCard } from "./DelegationCard";
+import { latestMessageStats, messageContext } from "./messageStats";
 import {
   delegationInfo,
   isDelegationTool,
@@ -109,6 +118,7 @@ import {
   type StopRunResult,
   type AuthProviderStatus,
   type Capabilities,
+  type ContextUsage,
   type HistoryResponse,
   type ModelDescriptor,
   type Project,
@@ -187,6 +197,7 @@ import {
   shellCommand,
   shellOutput,
   planInfo,
+  isPlanTool,
   todoInfo,
   editInfo,
   isMarkdownText,
@@ -562,18 +573,6 @@ function normalizeRuntimeStats(value: unknown): RuntimeState["stats"] {
   return record as unknown as RuntimeState["stats"];
 }
 
-function usageNumber(value: unknown, keys: string[]): number {
-  if (!value || typeof value !== "object") return 0;
-  const record = value as Record<string, unknown>;
-  for (const key of keys) {
-    const candidate = record[key];
-    if (typeof candidate === "number" && Number.isFinite(candidate)) {
-      return candidate;
-    }
-  }
-  return 0;
-}
-
 function inputTokenCount(stats: RuntimeState["stats"]) {
   const input = statNumber(stats, ["inputTokens", "input", "promptTokens"]);
   if (input != null) return input;
@@ -627,38 +626,6 @@ function cacheHitRatio(stats: RuntimeState["stats"]): number | null {
   const input = inputTokenCount(stats);
   const total = uncached != null ? cached + uncached : (input ?? 0);
   return total > 0 ? cached / total : null;
-}
-
-/** Native message usage keeps cache reads/writes separate from uncached input. */
-function latestMessageStats(messages: unknown[]): RuntimeState["stats"] {
-  for (const message of [...messages].reverse()) {
-    if (!message || typeof message !== "object") continue;
-    if (roleOf(message) !== "assistant") continue;
-    const usage = (message as Record<string, unknown>).usage;
-    const input = usageNumber(usage, ["input", "inputTokens", "promptTokens"]);
-    const output = usageNumber(usage, [
-      "output",
-      "outputTokens",
-      "completionTokens",
-    ]);
-    const cached = usageNumber(usage, ["cacheRead", "cachedTokens"]);
-    const written = usageNumber(usage, ["cacheWrite"]);
-    const total =
-      usageNumber(usage, ["totalTokens"]) || input + output + cached + written;
-    if (total <= 0) continue;
-    const cost = (usage as Record<string, unknown>).cost;
-    return {
-      messageCount: 1,
-      inputTokens: input + cached + written,
-      outputTokens: output,
-      cachedTokens: cached,
-      uncachedTokens: input + written,
-      totalTokens: total,
-      cacheHitRatio: null,
-      costTotal: typeof cost === "number" ? cost : usageNumber(cost, ["total"]),
-    };
-  }
-  return null;
 }
 
 /** One line of a provider error, for a transcript row. */
@@ -857,6 +824,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autoArchive, setAutoArchive] = useState<SessionAutoArchivePreference>(
     readSessionAutoArchivePreference,
+  );
+  const [footerMetrics, setFooterMetrics] = useState<FooterMetricPreference>(
+    readFooterMetricPreference,
   );
   const [autoUpdate, setAutoUpdate] = useState(readAutoUpdatePreference);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
@@ -1167,7 +1137,8 @@ export default function App() {
     rows: Row[];
   } | null>(null);
   const visiblePreview =
-    previewRows?.sessionId === sessionId &&
+    previewRows !== null &&
+    previewRows.sessionId === sessionId &&
     previewRows.navigation === navigationRevision.current
       ? previewRows.rows
       : null;
@@ -1281,6 +1252,11 @@ export default function App() {
   );
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
+  // Bytes accepted so far for the file currently on the wire. `null` while no
+  // batch is in flight, so the composer shows no progress bar at rest.
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const dropDepth = useRef(0);
   const uploadQueue = useRef<Promise<void>>(Promise.resolve());
   const uploadScope = useRef<{
     sessionId: string;
@@ -1301,6 +1277,7 @@ export default function App() {
   const hostClosedRef = useRef(false);
   const [loadingSession, setLoadingSession] = useState(false);
   const [sessionHydrated, setSessionHydrated] = useState(false);
+  const [runtimeRestorePending, setRuntimeRestorePending] = useState(false);
   const [runActive, setRunActive] = useState(false);
   const [error, setError] = useState("");
   const [connectionFailed, setConnectionFailed] = useState(false);
@@ -1653,6 +1630,25 @@ export default function App() {
   const [forkPending, setForkPending] = useState(false);
   const forkInFlight = useRef(false);
   const [models, setModels] = useState<ModelDescriptor[]>([]);
+  const activeModel = useMemo(
+    () =>
+      runtime?.modelId
+        ? models.find(
+            (entry) =>
+              entry.id === runtime.modelId &&
+              entry.provider === runtime.provider,
+          )
+        : undefined,
+    [models, runtime?.modelId, runtime?.provider],
+  );
+  // Hosts without a native context estimate still expose per-message usage:
+  // derive the readout from the last assistant message instead of showing "—".
+  const displayContext =
+    runtime?.context ??
+    messageContext(
+      messageStats?.sessionId === sessionId ? messageStats.stats : null,
+      activeModel?.contextWindow ?? null,
+    );
   const [levels, setLevels] = useState<string[]>([]);
   const [modelPending, setModelPending] = useState(false);
   const [, setModelPreferenceRevision] = useState(0);
@@ -1789,8 +1785,10 @@ export default function App() {
   // restarts with CLI defaults, so compare the freshly read state against the
   // remembered choice and re-apply what drifted. Failures keep the session
   // reachable and latch a banner; the preference is kept for the next entry.
-  const restoreSessionRuntime = async (session: string) => {
-    const remembered = readSessionRuntimePreference(session);
+  const restoreSessionRuntime = async (
+    session: string,
+    remembered: SessionRuntimeChoice | null,
+  ) => {
     if (!session || !remembered) return;
     if (
       !capabilities?.supportedCommands?.includes("get_state") ||
@@ -2113,6 +2111,7 @@ export default function App() {
     uploadScope.current = scope;
     uploadQueue.current = Promise.resolve();
     setUploading(false);
+    setUploadProgress(null);
     setAttachments([]);
     return () => {
       scope.controller.abort();
@@ -2250,6 +2249,7 @@ export default function App() {
   // the only way to queue a follow-up from the same field.
   const composerDraftReady = draft.trim().length > 0 || attachments.length > 0;
   const composerRunningSend = composerAbort && composerDraftReady;
+  const composerStopping = composerAbort && !composerRunningSend;
   const composerContinue =
     liveReady &&
     !busy &&
@@ -2576,6 +2576,7 @@ export default function App() {
           dialogRequests.current.clear();
           activeDialogId.current = "";
           hostClosedRef.current = true;
+          source.current?.close();
           setStatus("closed");
           setDialog(null);
           break;
@@ -3016,6 +3017,9 @@ export default function App() {
     writeSessionAutoArchivePreference(autoArchive);
   }, [autoArchive]);
   useEffect(() => {
+    writeFooterMetricPreference(footerMetrics);
+  }, [footerMetrics]);
+  useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (
         !authChecked ||
@@ -3279,6 +3283,8 @@ export default function App() {
     diagnosticsRevision.current++;
     diagnosticsAbort.current?.abort();
     setSessionHydrated(false);
+    const rememberedRuntime = readSessionRuntimePreference(sessionId);
+    setRuntimeRestorePending(Boolean(rememberedRuntime));
     dialogRequests.current.clear();
     dialogEventSeq.current = 0;
     activeDialogId.current = "";
@@ -3364,38 +3370,17 @@ export default function App() {
     let stream: EventSource | null = null;
     let refreshingTranscript = false;
     let bufferedEvents: MessageEvent[] = [];
-    const reportConnectionError = async (message: string) => {
+    const reportConnectionError = (message: string) => {
+      if (!isCurrent()) return;
+      setStatus("error");
+      setLoadingSession(false);
+      setConnectionFailed(true);
       const identity = JSON.stringify([sessionId, message]);
-      // Persist only the fingerprint. Backend errors can contain local details.
-      const digest = await crypto.subtle
-        ?.digest("SHA-256", new TextEncoder().encode(identity))
-        .catch(() => null);
-      const storageKey = digest
-        ? `rpi-web-connection-error:${btoa(String.fromCharCode(...new Uint8Array(digest)))}`
-        : undefined;
-      const show = () => {
-        if (!isCurrent()) return;
-        setStatus("error");
-        setLoadingSession(false);
-        setConnectionFailed(true);
-        if (reportedConnectionErrors.current.has(identity)) return;
-        reportedConnectionErrors.current.add(identity);
-        if (storageKey) {
-          try {
-            if (localStorage.getItem(storageKey)) return;
-            localStorage.setItem(storageKey, "1");
-          } catch {
-            // The in-memory record still covers retries in this page.
-          }
-        }
-        setConnectionError(message);
-      };
-      if (storageKey && navigator.locks) {
-        // Two tabs can observe the same failure before either has recorded it.
-        await navigator.locks.request(storageKey, show).catch(show);
-      } else {
-        show();
-      }
+      if (reportedConnectionErrors.current.has(identity)) return;
+      reportedConnectionErrors.current.add(identity);
+      // Only a digest is persisted; the text itself stays in memory.
+      if (!rememberConnectionError(sessionId, message)) return;
+      setConnectionError(message);
     };
     const failConnection = (cause: unknown) => {
       if (!isCurrent()) return;
@@ -3407,7 +3392,7 @@ export default function App() {
         return;
       }
       stream?.close();
-      void reportConnectionError(errorText(cause));
+      reportConnectionError(errorText(cause));
     };
     const restoreSnapshotStatus = (
       snapshot: Awaited<ReturnType<typeof snapshotOf>>,
@@ -3472,6 +3457,7 @@ export default function App() {
 
     // Direct prompts are persisted by the native harness without user message
     // events. Refresh at run boundaries so every open page sees that input.
+    let connectedEpoch: string | undefined;
     const refreshTranscript = async () => {
       if (refreshingTranscript || !isCurrent()) return;
       refreshingTranscript = true;
@@ -3482,6 +3468,16 @@ export default function App() {
           signal: requests.signal,
         });
         if (!isCurrent()) return;
+        if (
+          connectedEpoch &&
+          snapshot.eventEpoch &&
+          connectedEpoch !== snapshot.eventEpoch
+        ) {
+          stream?.close();
+          bufferedEvents = [];
+          setConnectionRevision((value) => value + 1);
+          return;
+        }
         traceSnapshot(snapshot, "refresh");
         restoreSnapshotStatus(
           snapshot,
@@ -3542,16 +3538,39 @@ export default function App() {
       }
     };
 
-    const connect = (after: number) => {
+    const connect = (after: number, eventEpoch?: string) => {
+      connectedEpoch = eventEpoch;
+      const query = new URLSearchParams({ after: String(after) });
+      if (eventEpoch) query.set("eventEpoch", eventEpoch);
       const next = new EventSource(
-        `/api/v1/sessions/${sessionId}/events?after=${after}`,
+        `/api/v1/sessions/${sessionId}/events?${query}`,
       );
       stream = next;
       source.current = next;
       let rearmPending = false;
-      next.addEventListener("resync_required", () => {
-        next.close();
-        if (isCurrent()) setConnectionRevision((value) => value + 1);
+      const stopTerminalReads = () => {
+        bufferedEvents = [];
+        requests.abort();
+      };
+      next.addEventListener("resync_required", (raw) => {
+        if (!isCurrent()) return;
+        let terminal = false;
+        try {
+          const hint = JSON.parse((raw as MessageEvent<string>).data) as {
+            terminal?: boolean;
+          } | null;
+          terminal = hint?.terminal === true;
+        } catch {
+          // Older services may omit the recovery details.
+        }
+        if (terminal) {
+          const seq = lastSeq.current;
+          applyEvent({ type: "host_closed", seq }, seq);
+          stopTerminalReads();
+        } else {
+          next.close();
+          setConnectionRevision((value) => value + 1);
+        }
       });
       let priorStatus = "ready";
       next.onopen = () => {
@@ -3567,6 +3586,11 @@ export default function App() {
         next.addEventListener(name, (raw) => {
           if (!isCurrent()) return;
           const event = raw as MessageEvent;
+          if (name === "host_closed") {
+            handleEvent(event);
+            if (hostClosedRef.current) stopTerminalReads();
+            return;
+          }
           if (refreshingTranscript) {
             // Dialogs and delegate cards remain interactive during a slow
             // snapshot. Keep frames for ordered replay without advancing the cursor.
@@ -3699,6 +3723,7 @@ export default function App() {
       };
       let stateLoaded = false;
       let after = 0;
+      let eventEpoch: string | undefined;
       try {
         const snapshot = capabilities.supportedCommands.includes("get_messages")
           ? await snapshotOf(sessionId, {
@@ -3750,6 +3775,7 @@ export default function App() {
           restoreSnapshotStatus(snapshot);
           replaySnapshot(snapshot);
           after = snapshot.lastSeq;
+          eventEpoch = snapshot.eventEpoch;
           setSeen(snapshot.events.length);
         }
       } catch (cause) {
@@ -3759,13 +3785,15 @@ export default function App() {
       if (!isCurrent()) return;
       previewRequest.abort();
       setPreviewRows(null);
-      connect(after);
-      liveConnection.current = {
-        sessionId,
-        navigation,
-        revision: connectionRevision,
-        requests,
-      };
+      if (!hostClosedRef.current) {
+        connect(after, eventEpoch);
+        liveConnection.current = {
+          sessionId,
+          navigation,
+          revision: connectionRevision,
+          requests,
+        };
+      }
       setLoadingSession(false);
 
       // Snapshot + replay own lifecycle status. Metadata never delays first
@@ -3786,9 +3814,11 @@ export default function App() {
       // before the composer opens: a reopened native host starts on CLI
       // defaults, and prompts sent before the repair would run on them.
       try {
-        await restoreSessionRuntime(sessionId);
+        await restoreSessionRuntime(sessionId, rememberedRuntime);
       } catch {
         /* restoreSessionRuntime reports its own failures via the banner. */
+      } finally {
+        if (isCurrent()) setRuntimeRestorePending(false);
       }
       if (!isCurrent()) return;
       // Warm slash-command catalogs sequentially, only after the primary reads.
@@ -4389,6 +4419,53 @@ export default function App() {
     return /^file(?:[\\/]|$)/i.test(name);
   }
 
+  /**
+   * Whether this drag carries files rather than text or a selected row.
+   *
+   * `dragover` only exposes types, and an empty list appears while the pointer
+   * is over some browsers' drop targets, so only an explicit "Files" entry
+   * opens the drop zone. Text drags keep the textarea's native behaviour.
+   */
+  function dragHasFiles(event: ReactDragEvent): boolean {
+    const types = event.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes("Files");
+  }
+
+  function onComposerDragEnter(event: ReactDragEvent) {
+    if (!dragHasFiles(event) || visiblePreview) return;
+    event.preventDefault();
+    dropDepth.current++;
+    setDropping(true);
+  }
+
+  function onComposerDragOver(event: ReactDragEvent) {
+    if (!dragHasFiles(event) || visiblePreview) return;
+    // Preventing the default is what makes this element a valid drop target.
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  }
+
+  function onComposerDragLeave(event: ReactDragEvent) {
+    // A real `dragleave` often reports no types at all, so it cannot be gated
+    // on `dragHasFiles`: only `dragenter` decides whether a drag is ours, and
+    // this only unwinds the depth that enter/leave pairs maintain.
+    if (dropDepth.current === 0) return;
+    event.preventDefault();
+    dropDepth.current = Math.max(0, dropDepth.current - 1);
+    if (dropDepth.current === 0) setDropping(false);
+  }
+
+  function onComposerDrop(event: ReactDragEvent) {
+    if (!dragHasFiles(event)) return;
+    event.preventDefault();
+    dropDepth.current = 0;
+    setDropping(false);
+    if (visiblePreview) return;
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length) void uploadFiles(files);
+  }
+
   async function uploadFiles(files: FileList | File[] | null) {
     const batch = Array.from(files ?? []);
     const scope = uploadScope.current;
@@ -4413,12 +4490,18 @@ export default function App() {
       try {
         if (!current()) return;
         for (const file of batch) {
+          // Progress is per file: a batch reports the file now on the wire.
+          if (current()) setUploadProgress(0);
           const result = await api.upload(
             projectId,
             file,
             scope.controller.signal,
+            (sent, total) => {
+              if (current()) setUploadProgress(total > 0 ? sent / total : null);
+            },
           );
           if (!current()) return;
+          setUploadProgress(null);
           const previewUrl =
             isImageAttachment(file.name, file.type) ||
             isImageAttachment(result.name)
@@ -4435,6 +4518,7 @@ export default function App() {
         if (current()) setError(`${t("uploadFailed")}: ${errorText(cause)}`);
       } finally {
         if (current()) {
+          setUploadProgress(null);
           scope.pending--;
           setUploading(scope.pending > 0);
         }
@@ -5735,8 +5819,8 @@ export default function App() {
         <div className="stat-row">
           <span>{t("context")}</span>
           <strong>
-            {runtime?.context
-              ? `${runtime.context.percent}% / ${formatTokens(runtime.context.window)}`
+            {displayContext
+              ? `${displayContext.percent}% / ${formatTokens(displayContext.window)}`
               : "—"}
           </strong>
         </div>
@@ -6648,71 +6732,111 @@ export default function App() {
               )}
             </div>
             <div className="auto-archive-settings">
-              <div className="settings-row">
-                <div className="settings-row-label">
-                  <label htmlFor="settings-auto-archive-enabled">
-                    {language === "zh"
-                      ? "自动归档闲置会话"
-                      : "Auto-archive idle sessions"}
-                  </label>
-                  <span className="settings-row-hint">
-                    {language === "zh"
-                      ? `无交互超过设定天数后，下次打开页面时归档（${MIN_SESSION_AUTO_ARCHIVE_DAYS}-${MAX_SESSION_AUTO_ARCHIVE_DAYS} 天）`
-                      : `Archives sessions idle for the set days on next page open (${MIN_SESSION_AUTO_ARCHIVE_DAYS}-${MAX_SESSION_AUTO_ARCHIVE_DAYS} days)`}
-                  </span>
-                </div>
-                <label className="settings-switch">
-                  <input
-                    id="settings-auto-archive-enabled"
-                    type="checkbox"
-                    checked={autoArchive.enabled}
-                    onChange={(event) =>
-                      setAutoArchive((previous) => ({
-                        ...previous,
-                        enabled: event.target.checked,
-                      }))
-                    }
-                  />
-                </label>
-              </div>
-              <div
-                className={
-                  "settings-row settings-row-days" +
-                  (autoArchive.enabled ? "" : " settings-row-disabled")
-                }
-              >
+              <div className="settings-row settings-row-days">
                 <div className="settings-row-label">
                   <label htmlFor="settings-auto-archive-days">
                     {language === "zh"
-                      ? "闲置天数"
-                      : "Days without interaction"}
+                      ? "自动归档不活跃的聊天"
+                      : "Auto-archive inactive chats"}
                   </label>
+                  <span className="settings-row-hint">
+                    {language === "zh"
+                      ? "将一段时间未活动的本地聊天归档"
+                      : "Archive local chats after a period of inactivity"}
+                  </span>
                 </div>
-                <input
+                <MenuSelect
                   id="settings-auto-archive-days"
-                  className="settings-number"
-                  type="number"
-                  min={MIN_SESSION_AUTO_ARCHIVE_DAYS}
-                  max={MAX_SESSION_AUTO_ARCHIVE_DAYS}
-                  step={1}
-                  value={autoArchive.days}
-                  disabled={!autoArchive.enabled}
-                  onChange={(event) =>
+                  label={
+                    language === "zh"
+                      ? "自动归档不活跃的聊天"
+                      : "Auto-archive inactive chats"
+                  }
+                  value={
+                    autoArchive.enabled && autoArchive.days > 0
+                      ? String(
+                          normalizeSessionAutoArchiveDays(autoArchive.days),
+                        )
+                      : "never"
+                  }
+                  onChange={(value) =>
                     setAutoArchive((previous) => ({
                       ...previous,
-                      days: Number(event.target.value),
+                      enabled: value !== "never",
+                      days:
+                        value === "never"
+                          ? previous.days
+                          : normalizeSessionAutoArchiveDays(value),
                     }))
                   }
-                  onBlur={(event) => {
-                    const days = normalizeSessionAutoArchiveDays(
-                      event.target.value,
-                    );
-                    event.target.value = String(days);
-                    setAutoArchive((previous) => ({ ...previous, days }));
-                  }}
+                  options={[
+                    {
+                      value: "never",
+                      label: language === "zh" ? "永不" : "Never",
+                    },
+                    ...sessionAutoArchiveOptions(autoArchive.days).map(
+                      (days) => ({
+                        value: String(days),
+                        label:
+                          language === "zh"
+                            ? `${days} 天`
+                            : `${days} day${days === 1 ? "" : "s"}`,
+                      }),
+                    ),
+                  ]}
                 />
               </div>
             </div>
+            <div className="footer-metric-settings">
+              <details className="footer-metric-collapse">
+                <summary className="settings-row footer-metric-summary">
+                  <div className="settings-row-label">
+                    <label>{t("footerMetrics")}</label>
+                    <span className="settings-row-hint">
+                      {t("footerMetricsHint")}
+                    </span>
+                  </div>
+                </summary>
+                {FOOTER_METRICS.map((metric) => (
+                  <div className="settings-row" key={metric}>
+                    <div className="settings-row-label">
+                      <label htmlFor={`settings-footer-${metric}`}>
+                        {t(
+                          metric === "cache"
+                            ? "cacheHit"
+                            : metric === "context"
+                              ? "context"
+                              : "sessionWork",
+                        )}
+                      </label>
+                    </div>
+                    <span className="settings-switch">
+                      <input
+                        id={`settings-footer-${metric}`}
+                        type="checkbox"
+                        checked={footerMetrics.includes(metric)}
+                        onChange={(event) =>
+                          setFooterMetrics((previous) =>
+                            normalizeFooterMetrics(
+                              event.target.checked
+                                ? [...previous, metric]
+                                : previous.filter((item) => item !== metric),
+                            ),
+                          )
+                        }
+                      />
+                    </span>
+                  </div>
+                ))}
+              </details>
+            </div>
+            {capabilities?.autoName !== undefined && (
+              <p className="form-hint">
+                {capabilities.autoName
+                  ? t("smartNamesHint")
+                  : t("smartNamesDisabled")}
+              </p>
+            )}
             {authRequired && (
               <button
                 type="button"
@@ -7736,7 +7860,13 @@ export default function App() {
                   </div>
                 </div>
               )}
-              <div className="composer">
+              <div
+                className={`composer${dropping ? " composer-dropping" : ""}`}
+                onDragEnter={onComposerDragEnter}
+                onDragOver={onComposerDragOver}
+                onDragLeave={onComposerDragLeave}
+                onDrop={onComposerDrop}
+              >
                 <ProjectContext
                   project={project}
                   tick={settleTick}
@@ -7766,6 +7896,27 @@ export default function App() {
                     void uploadFiles(files);
                   }}
                 />
+                {uploadProgress !== null && (
+                  <div
+                    className="composer-upload"
+                    role="progressbar"
+                    aria-label={t("uploading")}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(uploadProgress * 100)}
+                  >
+                    <span
+                      className="composer-upload-fill"
+                      style={{ width: `${Math.round(uploadProgress * 100)}%` }}
+                    />
+                  </div>
+                )}
+                {dropping && (
+                  <div className="composer-drop-hint" aria-hidden="true">
+                    <Paperclip size={14} />
+                    <span>{t("dropFilesHere")}</span>
+                  </div>
+                )}
                 {attachments.length > 0 && (
                   <div
                     className="composer-attachments"
@@ -7935,7 +8086,7 @@ export default function App() {
                       // makes long-press-for-newline impossible. The button and
                       // the desktop Enter handler both call `submit()` instead.
                       type="button"
-                      className={`send-button${composerActionPending === "stop" || (!composerActionPending && composerAbort && !composerRunningSend) ? " composer-action-stop" : composerActionPending === "continue" || (!composerActionPending && composerContinue) ? " composer-action-continue" : ""}${composerActionPending ? " composer-action-pending" : ""}`}
+                      className={`send-button${composerActionPending === "stop" || (!composerActionPending && composerStopping) ? " composer-action-stop" : composerActionPending === "continue" || (!composerActionPending && composerContinue) ? " composer-action-continue" : ""}${composerActionPending ? " composer-action-pending" : ""}`}
                       aria-label={
                         composerRunningSend
                           ? t("send")
@@ -7955,7 +8106,9 @@ export default function App() {
                               : t("send")
                       }
                       disabled={
-                        (!localSlash && !liveReady) ||
+                        (!localSlash &&
+                          (!liveReady ||
+                            (runtimeRestorePending && !composerStopping))) ||
                         (!composerAbort &&
                           ((!composerContinue &&
                             !composerRunningSend &&
@@ -7966,7 +8119,7 @@ export default function App() {
                             uploading))
                       }
                       onClick={
-                        composerAbort && !composerRunningSend
+                        composerStopping
                           ? () => void abort()
                           : () => void submit()
                       }
@@ -7985,7 +8138,7 @@ export default function App() {
                             <ArrowUp size={15} />
                           )}
                         </span>
-                      ) : composerAbort && !composerRunningSend ? (
+                      ) : composerStopping ? (
                         <span className="stop-indicator" aria-hidden="true" />
                       ) : composerContinue ? (
                         <Play size={17} aria-hidden="true" />
@@ -7997,43 +8150,59 @@ export default function App() {
                 </div>
                 <div
                   className="composer-metrics slim-metrics"
-                  aria-label={`${t("cacheHit")}, ${t("context")}, ${t("sessionWork")}`}
+                  aria-label={footerMetrics
+                    .map((metric) =>
+                      metric === "cache"
+                        ? t("cacheHit")
+                        : metric === "context"
+                          ? t("context")
+                          : t("sessionWork"),
+                    )
+                    .join(", ")}
                 >
-                  <span
-                    className="composer-metric"
-                    title={t("cacheHit")}
-                    aria-label={`${t("cacheHit")}: ${cacheHitRatio(displayStats) == null ? "—" : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}`}
-                  >
-                    <Database size={12} aria-hidden="true" />
-                    <strong>
-                      {cacheHitRatio(displayStats) == null
-                        ? "—"
-                        : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
-                    </strong>
-                  </span>
-                  <span
-                    className="composer-metric"
-                    title={`${t("context")}: ${runtime?.context ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)} (${runtime.context.percent}%)` : "—"}`}
-                    aria-label={`${t("context")}: ${runtime?.context ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)}` : "—"}`}
-                  >
-                    <Gauge size={12} aria-hidden="true" />
-                    <strong>
-                      {runtime?.context
-                        ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)}`
-                        : "—"}
-                    </strong>
-                  </span>
-                  <SessionWork
-                    key={runClockBinding}
-                    completedMs={sessionWorkMs}
-                    running={runActive && !loadingSession && !connectionFailed}
-                    startedAt={
-                      nativeRunStart?.binding === runClockBinding
-                        ? nativeRunStart.timestamp
-                        : undefined
-                    }
-                    language={language}
-                  />
+                  {footerMetrics.includes("cache") && (
+                    <span
+                      className="composer-metric"
+                      title={t("cacheHit")}
+                      aria-label={`${t("cacheHit")}: ${cacheHitRatio(displayStats) == null ? "—" : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}`}
+                    >
+                      <Database size={12} aria-hidden="true" />
+                      <strong>
+                        {cacheHitRatio(displayStats) == null
+                          ? "—"
+                          : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
+                      </strong>
+                    </span>
+                  )}
+                  {footerMetrics.includes("context") && (
+                    <span
+                      className="composer-metric"
+                      title={`${t("context")}: ${displayContext ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)} (${displayContext.percent}%)` : "—"}`}
+                      aria-label={`${t("context")}: ${displayContext ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)}` : "—"}`}
+                    >
+                      <Gauge size={12} aria-hidden="true" />
+                      <strong>
+                        {displayContext
+                          ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)}`
+                          : "—"}
+                      </strong>
+                    </span>
+                  )}
+                  {footerMetrics.includes("work") && (
+                    <SessionWork
+                      key={runClockBinding}
+                      completedMs={sessionWorkMs}
+                      running={
+                        runActive && !loadingSession && !connectionFailed
+                      }
+                      startedAt={
+                        nativeRunStart?.binding === runClockBinding
+                          ? nativeRunStart.timestamp
+                          : undefined
+                      }
+                      language={language}
+                    />
+                  )}
                   <button
                     type="button"
                     className="slim-metrics-more"
@@ -8131,6 +8300,7 @@ export default function App() {
               rows={rows}
               historyData={historyData}
               displayStats={displayStats}
+              context={displayContext}
               details={inspectorDetails}
               trace={
                 traceHidden ? null : (
@@ -8196,11 +8366,11 @@ function DialogOverlay({
     ui.kind !== "input";
   const [selected, setSelected] = useState<number[]>([]);
   const [manualAnswer, setManualAnswer] = useState(false);
-  const optionValue = (index: number) =>
-    options[index].value ??
-    options[index].permission ??
-    options[index].title ??
-    String(index);
+  // Every plugin reads a choice by its option title (`dialogs::answer` and the
+  // TUI/ACP bridges reject anything else), so `permission`/`value` stay display
+  // metadata here and never travel back as the answer.
+  const chosen = (index: number) =>
+    options[index].title ?? options[index].value ?? String(index);
   const freeform =
     Boolean(ui.allowFreeform ?? ui.freeform) || options.length === 0;
   const manual = manualAnswer && !freeform;
@@ -8208,18 +8378,16 @@ function DialogOverlay({
     selected.length > 0 || ((freeform || manual) && !!answer.trim());
   const submit = () => {
     if (!canSubmit || busy) return;
-    onSubmit(
-      structured
-        ? {
-            values: selected.length
-              ? selected.map((index) => String(optionValue(index)))
-              : [answer],
-            ...(answer.trim() && (ui.kind === "input" || comment)
-              ? { text: answer }
-              : {}),
-          }
-        : answer,
-    );
+    // `structured` only decides which extra controls appear; every dialog sends
+    // the same object the native host validates.
+    onSubmit({
+      values: selected.length
+        ? selected.map((index) => String(chosen(index)))
+        : [answer],
+      ...(answer.trim() && (ui.kind === "input" || comment)
+        ? { text: answer }
+        : {}),
+    });
   };
   return (
     <div className="dialog-backdrop" role="presentation">
@@ -8249,44 +8417,39 @@ function DialogOverlay({
         <h2 id="native-dialog-title">
           {ui.question ?? ui.message ?? t("question")}
         </h2>
+        {/* `message` carries the detail a plugin cannot put in the question:
+            the permission gate's exact command, or a confirmation summary. */}
+        {ui.message && ui.question && ui.message !== ui.question && (
+          <pre className="dialog-context">{ui.message}</pre>
+        )}
         {ui.context && <pre className="dialog-context">{ui.context}</pre>}
         {options.length > 0 && (
           <div className="dialog-options">
-            {options.map((option, index) => {
-              const value =
-                option.value ??
-                option.permission ??
-                option.title ??
-                String(index);
-              return (
-                <button
-                  type="button"
-                  key={`${option.title ?? "option"}-${index}`}
-                  disabled={busy}
-                  aria-pressed={
-                    multiple || comment ? selected.includes(index) : undefined
-                  }
-                  onClick={() => {
-                    if (multiple)
-                      setSelected((previous) =>
-                        previous.includes(index)
-                          ? previous.filter((item) => item !== index)
-                          : [...previous, index],
-                      );
-                    else if (comment) setSelected([index]);
-                    else
-                      onSubmit(
-                        structured ? { values: [String(value)] } : value,
-                      );
-                  }}
-                >
-                  <span>
-                    {option.title ?? String(value)}
-                    {option.description && <small>{option.description}</small>}
-                  </span>
-                </button>
-              );
-            })}
+            {options.map((option, index) => (
+              <button
+                type="button"
+                key={`${option.title ?? "option"}-${index}`}
+                disabled={busy}
+                aria-pressed={
+                  multiple || comment ? selected.includes(index) : undefined
+                }
+                onClick={() => {
+                  if (multiple)
+                    setSelected((previous) =>
+                      previous.includes(index)
+                        ? previous.filter((item) => item !== index)
+                        : [...previous, index],
+                    );
+                  else if (comment) setSelected([index]);
+                  else onSubmit({ values: [String(chosen(index))] });
+                }}
+              >
+                <span>
+                  {option.title ?? String(option.value)}
+                  {option.description && <small>{option.description}</small>}
+                </span>
+              </button>
+            ))}
           </div>
         )}
         {(freeform || comment || manual) && (
@@ -8847,7 +9010,7 @@ function ToolRowView({
         }
       />
     );
-  const plan = row.name === "plan" ? planInfo(row.args, row.result) : null;
+  const plan = isPlanTool(row.name) ? planInfo(row.args, row.result) : null;
   if (plan)
     return (
       <PlanCard
@@ -9709,6 +9872,7 @@ function SessionDetailsPanel({
   language,
   sessionId,
   runtime,
+  context: contextProp,
   project,
   supported,
   capabilities,
@@ -9725,6 +9889,7 @@ function SessionDetailsPanel({
   language: Language;
   sessionId: string;
   runtime: RuntimeState | null;
+  context?: ContextUsage | null;
   project: Project | null;
   supported: Set<string>;
   capabilities: Capabilities | null;
@@ -9741,7 +9906,7 @@ function SessionDetailsPanel({
   const zh = language === "zh";
   const t = (key: MessageKey, values?: Record<string, string | number>) =>
     translate(language, key, values);
-  const context = runtime?.context ?? null;
+  const context = contextProp ?? runtime?.context ?? null;
   const modelId = runtime?.modelId ?? null;
   const provider = runtime?.provider ?? null;
   const level = normalizeLevel(runtime?.thinkingLevel);

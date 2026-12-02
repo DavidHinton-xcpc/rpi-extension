@@ -4,16 +4,17 @@
 //! stderr. `tools/call` runs in its own task so a `notifications/cancelled`
 //! frame can still be read and forwarded to the native run while it is active.
 
+use futures_util::{stream, Stream, StreamExt};
 use rpi_extcore::host::{HostSession, SessionOptions};
 use rpi_extcore::process::resolve_rpi_executable;
-use rpi_extcore::run::RunOutcome;
+use rpi_extcore::run::{PromptRun, RunOutcome};
 use rpi_plugin_sdk::stdio::{InputLine, StdinLines};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::AsyncWrite;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
 
@@ -41,10 +42,14 @@ const STATE_URI: &str = "rpi://session/state";
 const TRANSCRIPT_MESSAGES: usize = 200;
 /// Approval titles reported back for one prompt.
 const MAX_DENIED_APPROVALS: usize = 8;
-/// Queued outbound frames before the writer is considered stalled.
+/// Maximum number of queued outbound frames.
 const OUTPUT_QUEUE: usize = 64;
 /// How long a closed stdin keeps waiting for already-dispatched tool calls.
-const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(600);
+const OUTPUT_TIMEOUTS: rpi_stdio::WriteTimeouts = rpi_stdio::WriteTimeouts {
+    live: Some(Duration::from_secs(30)),
+    after_eof: Duration::from_secs(2),
+};
 
 #[derive(Debug, serde::Deserialize)]
 struct Request {
@@ -100,8 +105,10 @@ pub struct McpServer {
 #[derive(Default)]
 struct ServerState {
     initialized: bool,
-    /// Request id of the tool call that currently drives the native run.
-    active: Option<ActiveCall>,
+    /// Keep the established one-prompt admission rule for MCP.
+    prompt_claimed: bool,
+    /// Dispatched tools, including requests whose tasks have not run yet.
+    pending_tools: HashMap<Value, watch::Sender<bool>>,
     /// Resource URIs this client subscribed to.
     subscribed: HashSet<String>,
     /// One session-wide watcher that turns settlements into resource updates.
@@ -109,17 +116,36 @@ struct ServerState {
     /// Whether the client advertised the `elicitation` capability.
     elicitation: bool,
     /// Agent-to-client requests awaiting their response, keyed by our id.
-    pending_client: HashMap<String, oneshot::Sender<Value>>,
+    pending_client: HashMap<Value, oneshot::Sender<Value>>,
 }
 
-struct ActiveCall {
-    key: String,
-    cancellation_requested: bool,
+struct PromptClaim<'a>(&'a Mutex<ServerState>);
+
+impl Drop for PromptClaim<'_> {
+    fn drop(&mut self) {
+        self.0.lock().expect("server state").prompt_claimed = false;
+    }
+}
+
+struct PendingToolCall {
+    server: Arc<McpServer>,
+    id: Value,
+}
+
+impl Drop for PendingToolCall {
+    fn drop(&mut self) {
+        self.server
+            .state
+            .lock()
+            .expect("server state")
+            .pending_tools
+            .remove(&self.id);
+    }
 }
 
 struct PendingClientRequest<'a> {
     state: &'a Mutex<ServerState>,
-    key: String,
+    id: Value,
 }
 
 impl Drop for PendingClientRequest<'_> {
@@ -128,7 +154,7 @@ impl Drop for PendingClientRequest<'_> {
             .lock()
             .expect("server state")
             .pending_client
-            .remove(&self.key);
+            .remove(&self.id);
     }
 }
 
@@ -210,23 +236,25 @@ impl McpServer {
         method: &str,
         params: Value,
         deadline: Duration,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
     ) -> Option<Value> {
+        if !out.supports_messages() {
+            return None;
+        }
         let id = Value::String(uuid::Uuid::new_v4().to_string());
-        let key = request_id_key(&id)?;
         let (sender, receiver) = oneshot::channel();
         self.state
             .lock()
             .expect("server state")
             .pending_client
-            .insert(key.clone(), sender);
+            .insert(id.clone(), sender);
         let _pending = PendingClientRequest {
             state: &self.state,
-            key,
+            id: id.clone(),
         };
         let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         tokio::time::timeout(deadline, async {
-            send(out, frame).await.ok()?;
+            out.send(frame).await.ok()?;
             receiver.await.ok()
         })
         .await
@@ -239,54 +267,62 @@ impl McpServer {
         let Some(id) = frame.get("id") else {
             return false;
         };
-        let Some(key) = request_id_key(id) else {
-            return false;
-        };
         let pending = self
             .state
             .lock()
             .expect("server state")
             .pending_client
-            .remove(&key);
+            .remove(id);
         pending
             .map(|sender| sender.send(frame.clone()).is_ok())
             .unwrap_or(false)
     }
 
-    /// Claim the native run for `id`, so a later cancellation can be matched.
-    fn claim(&self, id: &Value) -> bool {
-        let Some(key) = request_id_key(id) else {
-            return false;
-        };
+    fn claim_prompt(&self) -> Option<PromptClaim<'_>> {
         let mut state = self.state.lock().expect("server state");
-        if state.active.is_some() {
-            return false;
+        if state.prompt_claimed {
+            return None;
         }
-        state.active = Some(ActiveCall {
-            key,
-            cancellation_requested: false,
-        });
-        true
+        state.prompt_claimed = true;
+        Some(PromptClaim(&self.state))
     }
 
-    fn release(&self) {
-        self.state.lock().expect("server state").active = None;
+    fn register_tool_call(
+        self: &Arc<Self>,
+        id: &Value,
+    ) -> Result<(PendingToolCall, watch::Receiver<bool>), RpcError> {
+        if !matches!(id, Value::String(_) | Value::Number(_)) {
+            return Err(RpcError::invalid_request(
+                "request ID must be a string or number",
+            ));
+        }
+        let mut state = self.state.lock().expect("server state");
+        let std::collections::hash_map::Entry::Vacant(entry) =
+            state.pending_tools.entry(id.clone())
+        else {
+            return Err(RpcError::invalid_request("duplicate tool request ID"));
+        };
+        let (signal, cancelled) = watch::channel(false);
+        entry.insert(signal);
+        Ok((
+            PendingToolCall {
+                server: self.clone(),
+                id: id.clone(),
+            },
+            cancelled,
+        ))
     }
 
-    /// Record cancellation while retaining the run claim until settlement.
-    fn request_cancellation(&self, id: &Value) -> bool {
-        let Some(key) = request_id_key(id) else {
-            return false;
-        };
-        let mut state = self.state.lock().expect("server state");
-        let Some(active) = state.active.as_mut() else {
-            return false;
-        };
-        if active.key != key || active.cancellation_requested {
-            return false;
+    fn request_cancellation(&self, id: &Value) {
+        if let Some(signal) = self
+            .state
+            .lock()
+            .expect("server state")
+            .pending_tools
+            .get(id)
+        {
+            signal.send_replace(true);
         }
-        active.cancellation_requested = true;
-        true
     }
 
     /// Methods answered without owning the native run.
@@ -294,7 +330,7 @@ impl McpServer {
         self: &Arc<Self>,
         method: &str,
         params: Option<Value>,
-        out: &mpsc::Sender<Value>,
+        notifications: &ReplySink,
     ) -> Result<Value, RpcError> {
         if (method.starts_with("tools/") || method.starts_with("resources/")) && !self.initialized()
         {
@@ -316,7 +352,7 @@ impl McpServer {
             }
             "resources/list" => Ok(json!({"resources": resource_definitions()})),
             "resources/read" => self.read_resource(params).await,
-            "resources/subscribe" => self.subscribe_resource(params, out),
+            "resources/subscribe" => self.subscribe_resource(params, notifications),
             "resources/unsubscribe" => self.unsubscribe_resource(params),
             other => Err(RpcError::method_not_found(other)),
         }
@@ -372,7 +408,7 @@ impl McpServer {
     fn subscribe_resource(
         self: &Arc<Self>,
         params: Option<Value>,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
     ) -> Result<Value, RpcError> {
         let uri = resource_uri(params)?;
         if !resource_definitions()
@@ -383,14 +419,17 @@ impl McpServer {
         }
         // A single guard: re-locking here would deadlock the dispatcher.
         let mut state = self.state.lock().expect("server state");
-        state.subscribed.insert(uri);
         if state.watcher.is_none() {
+            // Register the receiver before acknowledging the subscription.
+            // An already-running native prompt can settle before the task is polled.
+            let events = self.session.subscribe();
             let server = Arc::clone(self);
             let out = out.clone();
-            state.watcher = Some(tokio::spawn(
-                async move { server.watch_settlements(out).await },
-            ));
+            state.watcher = Some(tokio::spawn(async move {
+                server.watch_settlements(events, out).await
+            }));
         }
+        state.subscribed.insert(uri);
         Ok(json!({}))
     }
 
@@ -406,35 +445,36 @@ impl McpServer {
 
     /// Notify subscribed resources whenever the native run settles, so a client
     /// re-reads the transcript instead of polling it.
-    async fn watch_settlements(self: Arc<Self>, out: mpsc::Sender<Value>) {
-        let mut events = self.session.subscribe();
+    async fn watch_settlements(
+        self: Arc<Self>,
+        mut events: broadcast::Receiver<rpi_extcore::host::BufferedEvent>,
+        out: ReplySink,
+    ) {
         loop {
             match events.recv().await {
-                Ok(event) => {
-                    if event.value["type"] != "agent_settled" {
-                        continue;
-                    }
-                    let subscribed: Vec<String> = self
-                        .state
-                        .lock()
-                        .expect("server state")
-                        .subscribed
-                        .iter()
-                        .cloned()
-                        .collect();
-                    for uri in subscribed {
-                        let notification = json!({
-                            "jsonrpc": "2.0",
-                            "method": "notifications/resources/updated",
-                            "params": {"uri": uri},
-                        });
-                        if out.send(notification).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Ok(event) if event.value["type"] == "agent_settled" => {}
+                // Lost events may include the only settlement for a run.
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Ok(_) => continue,
                 Err(broadcast::error::RecvError::Closed) => return,
+            }
+            let subscribed: Vec<String> = self
+                .state
+                .lock()
+                .expect("server state")
+                .subscribed
+                .iter()
+                .cloned()
+                .collect();
+            for uri in subscribed {
+                let notification = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/resources/updated",
+                    "params": {"uri": uri},
+                });
+                if out.send(notification).await.is_err() {
+                    return;
+                }
             }
         }
     }
@@ -443,7 +483,8 @@ impl McpServer {
         self: &Arc<Self>,
         id: &Value,
         params: Option<Value>,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
+        mut cancelled: watch::Receiver<bool>,
     ) {
         let call = match self.initialized() {
             true => parse_tool_call(params),
@@ -456,22 +497,34 @@ impl McpServer {
                 return;
             }
         };
-        if call.name == "rpi_prompt" && !self.claim(id) {
-            let _ = send(
-                out,
-                error_response(
-                    id.clone(),
-                    RpcError::new(-32603, "another tool call is already driving the agent"),
-                ),
-            )
-            .await;
-            return;
-        }
-        let tracked = call.name == "rpi_prompt";
-        let result = self.execute(call, out).await;
-        if tracked {
-            self.release();
-        }
+        let is_run = matches!(call.name.as_str(), "rpi_prompt" | "rpi_compact");
+        let was_cancelled = *cancelled.borrow();
+        let result = if was_cancelled {
+            Err(if is_run {
+                "prompt cancelled"
+            } else {
+                "tool call cancelled"
+            }
+            .into())
+        } else {
+            let _claim = if call.name == "rpi_prompt" {
+                let Some(claim) = self.claim_prompt() else {
+                    let _ = send(
+                        out,
+                        error_response(
+                            id.clone(),
+                            RpcError::new(-32603, "another tool call is already driving the agent"),
+                        ),
+                    )
+                    .await;
+                    return;
+                };
+                Some(claim)
+            } else {
+                None
+            };
+            self.execute(call, out, &mut cancelled).await
+        };
         let response = match result {
             Ok(value) => ok_response(id.clone(), tool_result(value, false)),
             Err(error) => ok_response(id.clone(), tool_result(json!({"error":error}), true)),
@@ -482,13 +535,14 @@ impl McpServer {
     async fn execute(
         self: &Arc<Self>,
         call: ToolCall,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
+        cancelled: &mut watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let arguments = call.arguments;
         match call.name.as_str() {
             "rpi_prompt" => {
                 let message = string_argument(&arguments, "message")?;
-                self.operation(Some(message), out, call.progress_token)
+                self.operation(Some(message), out, call.progress_token, cancelled)
                     .await
             }
             "rpi_state" => self.session.state().await,
@@ -512,7 +566,8 @@ impl McpServer {
                 if !self.session.supports_command("compact") {
                     return Err("native host does not support compact".into());
                 }
-                self.operation(None, out, call.progress_token).await
+                self.operation(None, out, call.progress_token, cancelled)
+                    .await
             }
             "rpi_abort" => self
                 .session
@@ -524,15 +579,13 @@ impl McpServer {
         }
     }
 
-    /// One native run (prompt or compaction), settled by acceptance plus
-    /// settlement, with progress notifications when the client sent a token.
     /// Translate a native dialog into `elicitation/create` when the client can
     /// answer one. `None` means "deny", which the caller turns into a response.
     async fn answer_dialog(
         &self,
         request_id: &str,
         event: &Value,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
     ) -> Option<Value> {
         if !self.state.lock().expect("server state").elicitation {
             return None;
@@ -586,14 +639,39 @@ impl McpServer {
     async fn operation(
         &self,
         message: Option<String>,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
         progress_token: Option<Value>,
+        cancelled: &mut watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let mut run = match message {
             Some(message) => self.session.begin_prompt(message).await?,
             None => self.session.begin_compaction(None).await?,
         };
-        let mut text = String::new();
+        let drive = self.drive_operation(&mut run, out, progress_token);
+        tokio::pin!(drive);
+        // Only the request that owns the run lease can enqueue abort, after the
+        // run command. Poll cancellation even while sending client progress.
+        tokio::select! {
+            biased;
+            result = &mut drive => result,
+            true = async { cancelled.wait_for(|flag| *flag).await.is_ok() } => {
+                if self.session.abort_run().await.is_err() {
+                    eprintln!("[rpi-mcp] failed to abort the cancelled run");
+                }
+                drive.await
+            }
+        }
+    }
+
+    /// Read progress until the native tracker observes authoritative settlement.
+    async fn drive_operation(
+        &self,
+        run: &mut PromptRun,
+        out: &ReplySink,
+        progress_token: Option<Value>,
+    ) -> Result<Value, String> {
+        let mut text = ToolText::default();
+        let progress_token = progress_token.filter(|_| out.supports_messages());
         let mut progress_chars = 0;
         let mut cancelled = false;
         let mut denied: Vec<String> = Vec::new();
@@ -606,7 +684,18 @@ impl McpServer {
                 }
                 event = run.events.recv() => event,
             };
-            let event = event.map_err(|error| format!("native event stream failed: {error}"))?;
+            let event = match event {
+                Ok(event) => event,
+                Err(error @ broadcast::error::RecvError::Lagged(_)) => {
+                    // Acceptance or settlement may be missing. Retire the host
+                    // through core while this operation still owns the run lease.
+                    self.session.terminate().await;
+                    return Err(format!(
+                        "native event stream failed: {error}; backend stopped"
+                    ));
+                }
+                Err(error) => return Err(format!("native event stream failed: {error}")),
+            };
             // A native dialog is answered through MCP `elicitation/create` when
             // the client advertised that capability; otherwise it is denied so
             // the run cannot stay pending forever.
@@ -656,7 +745,7 @@ impl McpServer {
                 let Some(chunk) = delta["text"].as_str() else {
                     continue;
                 };
-                text.push_str(chunk);
+                text.push(chunk);
                 if let Some(token) = &progress_token {
                     progress_chars += chunk.chars().count();
                     let notification = json!({
@@ -678,7 +767,7 @@ impl McpServer {
                 Ok(RunOutcome::Cancelled) => Err("prompt cancelled".into()),
                 Ok(outcome) => {
                     let mut result = json!({
-                        "text": truncate(&text, MAX_TOOL_TEXT),
+                        "text": text.finish(),
                         "outcome": format_outcome(outcome),
                     });
                     if !denied.is_empty() {
@@ -702,6 +791,13 @@ pub async fn run(
     stop: watch::Receiver<bool>,
     options: ServerOptions,
 ) -> i32 {
+    let output = match rpi_stdio::stdout() {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("[rpi-mcp] cannot open stdout: {error}");
+            return 1;
+        }
+    };
     let server = match McpServer::open(options).await {
         Ok(server) => Arc::new(server),
         Err(error) => {
@@ -709,21 +805,50 @@ pub async fn run(
             return 1;
         }
     };
-    serve(
-        server,
-        move || input.poll_line(),
-        pending,
-        stop,
-        tokio::io::stdout(),
-    )
-    .await
+    serve(server, move || input.poll_line(), pending, stop, output).await
 }
 
-/// Transport-independent dispatcher. `poll` yields one stdin line at a time and
-/// `out` receives serialized JSON-RPC frames, one per line.
+/// Where the dispatcher can send a reply and any messages preceding it.
+#[derive(Clone)]
+pub(crate) enum ReplySink {
+    Stdio(mpsc::Sender<Value>),
+    Stream(broadcast::Sender<Value>),
+    Json(broadcast::Sender<Value>),
+}
+
+impl ReplySink {
+    fn supports_messages(&self) -> bool {
+        !matches!(self, Self::Json(_))
+    }
+
+    async fn send(&self, value: Value) -> Result<(), ()> {
+        match self {
+            Self::Stdio(sender) => sender.send(value).await.map_err(|_| ()),
+            Self::Stream(sender) | Self::Json(sender) => {
+                sender.send(value).map(|_| ()).map_err(|_| ())
+            }
+        }
+    }
+}
+
+pub(crate) struct Frame {
+    pub text: String,
+    pub reply_to: Option<ReplySink>,
+}
+
+impl Frame {
+    fn stdio(text: String) -> Self {
+        Self {
+            text,
+            reply_to: None,
+        }
+    }
+}
+
+/// Serve stdio with one serialized JSON-RPC frame per line.
 pub async fn serve<W, F>(
     server: Arc<McpServer>,
-    mut poll: F,
+    poll: F,
     pending: Option<String>,
     mut stop: watch::Receiver<bool>,
     out: W,
@@ -732,41 +857,141 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     F: FnMut() -> std::io::Result<InputLine>,
 {
-    let (sender, receiver) = mpsc::channel::<Value>(OUTPUT_QUEUE);
-    let writer = tokio::spawn(writer_task(out, receiver));
-    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
-    let mut calls: JoinSet<()> = JoinSet::new();
-    let mut pending = pending;
-    let mut code = 0;
-    // A half-closed client (`echo ... | server`) still reads stdout, so EOF
-    // drains in-flight calls; an explicit stop or an I/O error aborts them.
-    let mut eof = false;
+    let (sender, receiver) = mpsc::channel(OUTPUT_QUEUE);
+    let (input_eof, eof_rx) = watch::channel(false);
+    let mut writer = tokio::spawn(writer_task(out, receiver, eof_rx));
+    let input = stream::unfold((poll, pending), |(mut poll, mut pending)| async move {
+        let frame = next_stdio_frame(&mut pending, &mut poll)
+            .await
+            .transpose()?;
+        Some((frame, (poll, pending)))
+    });
+    futures_util::pin_mut!(input);
+    let stdio = ReplySink::Stdio(sender.clone());
+    let mut calls = JoinSet::new();
+    let input_end = tokio::select! {
+        biased;
+        _ = stopped(&mut stop) => InputEnd::Stopped,
+        _ = sender.closed() => InputEnd::Failed,
+        end = dispatch_input(&server, &stdio, &mut calls, &mut input) => end,
+    };
+    let mut code = i32::from(input_end == InputEnd::Failed);
+    let mut drain_output = input_end == InputEnd::Eof;
 
+    // EOF preserves already-dispatched results for clients still reading.
+    // Neither a stalled output queue nor an explicit stop holds up cleanup.
+    if drain_output {
+        input_eof.send_replace(true);
+        let drain = async { while calls.join_next().await.is_some() {} };
+        tokio::select! {
+            biased;
+            _ = stopped(&mut stop) => drain_output = false,
+            _ = sender.closed() => {},
+            result = tokio::time::timeout(DRAIN_TIMEOUT, drain) => {
+                if result.is_err() {
+                    eprintln!("[rpi-mcp] in-flight calls did not settle; aborting them");
+                }
+            }
+        }
+    }
+    if !drain_output {
+        writer.abort();
+    }
+    close_dispatcher(&server, &mut calls).await;
+    drop(stdio);
+    drop(sender);
+
+    let written = if drain_output {
+        tokio::select! {
+            result = &mut writer => result,
+            _ = stopped(&mut stop) => {
+                writer.abort();
+                writer.await
+            }
+        }
+    } else {
+        writer.await
+    };
+    match written {
+        Ok(Err(error)) => {
+            eprintln!("[rpi-mcp] stdout write failed: {error}");
+            code = 1;
+        }
+        Err(error) if !error.is_cancelled() => {
+            eprintln!("[rpi-mcp] stdout task failed: {error}");
+            code = 1;
+        }
+        _ => {}
+    }
+    code
+}
+
+/// Dispatch frames supplied by a channel transport.
+pub(crate) async fn serve_frames(
+    server: Arc<McpServer>,
+    inbound: mpsc::Receiver<Frame>,
+    mut stop: watch::Receiver<bool>,
+    session_out: ReplySink,
+) {
+    let input = stream::unfold(inbound, |mut inbound| async move {
+        let frame = inbound.recv().await?;
+        Some((Ok(frame), inbound))
+    });
+    futures_util::pin_mut!(input);
+    let mut calls = JoinSet::new();
+    tokio::select! {
+        biased;
+        _ = stopped(&mut stop) => {}
+        _ = dispatch_input(&server, &session_out, &mut calls, &mut input) => {}
+    }
+    close_dispatcher(&server, &mut calls).await;
+}
+
+async fn close_dispatcher(server: &McpServer, calls: &mut JoinSet<()>) {
+    calls.shutdown().await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), server.session.abort_run()).await;
+    server.close().await;
+}
+
+#[derive(PartialEq, Eq)]
+enum InputEnd {
+    Eof,
+    Stopped,
+    Failed,
+}
+
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopped| *stopped).await;
+}
+
+async fn dispatch_input(
+    server: &Arc<McpServer>,
+    session_out: &ReplySink,
+    calls: &mut JoinSet<()>,
+    input: &mut (impl Stream<Item = std::io::Result<Frame>> + Unpin),
+) -> InputEnd {
+    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
     loop {
         while calls.try_join_next().is_some() {}
-        if *stop.borrow() {
-            break;
-        }
-        let line = match next_line(&mut pending, &mut poll, &mut stop).await {
-            Ok(Some(line)) => line,
-            Ok(None) => {
-                eof = !*stop.borrow();
-                break;
-            }
-            Err(error) => {
+        let Frame {
+            text: line,
+            reply_to,
+        } = match input.next().await {
+            Some(Ok(frame)) => frame,
+            None => return InputEnd::Eof,
+            Some(Err(error)) => {
                 eprintln!("[rpi-mcp] stdin error: {error}");
-                code = 1;
-                break;
+                return InputEnd::Failed;
             }
         };
+        let sender = reply_to.as_ref().unwrap_or(session_out);
         if line.len() > MAX_FRAME {
             let response = error_response(
                 Value::Null,
                 RpcError::new(-32600, format!("frame exceeds the {MAX_FRAME} byte limit")),
             );
-            if send(&sender, response).await.is_err() {
-                code = 1;
-                break;
+            if send(sender, response).await.is_err() {
+                return InputEnd::Failed;
             }
             continue;
         }
@@ -787,9 +1012,8 @@ where
                     "id": Value::Null,
                     "error": RpcError::parse_error(&error),
                 });
-                if send(&sender, response).await.is_err() {
-                    code = 1;
-                    break;
+                if send(sender, response).await.is_err() {
+                    return InputEnd::Failed;
                 }
                 continue;
             }
@@ -802,9 +1026,8 @@ where
             if let Some(id) = request.id {
                 let response =
                     error_response(id, RpcError::invalid_request("jsonrpc must be \"2.0\""));
-                if send(&sender, response).await.is_err() {
-                    code = 1;
-                    break;
+                if send(sender, response).await.is_err() {
+                    return InputEnd::Failed;
                 }
             }
             continue;
@@ -817,12 +1040,8 @@ where
                     .params
                     .as_ref()
                     .and_then(|params| params.get("requestId"))
-                    .filter(|value| server.request_cancellation(value))
                 {
-                    let _ = target;
-                    if server.session.abort_run().await.is_err() {
-                        eprintln!("[rpi-mcp] failed to abort the cancelled run");
-                    }
+                    server.request_cancellation(target);
                 }
             }
             continue;
@@ -834,98 +1053,83 @@ where
                 Err(_) => {
                     let response =
                         error_response(id, RpcError::new(-32603, "too many concurrent tool calls"));
-                    if send(&sender, response).await.is_err() {
-                        code = 1;
-                        break;
+                    if send(sender, response).await.is_err() {
+                        return InputEnd::Failed;
                     }
                     continue;
                 }
             };
-            let server = Arc::clone(&server);
+            let (registration, cancelled) = match server.register_tool_call(&id) {
+                Ok(request) => request,
+                Err(error) => {
+                    if send(sender, error_response(id, error)).await.is_err() {
+                        return InputEnd::Failed;
+                    }
+                    continue;
+                }
+            };
             let sender = sender.clone();
             calls.spawn(async move {
                 let _permit = permit;
-                server.call_tool(&id, request.params, &sender).await;
+                registration
+                    .server
+                    .call_tool(&id, request.params, &sender, cancelled)
+                    .await;
             });
             continue;
         }
 
         let response = match server
-            .handle_request(&request.method, request.params, &sender)
+            .handle_request(&request.method, request.params, session_out)
             .await
         {
             Ok(result) => ok_response(id, result),
             Err(error) => error_response(id, error),
         };
-        if send(&sender, response).await.is_err() {
-            code = 1;
-            break;
+        if send(sender, response).await.is_err() {
+            return InputEnd::Failed;
         }
     }
-
-    // Cancellation is the resource owner's job: settle or drop in-flight calls,
-    // then the native session, then the writer.
-    if eof {
-        let drain = async { while calls.join_next().await.is_some() {} };
-        if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
-            eprintln!("[rpi-mcp] in-flight calls did not settle; aborting them");
-            calls.shutdown().await;
-        }
-    } else {
-        calls.shutdown().await;
-    }
-    let _ = server.session.abort_run().await;
-    server.close().await;
-    drop(sender);
-    if writer.await.map(|written| !written).unwrap_or(true) {
-        code = 1;
-    }
-    code
 }
 
 async fn writer_task<W: AsyncWrite + Unpin>(
     mut out: W,
     mut receiver: mpsc::Receiver<Value>,
-) -> bool {
+    mut input_eof: watch::Receiver<bool>,
+) -> std::io::Result<()> {
     while let Some(value) = receiver.recv().await {
         let mut line = value.to_string();
         line.push('\n');
-        if out.write_all(line.as_bytes()).await.is_err() || out.flush().await.is_err() {
-            return false;
-        }
+        rpi_stdio::write_frame(&mut out, line.as_bytes(), &mut input_eof, OUTPUT_TIMEOUTS).await?;
     }
-    true
+    Ok(())
 }
 
-/// Queue one outbound frame. `Err` means the client is gone.
-async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<(), ()> {
-    out.send(value).await.map_err(|_| ())
+/// Queue one outbound frame. A lost stdio reader stops the dispatcher.
+async fn send(out: &ReplySink, value: Value) -> Result<(), ()> {
+    let result = out.send(value).await;
+    if matches!(out, ReplySink::Stdio(_)) {
+        return result;
+    }
+    // Other requests can still use the dispatcher after one reader disconnects.
+    Ok(())
 }
 
-async fn next_line<F>(
+async fn next_stdio_frame<F>(
     pending: &mut Option<String>,
     poll: &mut F,
-    stop: &mut watch::Receiver<bool>,
-) -> std::io::Result<Option<String>>
+) -> std::io::Result<Option<Frame>>
 where
     F: FnMut() -> std::io::Result<InputLine>,
 {
     loop {
         if let Some(line) = pending.take() {
-            return Ok(Some(line));
+            return Ok(Some(Frame::stdio(line)));
         }
         match poll()? {
-            InputLine::Line(line) => return Ok(Some(line)),
+            InputLine::Line(line) => return Ok(Some(Frame::stdio(line))),
             InputLine::Eof => return Ok(None),
-            InputLine::Pending => {
-                tokio::select! {
-                    _ = stop.changed() => {}
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
-                }
-                if *stop.borrow() {
-                    return Ok(None);
-                }
-            }
+            InputLine::Pending => tokio::time::sleep(Duration::from_millis(5)).await,
         }
     }
 }
@@ -977,23 +1181,48 @@ fn string_argument(arguments: &Map<String, Value>, key: &str) -> Result<String, 
         .ok_or_else(|| format!("{key} must be a non-empty string"))
 }
 
-fn request_id_key(value: &Value) -> Option<String> {
-    match value {
-        Value::String(value) if !value.is_empty() => Some(value.clone()),
-        Value::Number(value) => Some(value.to_string()),
-        _ => None,
+const TRUNCATED_TEXT_SUFFIX: &str = "\n[truncated]";
+
+/// Retain the same UTF-8 prefix as truncating the complete MCP reply at settlement.
+#[derive(Default)]
+struct ToolText {
+    prefix: String,
+    truncated: bool,
+}
+
+impl ToolText {
+    fn push(&mut self, chunk: &str) {
+        if self.truncated {
+            return;
+        }
+        let keep = text_prefix(chunk, MAX_TOOL_TEXT - self.prefix.len());
+        self.prefix.push_str(keep);
+        // Once a character falls outside the prefix, later chunks cannot fill
+        // the remaining bytes without changing what the client sees.
+        self.truncated = keep.len() < chunk.len();
     }
+
+    fn finish(mut self) -> String {
+        if self.truncated {
+            self.prefix.push_str(TRUNCATED_TEXT_SUFFIX);
+        }
+        self.prefix
+    }
+}
+
+fn text_prefix(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 fn truncate(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
     }
-    let mut end = limit;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n[truncated]", &text[..end])
+    format!("{}{TRUNCATED_TEXT_SUFFIX}", text_prefix(text, limit))
 }
 
 fn ok_response(id: Value, result: Value) -> Value {
@@ -1288,12 +1517,106 @@ mod tests {
         assert_eq!(call.progress_token, Some(json!("p1")));
     }
 
-    #[test]
-    fn request_ids_normalize_for_cancellation_matching() {
-        assert_eq!(request_id_key(&json!(7)), Some("7".into()));
-        assert_eq!(request_id_key(&json!("abc")), Some("abc".into()));
-        assert_eq!(request_id_key(&json!(null)), None);
-        assert_eq!(request_id_key(&json!({})), None);
+    #[tokio::test]
+    async fn lost_native_run_events_retire_the_backend_before_releasing_the_run() {
+        use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream, Lines};
+        use tokio::time::timeout;
+
+        async fn read_frame(reader: &mut Lines<BufReader<DuplexStream>>) -> Value {
+            let line = timeout(Duration::from_secs(2), reader.next_line())
+                .await
+                .expect("expected a protocol frame")
+                .unwrap()
+                .unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        for (tool, kind, arguments) in [
+            ("rpi_prompt", "prompt", json!({"message":"start"})),
+            ("rpi_compact", "compact", json!({})),
+        ] {
+            let (stdin, commands) = tokio::io::duplex(1024);
+            let (session, events) = HostSession::test_connection_with_ready(
+                stdin,
+                4,
+                json!({"type":"ready","protocol":"rpi","supportedCommands":["compact"]}),
+            );
+            let server = Arc::new(McpServer::from_session(session.clone()));
+            let (output, client) = tokio::io::duplex(8192);
+            let (send, mut requests) = mpsc::unbounded_channel::<String>();
+            let (stop, stop_rx) = watch::channel(false);
+            let serving = tokio::spawn(serve(
+                server,
+                move || {
+                    Ok(requests
+                        .try_recv()
+                        .map_or(InputLine::Pending, InputLine::Line))
+                },
+                None,
+                stop_rx,
+                output,
+            ));
+            let send_frame = |frame: Value| send.send(frame.to_string()).unwrap();
+            send_frame(
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                    "protocolVersion":"2025-06-18","capabilities":{"elicitation":{}}
+                }}),
+            );
+            let mut replies = BufReader::new(client).lines();
+            assert_eq!(read_frame(&mut replies).await["id"], 1);
+            send_frame(
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                    "name":tool,"arguments":arguments
+                }}),
+            );
+
+            let mut commands = BufReader::new(commands).lines();
+            let command = read_frame(&mut commands).await;
+            assert_eq!(command["type"], kind);
+            events
+                .send(json!({
+                    "type":"response","id":command["id"],"success":true,"data":{"accepted":true},
+                }))
+                .unwrap();
+            events.send_projected(json!({"type":"agent_start"})).await;
+            events
+                .send_projected(json!({
+                    "type":"ui_dialog_request","requestId":"choice",
+                    "ui":{"kind":"selector","options":["Allow","Deny"]}
+                }))
+                .await;
+            let elicitation = read_frame(&mut replies).await;
+            assert_eq!(elicitation["method"], "elicitation/create");
+
+            // The adapter is waiting for its client. Force overflow before
+            // allowing it to read the native broadcast again.
+            for _ in 0..5 {
+                events.send(json!({"type":"ordinary_event"})).unwrap();
+            }
+            send_frame(json!({"jsonrpc":"2.0","id":elicitation["id"],"result":{
+                "action":"accept","content":{"choice":"Allow"}
+            }}));
+            let response = read_frame(&mut replies).await;
+            assert_eq!(response["id"], 2);
+            assert_eq!(response["result"]["isError"], true);
+            let error = response["result"]["structuredContent"]["error"]
+                .as_str()
+                .unwrap();
+            assert!(error.contains("lagged"), "{error}");
+            assert_eq!(session.snapshot().await.status, "closed", "{error}");
+            let error = session
+                .begin_prompt("replacement".into())
+                .await
+                .err()
+                .unwrap();
+            assert!(error.contains("backend stopped"), "{error}");
+
+            let _ = stop.send(true);
+            timeout(Duration::from_secs(5), serving)
+                .await
+                .unwrap()
+                .unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1302,6 +1625,7 @@ mod tests {
         let (session, _events) = HostSession::test_connection(input, 4);
         let server = McpServer::from_session(session);
         let (out, mut frames) = mpsc::channel(1);
+        let out = ReplySink::Stdio(out);
         let mut request = Box::pin(server.client_request(
             "elicitation/create",
             json!({}),
@@ -1320,19 +1644,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelled_call_retains_its_claim_until_it_finishes() {
+    async fn cancelled_call_retains_its_claim_and_matches_only_the_typed_id() {
         let (input, _native) = tokio::io::duplex(1024);
         let (session, _events) = HostSession::test_connection(input, 4);
-        let server = McpServer::from_session(session);
+        let server = Arc::new(McpServer::from_session(session));
 
-        assert!(server.claim(&json!(2)));
-        assert!(server.request_cancellation(&json!(2)));
-        assert!(!server.request_cancellation(&json!(2)));
-        assert!(!server.claim(&json!(3)));
-        server.release();
-        assert!(server.claim(&json!(3)));
-        assert!(!server.request_cancellation(&json!(2)));
-        assert!(server.request_cancellation(&json!(3)));
+        let (number, number_cancelled) = server.register_tool_call(&json!(2)).unwrap();
+        let (_string, string_cancelled) = server.register_tool_call(&json!("2")).unwrap();
+        assert!(server.register_tool_call(&json!(2)).is_err());
+        let claim = server.claim_prompt().unwrap();
+        server.request_cancellation(&json!(2));
+        assert!(*number_cancelled.borrow());
+        assert!(!*string_cancelled.borrow());
+        assert!(server.claim_prompt().is_none());
+        drop(claim);
+        drop(number);
+        assert!(server.claim_prompt().is_some());
+        let (_next, next_cancelled) = server.register_tool_call(&json!(2)).unwrap();
+        assert!(!*next_cancelled.borrow());
+    }
+
+    #[tokio::test]
+    async fn cancellation_reaches_native_while_progress_queue_is_full() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let (input, native) = tokio::io::duplex(1024);
+        let mut commands = BufReader::new(native).lines();
+        let (session, events) = HostSession::test_connection(input, 8);
+        let server = McpServer::from_session(session);
+        let (output, mut frames) = mpsc::channel(1);
+        let out = ReplySink::Stdio(output.clone());
+        out.send(Value::Null).await.unwrap();
+        let (signal, mut cancelled) = watch::channel(false);
+        let mut operation = Box::pin(server.operation(
+            Some("fixture".into()),
+            &out,
+            Some(json!("progress")),
+            &mut cancelled,
+        ));
+
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        let command: Value =
+            serde_json::from_str(&commands.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(command["type"], "prompt");
+        events.send(json!({"type":"response","id":command["id"],"success":true,"data":{"accepted":true}})).unwrap();
+        events
+            .send(json!({"type":"message_update","eventType":"text_delta","delta":"blocked"}))
+            .unwrap();
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        assert_eq!(output.capacity(), 0);
+
+        signal.send_replace(true);
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        let abort = tokio::time::timeout(Duration::from_secs(2), commands.next_line())
+            .await
+            .expect("abort must not wait for the client")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&abort).unwrap()["type"],
+            "abort"
+        );
+        events
+            .send(json!({"type":"agent_settled","outcome":"aborted"}))
+            .unwrap();
+        assert_eq!(frames.recv().await, Some(Value::Null));
+        assert_eq!(operation.await, Err("prompt cancelled".into()));
     }
 
     #[test]
@@ -1342,6 +1719,39 @@ mod tests {
         let cut = truncate(text, 7);
         assert!(cut.ends_with("\n[truncated]"));
         assert!(cut.len() < text.len() + 13);
+    }
+
+    #[test]
+    fn tool_text_keeps_the_same_prefix_for_every_chunk_boundary() {
+        let prefix = "x".repeat(MAX_TOOL_TEXT - 2);
+        let full = format!("{prefix}🌊tail");
+        let expected = format!("{prefix}{TRUNCATED_TEXT_SUFFIX}");
+        for split in [0, MAX_TOOL_TEXT - 2, MAX_TOOL_TEXT + 2, full.len()] {
+            let mut result = ToolText::default();
+            result.push(&full[..split]);
+            result.push(&full[split..]);
+            assert!(result.prefix.len() <= MAX_TOOL_TEXT);
+            assert_eq!(result.finish(), expected);
+        }
+        let mut result = ToolText::default();
+        let exact = "é".repeat(MAX_TOOL_TEXT / 2);
+        result.push(&exact);
+        result.push("");
+        assert_eq!(result.finish(), exact);
+    }
+
+    #[test]
+    fn tool_text_does_not_accumulate_more_bytes_after_its_prefix_is_full() {
+        let mut result = ToolText::default();
+        let chunk = "x".repeat(128 * 1024);
+        for _ in 0..256 {
+            result.push(&chunk);
+            assert!(result.prefix.len() <= MAX_TOOL_TEXT);
+        }
+        assert_eq!(
+            result.finish().len(),
+            MAX_TOOL_TEXT + TRUNCATED_TEXT_SUFFIX.len()
+        );
     }
 
     #[test]
@@ -1371,6 +1781,60 @@ mod tests {
         );
         let error = resource_uri(Some(json!({}))).unwrap_err();
         assert_eq!(error.code, -32602);
+    }
+
+    #[tokio::test]
+    async fn first_resource_subscription_captures_immediate_settlement() {
+        let (stdin, _native) = tokio::io::duplex(1024);
+        let (session, events) = HostSession::test_connection(stdin, 4);
+        let server = Arc::new(McpServer::from_session(session));
+        let (out, mut frames) = mpsc::channel(4);
+        let out = ReplySink::Stdio(out);
+        server
+            .subscribe_resource(Some(json!({"uri": TRANSCRIPT_URI})), &out)
+            .unwrap();
+
+        // The watcher task has not run, but subscribe has already succeeded.
+        events
+            .send_projected(json!({"type":"agent_settled","outcome":"completed"}))
+            .await;
+        let update = tokio::time::timeout(Duration::from_millis(500), frames.recv()).await;
+        server.close().await;
+        let update = update.expect("the first settlement was missed").unwrap();
+        assert_eq!(update["method"], "notifications/resources/updated");
+        assert_eq!(update["params"]["uri"], TRANSCRIPT_URI);
+    }
+
+    #[tokio::test]
+    async fn lagged_resource_watch_invalidates_a_possibly_stale_resource() {
+        let (stdin, _native) = tokio::io::duplex(1024);
+        let (session, events) = HostSession::test_connection(stdin, 4);
+        let server = Arc::new(McpServer::from_session(session));
+        let (out, mut frames) = mpsc::channel(4);
+        let out = ReplySink::Stdio(out);
+        server
+            .subscribe_resource(Some(json!({"uri": STATE_URI})), &out)
+            .unwrap();
+
+        // Let the watcher subscribe and prove it has processed an event.
+        tokio::task::yield_now().await;
+        events
+            .send_projected(json!({"type":"agent_settled","outcome":"completed"}))
+            .await;
+        let first = tokio::time::timeout(Duration::from_secs(2), frames.recv()).await;
+        assert_eq!(first.unwrap().unwrap()["params"]["uri"], STATE_URI);
+
+        events
+            .send_projected(json!({"type":"agent_settled","outcome":"completed"}))
+            .await;
+        for _ in 0..5 {
+            events.send_projected(json!({"type":"fixture_event"})).await;
+        }
+        let update = tokio::time::timeout(Duration::from_millis(500), frames.recv()).await;
+        server.close().await;
+        let update = update.expect("eviction hid the next settlement").unwrap();
+        assert_eq!(update["method"], "notifications/resources/updated");
+        assert_eq!(update["params"]["uri"], STATE_URI);
     }
 
     #[test]

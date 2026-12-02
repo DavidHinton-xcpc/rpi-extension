@@ -1,8 +1,8 @@
 import argparse
 import importlib.util
 import json
-import re
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -61,22 +61,29 @@ class WebReleaseTests(unittest.TestCase):
                     web.publish(args)
                 upload.assert_not_called()
 
-    def test_preview_tags_are_publishable(self):
-        # Preview releases use `rpi-web-vX.Y.Z-preview`. The validator must
-        # accept that shape (and still reject unknown suffixes), otherwise the
-        # only way to ship a preview is to bypass this script.
-        for tag, expected in [
-            ("rpi-web-v0.1.0", True),
-            ("rpi-web-v0.1.89-preview", True),
-            ("rpi-web-v0.1.89-rc", False),
-            ("rpi-web-v0.1.89-preview-2", False),
-            ("0.1.89-preview", False),
-        ]:
-            self.assertEqual(
-                bool(re.fullmatch(r"rpi-web-v\d+\.\d+\.\d+(?:-preview)?", tag)),
-                expected,
-                tag,
-            )
+    def test_release_check_accepts_stable_and_preview_tags(self):
+        args = argparse.Namespace(source_ref="a" * 40, repository="pi-rust/rpi-extension")
+        with mock.patch.object(web.assets, "check_tag_source") as check_source, \
+                mock.patch.object(web.assets, "command", return_value='{"assets":[]}') as release_view:
+            for tag in ("rpi-web-v0.1.0", "rpi-web-v0.1.89-preview"):
+                with self.subTest(tag=tag):
+                    args.tag = tag
+                    self.assertEqual(web.existing_release_assets(args), [])
+                    check_source.assert_called_with(args.repository, tag, args.source_ref)
+        release_view.assert_called_with("gh", "release", "view", args.tag, "--repo", args.repository, "--json", "assets")
+
+    def test_release_check_rejects_other_tag_suffixes(self):
+        for tag in ("rpi-web-v0.1.89-rc", "rpi-web-v0.1.89-preview-2", "0.1.89-preview"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Invalid Web release tag"):
+                web.existing_release_assets(argparse.Namespace(tag=tag))
+
+    def test_release_check_explains_missing_release(self):
+        args = argparse.Namespace(tag="rpi-web-v0.1.89-preview", source_ref="a" * 40,
+                                  repository="pi-rust/rpi-extension")
+        with mock.patch.object(web.assets, "check_tag_source"), \
+                mock.patch.object(web.assets, "command", side_effect=subprocess.CalledProcessError(1, "gh")):
+            with self.assertRaisesRegex(ValueError, "Ensure the release exists for the tag"):
+                web.existing_release_assets(args)
 
     def test_missing_platform_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -104,6 +111,36 @@ class WebReleaseTests(unittest.TestCase):
                 web.assets._object_key(tag, files[0][1]),
                 f"rpi-package/releases/{tag}/{archive.name}",
             )
+
+    def test_web_mirror_retry_does_not_need_local_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = argparse.Namespace(output=directory, tag="rpi-web-v0.1.0", dry_run=False,
+                                      source_ref="a" * 40, repository="pi-rust/rpi-package")
+            archive = root / "rpi-web-standalone-0.1.0-linux-x86_64.tar.gz"
+            archive.write_bytes(b"published Web archive")
+            manifest = {
+                "schema_version": 1, "tag": args.tag, "source_commit": args.source_ref,
+                "repository": f"https://github.com/{args.repository}",
+                "targets": {"target": web.assets.asset(archive, args.repository, args.tag)},
+            }
+            remote = {archive.name: archive.read_bytes(), "rpi-web-release.json": json.dumps(manifest).encode()}
+            archive.unlink()
+            uploaded = []
+
+            def download(repository, tag, destination):
+                destination.write_bytes(remote[destination.name])
+
+            def upload(config, tag, path):
+                self.assertEqual(tag, args.tag)
+                uploaded.append((path.name, path.read_bytes()))
+
+            with mock.patch.object(web.assets, "rustfs_configuration", return_value={"RPI_CDN_BASE_URL": ""}), \
+                    mock.patch.object(web.assets, "check_tag_source"), \
+                    mock.patch.object(web.assets, "_download_release_asset", side_effect=download), \
+                    mock.patch.object(web.assets, "_mirror_object", side_effect=upload):
+                web.mirror(args)
+            self.assertEqual(uploaded, list(remote.items()))
 
     def test_web_mirror_rejects_wrong_manifest_tag(self):
         with tempfile.TemporaryDirectory() as directory:

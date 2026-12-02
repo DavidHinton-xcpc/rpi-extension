@@ -2,22 +2,28 @@ use crate::{access::Admission, security::Security};
 use axum::{middleware::from_fn_with_state, Router};
 use rpi_extcore::service::{BackendConfig, Service};
 use rpi_node_core::NodeDiscoveryDocument;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{io::Write, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 mod auth;
 mod children;
 mod delegations;
 mod events;
+mod listener;
 mod middleware;
 mod projects;
 mod response;
 mod sessions;
+#[cfg(test)]
+mod shutdown_tests;
 mod system;
 
 use auth::{allowed_hosts, configured_password};
+use listener::serve_http;
 use middleware::{admit_owner, image_cache_control, touch_session_activity};
 use response::HttpReply;
+
+const HTTP_SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
 
 #[derive(Clone)]
 struct AppState {
@@ -30,6 +36,9 @@ struct AppState {
     /// Mirrors the configured idle timeout so clients can keep a session alive
     /// instead of discovering the retirement through a 404.
     session_idle_timeout_seconds: Option<u64>,
+    /// Whether the service asks a model for session names. Reported so a page
+    /// can explain the behaviour without guessing from the build number.
+    auto_name: bool,
 }
 pub struct Listening {
     pub address: SocketAddr,
@@ -95,6 +104,12 @@ async fn serve_with_native(
     area: Option<&str>,
     socket: Option<std::path::PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let admission = Admission::new(config.admission_limit).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "HTTP admission limit must be a positive number",
+        )
+    })?;
     let requested = SocketAddr::new(config.bind.parse()?, config.port);
     let listener = tokio::net::TcpListener::bind(requested)
         .await
@@ -113,26 +128,30 @@ async fn serve_with_native(
         rpi_bin: config.rpi_bin.clone(),
         session_dir: config.session_dir.clone(),
         registry: config.registry.clone(),
+        auto_names: config.auto_name,
+        ..BackendConfig::default()
     };
-    let backend = match socket {
-        Some(socket) => Service::with_local_host_socket(backend_config, socket).await?,
-        None => Service::new(backend_config)?,
-    };
-    if let Some(area) = area {
-        backend
-            .attach_host_area(area)
-            .await
-            .map_err(std::io::Error::other)?;
-    }
-    // Warm the cached native host version so the first `/api/v1/capabilities`
-    // request does not pay for the probe. It is best-effort: a host that cannot
-    // report a version just leaves the field out.
-    tokio::spawn({
-        let backend = backend.clone();
-        async move {
-            let _ = backend.host_version().await;
+    let prepare_backend = async {
+        let backend = match socket {
+            Some(socket) => Service::with_local_host_socket(backend_config, socket).await?,
+            None => Service::new(backend_config)?,
+        };
+        if let Some(area) = area {
+            backend
+                .attach_host_area(area)
+                .await
+                .map_err(std::io::Error::other)?;
         }
-    });
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(backend)
+    };
+    tokio::pin!(stop);
+    // The native owner retains process cleanup when its startup wait is
+    // dropped. Observe stop before announcing a listening service.
+    let backend = tokio::select! {
+        biased;
+        _ = &mut stop => return Ok(()),
+        prepared = prepare_backend => prepared?,
+    };
     let hosts = allowed_hosts(&config);
     let password = configured_password(&config);
     let security = Arc::new(Security::new(hosts.clone(), password.as_deref()));
@@ -140,21 +159,13 @@ async fn serve_with_native(
     let state = AppState {
         backend,
         security: security.clone(),
-        admission: Admission::new(config.admission_limit)
-            .expect("the configured HTTP admission limit must be non-zero"),
+        admission,
         shutdown: receiver,
         service_name: config.service_name,
         service_version: config.service_version,
         session_idle_timeout_seconds: config.session_timeout_seconds.filter(|s| *s > 0),
+        auto_name: config.auto_name,
     };
-    let idle_reaper = config
-        .session_timeout_seconds
-        .filter(|seconds| *seconds > 0)
-        .map(|seconds| {
-            state
-                .backend
-                .spawn_idle_reaper(Duration::from_secs(seconds))
-        });
     let router = routes(state.clone())
         .merge(frontend)
         .layer(from_fn_with_state(security, crate::security::guard))
@@ -164,41 +175,66 @@ async fn serve_with_native(
         hosts,
         password_enabled: state.security.enabled(),
     });
-    std::io::Write::flush(&mut std::io::stdout())?;
-    let mut shutdown_receiver = state.shutdown.clone();
-    let serving = std::future::IntoFuture::into_future(
-        axum::serve(listener, router).with_graceful_shutdown(async move {
-            if !*shutdown_receiver.borrow_and_update() {
-                let _ = shutdown_receiver.changed().await;
-            }
-        }),
-    );
-    tokio::pin!(serving);
-    let stopped_by_signal = tokio::select! {
+    if let Err(error) = std::io::Write::flush(&mut std::io::stdout()) {
+        state.backend.shutdown().await;
+        return Err(error.into());
+    }
+    // Warm the cached native version before serving capabilities requests.
+    tokio::spawn({
+        let backend = state.backend.clone();
+        async move {
+            let _ = backend.host_version().await;
+        }
+    });
+    let idle_reaper = state.session_idle_timeout_seconds.map(|seconds| {
+        state
+            .backend
+            .spawn_idle_reaper(Duration::from_secs(seconds))
+    });
+    let mut serving = Box::pin(serve_http(
+        listener,
+        router,
+        state.shutdown.clone(),
+        HTTP_SHUTDOWN_GRACE,
+    ));
+    let result = tokio::select! {
         result = &mut serving => {
-            result?;
-            false
+            state.backend.shutdown().await;
+            result
         }
         _ = stop => {
-            println!("  Status      Stopping...");
-            let _ = shutdown.send(true);
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(8), async {
-                state.admission.drain().await;
-                state.backend.shutdown().await;
-                let _ = serving.await;
-            }).await;
-            true
+            let _ = writeln!(std::io::stdout(), "  Status      Stopping...");
+            graceful_stop(&state, &shutdown, serving, HTTP_SHUTDOWN_GRACE).await
         }
     };
-    if !stopped_by_signal {
-        state.backend.shutdown().await;
-    }
     if let Some(reaper) = idle_reaper {
         reaper.abort();
         let _ = reaper.await;
     }
-    println!("  Status      Stopped");
+    result?;
+    let _ = writeln!(std::io::stdout(), "  Status      Stopped");
     Ok(())
+}
+
+async fn graceful_stop(
+    state: &AppState,
+    shutdown: &watch::Sender<bool>,
+    serving: impl std::future::Future<Output = std::io::Result<()>>,
+    grace: Duration,
+) -> std::io::Result<()> {
+    state.admission.begin_drain().await;
+    shutdown.send_replace(true);
+    let deadline = tokio::time::Instant::now() + grace;
+    // Keep polling the listener through transport cleanup while the backend
+    // drains admitted operations. The HTTP deadline cannot cancel native cleanup.
+    let ((), transport) = tokio::join!(
+        async {
+            let _ = tokio::time::timeout_at(deadline, state.admission.wait_drained()).await;
+            state.backend.shutdown().await;
+        },
+        serving,
+    );
+    transport
 }
 
 /// Build only the API routes around an existing shared service.
@@ -253,6 +289,7 @@ fn app_state(
         service_name: config.service_name,
         service_version: config.service_version,
         session_idle_timeout_seconds: config.session_timeout_seconds.filter(|s| *s > 0),
+        auto_name: config.auto_name,
     }
 }
 
@@ -304,6 +341,99 @@ mod tests {
     use serde_json::{json, Value};
     use std::{convert::Infallible, sync::Arc};
     use tokio::sync::broadcast;
+
+    #[tokio::test]
+    async fn an_admitted_request_cannot_skip_core_shutdown_when_http_grace_expires() {
+        let config = crate::config::AppConfig::default();
+        let backend = service::Service::new(service::BackendConfig {
+            project: config.project.clone(),
+            registry: std::env::temp_dir()
+                .join(format!("rpi-http-drain-{}.json", uuid::Uuid::new_v4())),
+            ..service::BackendConfig::default()
+        })
+        .unwrap();
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let state = super::app_state(backend.clone(), &config, receiver);
+        let _request = state.admission.try_admit().await.unwrap();
+
+        super::graceful_stop(
+            &state,
+            &shutdown,
+            std::future::ready(Ok(())),
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap();
+
+        assert!(*state.shutdown.borrow());
+        assert!(!state.admission.is_accepting());
+        let (kind, reply) = service::open_session(&backend, "no-such-session".into()).await;
+        assert_eq!(kind, ReplyKind::Unavailable, "{reply}");
+        assert_eq!(reply["error"], "service shutting down");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn http_grace_expiry_does_not_interrupt_native_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("rpi-http-stop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let executable = root.join("native");
+        std::fs::write(
+            &executable,
+            r#"#!/bin/sh
+printf '%s\n' '{"type":"ready","protocol":"rpi"}'
+while IFS= read -r line; do
+    case "$line" in
+        *'"type":"stop"'*)
+            while [ ! -e release ]; do sleep 0.02; done
+            printf 'finished\n' > stopped
+            exit 0
+            ;;
+    esac
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let backend = service::Service::new(service::BackendConfig {
+            project: root.clone(),
+            registry: root.join("registry.json"),
+            rpi_bin: executable,
+            session_dir: Some(root.join("sessions")),
+            ..service::BackendConfig::default()
+        })
+        .unwrap();
+        let (kind, reply) =
+            service::create_session(&backend, CreateSessionRequest::default()).await;
+        assert_eq!(kind, ReplyKind::Created, "{reply}");
+        let id = reply["sessionId"].as_str().unwrap();
+        let host = backend.live_session(id).await.unwrap();
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let state = super::app_state(
+            backend.clone(),
+            &crate::config::AppConfig::default(),
+            receiver,
+        );
+        let release = root.join("release");
+        let serving = async {
+            std::fs::write(&release, "")?;
+            Ok(())
+        };
+        super::graceful_stop(&state, &shutdown, serving, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+
+        let marker = std::fs::read_to_string(root.join("stopped"));
+        let status = host.snapshot().await.status;
+        // Ensure the fixture is reaped even if graceful stop regresses.
+        std::fs::write(release, "").unwrap();
+        backend.shutdown().await;
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(marker.unwrap(), "finished\n");
+        assert_eq!(status, "closed");
+    }
 
     #[tokio::test]
     async fn child_sse_preserves_independent_snapshot_boundary_and_typed_updates() {
@@ -430,6 +560,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn standalone_listener_reports_invalid_admission_configuration() {
+        let config = crate::config::AppConfig {
+            port: 0,
+            admission_limit: 0,
+            rpi_bin: std::env::temp_dir().join(format!("unused-native-{}", uuid::Uuid::new_v4())),
+            registry: std::env::temp_dir()
+                .join(format!("unused-registry-{}.json", uuid::Uuid::new_v4())),
+            ..Default::default()
+        };
+        let error = super::serve_until(
+            config,
+            axum::Router::new(),
+            |_| panic!("invalid admission configuration reached on_listen"),
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[tokio::test]
     async fn live_events_do_not_duplicate_replay_or_the_snapshot_cursor() {
         for replay in [
             vec![],
@@ -449,7 +603,15 @@ mod tests {
             }
             drop(sender);
             let has_replay = !replay.is_empty();
-            let stream = event_stream(json!({"type":"ready"}), replay, receiver, false, Some(5));
+            let stream = event_stream(
+                json!({"type":"ready"}),
+                replay,
+                receiver,
+                false,
+                Some(5),
+                false,
+                tokio::sync::watch::channel(false).1,
+            );
             let body = axum::body::to_bytes(Sse::new(stream).into_response().into_body(), 4096)
                 .await
                 .unwrap();
@@ -460,14 +622,98 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_cancels_native_area_startup_before_listening() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let root = std::env::temp_dir().join(format!("rpi-http-startup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let executable = root.join("native");
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > started\nexec sleep 60\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = crate::config::AppConfig {
+            project: root.clone(),
+            registry: root.join("registry.json"),
+            rpi_bin: executable,
+            port: 0,
+            ..Default::default()
+        };
+        let (stop, stop_requested) = tokio::sync::oneshot::channel();
+        let announced = Arc::new(AtomicBool::new(false));
+        let announcement = announced.clone();
+        let mut server = tokio::spawn(super::serve_until_with_host_area(
+            config,
+            axum::Router::new(),
+            move |_| announcement.store(true, Ordering::Release),
+            async move {
+                let _ = stop_requested.await;
+            },
+            Some("fixture"),
+        ));
+        let pid = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(pid) = std::fs::read_to_string(root.join("started")) {
+                    if let Ok(pid) = pid.trim().parse::<u32>() {
+                        break pid.to_string();
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fixture native attachment did not start");
+        stop.send(()).unwrap();
+        let exited = tokio::time::timeout(Duration::from_secs(1), &mut server).await;
+        if exited.is_err() {
+            server.abort();
+            let _ = server.await;
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let signal = std::process::Command::new("kill")
+                    .args(["-0", &pid])
+                    .output()
+                    .unwrap();
+                if !signal.status.success() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("startup child outlived the server");
+        std::fs::remove_dir_all(root).unwrap();
+
+        exited
+            .expect("server ignored stop while waiting for native ready")
+            .unwrap()
+            .unwrap();
+        assert!(!announced.load(Ordering::Acquire));
+    }
+
     #[tokio::test]
     async fn public_event_streams_remain_open_without_password_authentication() {
         let security = Arc::new(Security::new(["example.test".into()], None));
         let (sender, receiver) = broadcast::channel(8);
         let stream = authorized_events(
-            event_stream(json!({"type":"ready"}), vec![], receiver, false, None),
-            security,
-            axum::http::HeaderMap::new(),
+            event_stream(
+                json!({"type":"ready"}),
+                vec![],
+                receiver,
+                false,
+                None,
+                false,
+                tokio::sync::watch::channel(false).1,
+            ),
+            &security,
+            None,
         );
         futures_util::pin_mut!(stream);
         assert!(stream.next().await.is_some());
@@ -489,11 +735,20 @@ mod tests {
             axum::http::header::COOKIE,
             format!("rpi_web_session={token}").parse().unwrap(),
         );
+        let lease = security.lease_for(&headers).await.unwrap();
         let (sender, receiver) = broadcast::channel(8);
         let stream = authorized_events(
-            event_stream(json!({"type":"ready"}), vec![], receiver, false, None),
-            security.clone(),
-            headers.clone(),
+            event_stream(
+                json!({"type":"ready"}),
+                vec![],
+                receiver,
+                false,
+                None,
+                false,
+                tokio::sync::watch::channel(false).1,
+            ),
+            &security,
+            Some(axum::extract::Extension(lease)),
         );
         futures_util::pin_mut!(stream);
         assert!(stream.next().await.is_some());

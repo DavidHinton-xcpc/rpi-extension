@@ -23,8 +23,9 @@ mod retirement;
 #[cfg(test)]
 #[path = "service_retirement_tests.rs"]
 mod service_retirement_tests;
+mod title;
 use crate::{
-    host::{ExitConfirmation, HostSession},
+    host::{ExitConfirmation, HostSession, TurnEndObservation},
     projects::Projects,
     protocol::{self, ApiCommand},
     registry::{Registry, RegistryEntry},
@@ -51,11 +52,31 @@ use tokio::{
 };
 
 const PROJECT_WORKTREE_CONCURRENCY: usize = 8;
+const SERVICE_SHUTTING_DOWN: &str = "service shutting down";
+
+fn session_start_unavailable() -> (ReplyKind, Value) {
+    (
+        ReplyKind::Unavailable,
+        json!({"error":SERVICE_SHUTTING_DOWN}),
+    )
+}
 
 /// Query persisted native run elapsed metadata without starting a native child.
 /// A conflict invalidates the client's accumulated timings and cursor.
 pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) -> ServiceReply {
-    let _lifecycle = state.session_lifecycle.lock().await;
+    // Neither waiting for reader capacity nor scanning the transcript should
+    // block lifecycle changes to other sessions.
+    let permit = match state.run_timing_workers.clone().acquire_owned().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return (
+                ReplyKind::Unavailable,
+                json!({"error":"timing reader closed"}),
+            )
+                .into_reply()
+        }
+    };
+    let lifecycle = state.session_lifecycle.lock().await;
     if state.registry.read().await.deletion(&id).is_some() {
         return retirement::deleting_error().into_reply();
     }
@@ -69,51 +90,106 @@ pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) ->
     if let Err(error) = query.validate() {
         return error.into_reply();
     }
-    if state.registry.read().await.get(&id).is_none()
-        && !state.sessions.read().await.contains_key(&id)
-    {
-        return (ReplyKind::NotFound, json!({"error":"unknown session"})).into_reply();
-    }
-    let project = match session_project(state, &id).await {
-        Ok(project) => project,
-        Err(error) => return (ReplyKind::Unavailable, json!({"error":error})).into_reply(),
+    let route = match run_timing_route(state, &id).await {
+        Ok(route) => route,
+        Err(error) => return error.into_reply(),
     };
-    let configured = state
-        .live_session(&id)
-        .await
-        .and_then(|session| session.area_session_dir())
-        .or_else(|| state.config.session_dir.clone());
+    drop(lifecycle);
+
     let cache = state.run_timing_cache.clone();
-    let permit = match state.run_timing_workers.clone().acquire_owned().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return (
-                ReplyKind::Unavailable,
-                json!({"error":"timing reader closed"}),
-            )
-                .into_reply()
-        }
-    };
-    match tokio::task::spawn_blocking(move || {
-        // Both the permit and cache serialization remain owned by the worker even
-        // when the async request is cancelled.
+    let project = route.project_root.clone();
+    let configured = route.configured_dir.clone();
+    let reader_id = id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        // The worker owns its permit through scanning and reply conversion,
+        // even when the async request is cancelled.
         let _permit = permit;
-        let root = crate::run_timing::session_root(&project.root, configured)?;
+        let root = crate::run_timing::session_root(&project, configured)?;
         let mut cache = cache
             .lock()
             .map_err(|_| crate::reply::failure(ReplyKind::Internal, "timing cache poisoned"))?;
-        let page = cache.query(&id, &root, &query)?;
+        let page = cache.query(&reader_id, &root, &query)?;
+        drop(cache);
         serde_json::to_value(page)
             .map_err(|_| crate::reply::failure(ReplyKind::Internal, "timing serialization failed"))
     })
-    .await
-    {
+    .await;
+
+    let _lifecycle = state.session_lifecycle.lock().await;
+    match run_timing_route(state, &id).await {
+        Ok(current) if current == route => {}
+        Ok(_) => {
+            return crate::reply::failure(
+                ReplyKind::Conflict,
+                "session timing source changed; retry without a cursor",
+            )
+            .into_reply();
+        }
+        Err(error) => return error.into_reply(),
+    }
+    match result {
         Ok(result) => result.into_reply(),
         Err(_) => (ReplyKind::Internal, json!({"error":"timing reader failed"})).into_reply(),
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(PartialEq, Eq)]
+struct RunTimingRoute {
+    project_id: String,
+    project_root: PathBuf,
+    configured_dir: Option<PathBuf>,
+    created_at: Option<u64>,
+    host_epoch: Option<uuid::Uuid>,
+}
+
+/// The caller holds the lifecycle lock while capturing or comparing the route.
+async fn run_timing_route(state: &Service, id: &str) -> ServiceResult<RunTimingRoute> {
+    let (project_id, configured_dir, created_at, host_epoch) = {
+        let sessions = state.sessions.read().await;
+        let registry = state.registry.read().await;
+        if registry.deletion(id).is_some() {
+            return Err(retirement::deleting_error());
+        }
+        let entry = registry.get(id);
+        let host = sessions.get(id);
+        if entry.is_none() && host.is_none() {
+            return Err(crate::reply::failure(
+                ReplyKind::NotFound,
+                "unknown session",
+            ));
+        }
+        let project_id = entry
+            .and_then(|entry| entry.project_id.as_deref())
+            .unwrap_or(&state.default_project_id)
+            .to_owned();
+        let configured_dir = host
+            .and_then(|host| host.area_session_dir())
+            .or_else(|| state.config.session_dir.clone());
+        // Standalone hosts may restart while their durable transcript stays
+        // the same. Attached Areas and live-only sessions depend on the host.
+        let host_epoch = host
+            .filter(|host| entry.is_none() || host.is_shared_area())
+            .map(|host| host.event_epoch());
+        (
+            project_id,
+            configured_dir,
+            entry.map(|entry| entry.created_at),
+            host_epoch,
+        )
+    };
+    let project = remembered_project(state, &project_id)
+        .await
+        .map_err(|error| crate::reply::failure(ReplyKind::Unavailable, &error))?;
+    Ok(RunTimingRoute {
+        project_id,
+        project_root: project.root,
+        configured_dir,
+        created_at,
+        host_epoch,
+    })
+}
+
+#[derive(Clone)]
 pub struct BackendConfig {
     pub project: PathBuf,
     /// Additional workspace roots explicitly made available to clients.
@@ -124,6 +200,31 @@ pub struct BackendConfig {
     pub session_dir: Option<PathBuf>,
     /// Where the bridge remembers session ids across restarts.
     pub registry: PathBuf,
+    /// Ask a bounded native child for a short session name at each naming
+    /// anchor. The prompt-derived placeholder is written either way, and this
+    /// stays off unless a caller opts in: every name is one extra model call.
+    pub auto_names: bool,
+    /// Test/adapter seam for the naming call. `None` uses one `rpi --print`
+    /// child per anchor. Retained even when `auto_names` is false so a caller
+    /// can build the config uniformly and decide once.
+    pub title_generator: Option<Arc<dyn crate::naming::TitleGenerator>>,
+}
+
+impl std::fmt::Debug for BackendConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The naming generator is a trait object; its presence is the only
+        // useful part of it in a diagnostic.
+        f.debug_struct("BackendConfig")
+            .field("project", &self.project)
+            .field("projects", &self.projects)
+            .field("projects_root", &self.projects_root)
+            .field("rpi_bin", &self.rpi_bin)
+            .field("session_dir", &self.session_dir)
+            .field("registry", &self.registry)
+            .field("auto_names", &self.auto_names)
+            .field("custom_title_generator", &self.title_generator.is_some())
+            .finish()
+    }
 }
 
 impl Default for BackendConfig {
@@ -135,8 +236,15 @@ impl Default for BackendConfig {
             rpi_bin: PathBuf::from("rpi"),
             session_dir: None,
             registry: crate::registry::default_path(),
+            auto_names: false,
+            title_generator: None,
         }
     }
+}
+
+struct TurnEndWatcher {
+    session_id: String,
+    observations: tokio::sync::watch::Receiver<TurnEndObservation>,
 }
 
 #[derive(Clone)]
@@ -155,16 +263,28 @@ pub struct Service {
     registry: Arc<RwLock<Registry>>,
     /// Live host instances with a settlement watcher already attached. A
     /// reopened session uses a new host and must get its own watcher.
-    turn_end_watchers: Arc<std::sync::Mutex<std::collections::HashSet<usize>>>,
+    turn_end_watchers: Arc<std::sync::Mutex<HashMap<usize, TurnEndWatcher>>>,
+    /// Weak handle to this service so watcher tasks can reach it without
+    /// keeping the session map alive. Set once, right after construction.
+    owner: std::sync::OnceLock<std::sync::Weak<Service>>,
     run_timing_cache: Arc<std::sync::Mutex<crate::run_timing::RunTimingCache>>,
     run_timing_workers: Arc<tokio::sync::Semaphore>,
     resource_workers: Arc<tokio::sync::Semaphore>,
     preview_workers: Arc<tokio::sync::Semaphore>,
+    preview_support: Arc<preview::PreviewSupport>,
     retirement_workers: Arc<tokio::sync::Semaphore>,
     closing: Arc<std::sync::atomic::AtomicBool>,
     resource_storage_failed: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Native host version, probed once from `<rpi_bin> --version`.
     host_version: Arc<OnceLock<tokio::sync::watch::Receiver<Option<String>>>>,
+    /// Model-backed name source, or `None` when automatic names are off.
+    title_generator: Option<Arc<dyn crate::naming::TitleGenerator>>,
+    /// At most two naming children at once.
+    title_workers: Arc<tokio::sync::Semaphore>,
+    title_stop: tokio::sync::watch::Sender<bool>,
+    title_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
+    /// One naming job per live session and native host epoch.
+    title_in_flight: Arc<std::sync::Mutex<std::collections::HashSet<title::TitleJobKey>>>,
 }
 impl Service {
     pub fn new(
@@ -198,6 +318,19 @@ impl Service {
         }
     }
 
+    /// Build a service that already owns a local Host socket.
+    ///
+    /// Retirement fixtures pick their socket path after construction, and
+    /// `Arc::get_mut` cannot rewrite it once the service holds a `Weak` to
+    /// itself, so they build the final shape directly instead.
+    #[cfg(test)]
+    pub(crate) fn new_with_local_host_socket_for_test(
+        config: BackendConfig,
+        socket: PathBuf,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        Self::build(config, Some(socket))
+    }
+
     fn build(
         config: BackendConfig,
         local_host_socket: Option<PathBuf>,
@@ -217,13 +350,10 @@ impl Service {
                 .unwrap_or(std::path::Path::new("."))
                 .join("projects")
         });
-        let projects = Projects::load(
-            projects,
-            root,
-            config.registry.with_file_name("projects.json"),
-        )?;
+        let projects = Projects::load_for_registry(projects, root, &config.registry)?;
         let registry = Registry::load(config.registry.clone())?;
-        Ok(Arc::new(Self {
+        let title_generator = title::generator_for(&config);
+        let service = Arc::new(Self {
             config,
             local_host_socket,
             projects: Arc::new(RwLock::new(projects)),
@@ -236,18 +366,27 @@ impl Service {
             session_activity: Arc::new(RwLock::new(HashMap::new())),
             session_lifecycle: Arc::new(Mutex::new(())),
             registry: Arc::new(RwLock::new(registry)),
-            turn_end_watchers: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            turn_end_watchers: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            owner: std::sync::OnceLock::new(),
             run_timing_cache: Arc::new(std::sync::Mutex::new(Default::default())),
             run_timing_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             resource_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             preview_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+            preview_support: Arc::new(preview::PreviewSupport::default()),
             retirement_workers: Arc::new(tokio::sync::Semaphore::new(16)),
             closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             resource_storage_failed: Arc::new(std::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
             host_version: Arc::new(OnceLock::new()),
-        }))
+            title_generator,
+            title_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+            title_stop: tokio::sync::watch::channel(false).0,
+            title_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            title_in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        });
+        let _ = service.owner.set(Arc::downgrade(&service));
+        Ok(service)
     }
     async fn start_native_session(
         &self,
@@ -302,34 +441,61 @@ impl Service {
     /// service retains only a client to the Session selected by the Host.
     pub async fn attach_host_area(&self, area: &str) -> Result<(), String> {
         let _lifecycle = self.session_lifecycle.lock().await;
-        self.attach_host_area_locked(area, None).await.map(|_| ())
+        self.attach_host_area_locked(area, None)
+            .await
+            .map(|_| ())
+            .map_err(|(_, error)| error)
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(std::sync::atomic::Ordering::Acquire)
     }
 
     async fn attach_host_area_locked(
         &self,
         area: &str,
         expected: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<String, (ReplyKind, String)> {
+        let unavailable = || (ReplyKind::Unavailable, SERVICE_SHUTTING_DOWN.into());
+        if self.is_closing() {
+            return Err(unavailable());
+        }
         let session = HostSession::attach_area(
             self.config.rpi_bin.clone(),
             self.config.project.clone(),
             self.config.registry.with_extension("tool-timings"),
             area,
         )
-        .await?;
+        .await
+        .map_err(|error| (ReplyKind::HostUnavailable, error))?;
         let id = session.ready()["sessionId"]
             .as_str()
-            .ok_or("native area did not select a Session")?
+            .ok_or_else(|| {
+                (
+                    ReplyKind::HostUnavailable,
+                    "native area did not select a Session".into(),
+                )
+            })?
             .to_owned();
         if expected.is_some_and(|expected| expected != id) {
             session.shutdown().await;
-            return Err("native area selected another Session".into());
+            return Err((
+                ReplyKind::HostUnavailable,
+                "native area selected another Session".into(),
+            ));
         }
         let snapshot = session.snapshot().await;
-        let saved = self.registry.write().await.attach(RegistryEntry {
+        let mut registry = self.registry.write().await;
+        if self.is_closing() {
+            drop(registry);
+            session.shutdown().await;
+            return Err(unavailable());
+        }
+        let saved = registry.attach(RegistryEntry {
             session_id: id.clone(),
             project_id: Some(self.default_project_id.clone()),
             title: None,
+            title_source: None,
             parent_session_id: None,
             fork_entry_id: None,
             relation: None,
@@ -337,9 +503,10 @@ impl Service {
             updated_at: snapshot.updated_at,
             last_turn_ended_at: None,
         });
+        drop(registry);
         if let Err(error) = saved {
             session.shutdown().await;
-            return Err(error);
+            return Err((ReplyKind::HostUnavailable, error));
         }
         let previous = self
             .sessions
@@ -358,55 +525,74 @@ impl Service {
         self.sessions.read().await.get(id).cloned()
     }
 
-    /// Start a bounded watcher that persists the host's authoritative run-settlement
-    /// time into the registry. It is attached once per live host and never keeps a
-    /// session alive: it only follows the host's existing broadcast channel.
+    /// Persist the host's latest authoritative turn settlement without
+    /// retaining the host or consuming its general event stream.
     pub(crate) fn watch_turn_ends(&self, id: &str, session: &Arc<HostSession>) {
-        let host_key = Arc::as_ptr(session) as usize;
-        let fresh = self
-            .turn_end_watchers
-            .lock()
-            .expect("turn-end watchers")
-            .insert(host_key);
-        if !fresh {
-            return;
-        }
-        let state = self.clone();
+        // Keep the allocation identity reserved until the watcher unregisters.
+        let identity = Arc::downgrade(session);
+        let host_key = identity.as_ptr() as usize;
         let session_id = id.to_owned();
-        let watcher_session = Arc::clone(session);
-        let mut events = watcher_session.subscribe();
+        let mut observations = session.observe_turn_ends();
+        {
+            let mut watchers = self.turn_end_watchers.lock().expect("turn-end watchers");
+            let std::collections::hash_map::Entry::Vacant(entry) = watchers.entry(host_key) else {
+                return;
+            };
+            entry.insert(TurnEndWatcher {
+                session_id: session_id.clone(),
+                observations: observations.clone(),
+            });
+        }
+        // A compaction entry that already existed when this host was opened is
+        // history, not a new anchor. Only entries written after this instant
+        // can request a name.
+        let attached_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let owner = self.owner.get().cloned();
+        let registry = Arc::clone(&self.registry);
+        let watchers = Arc::clone(&self.turn_end_watchers);
         tokio::spawn(async move {
+            let mut persisted = None;
+            let mut compaction_watch = title::CompactionWatch::default();
             loop {
-                match events.recv().await {
-                    Ok(event) if event.value["type"].as_str() == Some("agent_settled") => {
-                        let ended_at = event
-                            .value
-                            .get("timestamp")
-                            .and_then(Value::as_u64)
-                            .or_else(|| watcher_session.runtime_snapshot_last_turn_ended_at())
-                            .unwrap_or_else(|| {
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_millis() as u64
-                            });
-                        let mut registry = state.registry.write().await;
-                        if let Err(error) = registry.note_turn_ended(&session_id, ended_at) {
+                let observation = *observations.borrow_and_update();
+                if let Some(ended_at) = observation.ended_at.filter(|time| Some(*time) != persisted)
+                {
+                    let mut registry = registry.write().await;
+                    match registry.note_turn_ended(&session_id, ended_at) {
+                        Ok(_) => persisted = Some(ended_at),
+                        Err(error) => {
                             eprintln!(
                                 "rpi-extcore: cannot persist turn end for {session_id}: {error}"
                             );
                         }
                     }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    drop(registry);
+                    // Manual `/compact` and threshold compaction both append a
+                    // compaction entry before settlement, so one probe covers
+                    // both anchors and never invents a third trigger.
+                    if let Some(state) = owner.as_ref().and_then(|owner| owner.upgrade()) {
+                        state
+                            .note_compaction_anchor(
+                                &session_id,
+                                attached_ms,
+                                &identity,
+                                &mut compaction_watch,
+                            )
+                            .await;
+                    }
+                }
+                if observation.closed || observations.changed().await.is_err() {
+                    break;
                 }
             }
-            state
-                .turn_end_watchers
+            watchers
                 .lock()
                 .expect("turn-end watchers")
                 .remove(&host_key);
+            drop(identity);
         });
     }
 
@@ -414,19 +600,21 @@ impl Service {
     /// deliberately separate from `live_session`: internal probes and the
     /// reaper must not keep a session alive just by inspecting it.
     pub async fn touch_session(&self, id: &str) {
-        if self.sessions.read().await.contains_key(id) {
-            self.session_activity
-                .write()
-                .await
-                .insert(id.to_owned(), Instant::now());
+        // Check ownership after waiting for the activity lock. Retirement
+        // removes the host before removing its timestamp.
+        let mut activity = self.session_activity.write().await;
+        let sessions = self.sessions.read().await;
+        if sessions.contains_key(id) {
+            activity.insert(id.to_owned(), Instant::now());
         }
     }
 
     /// Start an optional service-owned reaper for idle native hosts. Closing a
     /// host preserves its registry entry and native transcript; the next Web
-    /// open can restore it.
+    /// open can restore it. Between passes the reaper holds only a weak
+    /// reference to the service. It exits on its next tick if ownership ended.
     pub fn spawn_idle_reaper(self: &Arc<Self>, timeout: Duration) -> tokio::task::JoinHandle<()> {
-        let state = Arc::clone(self);
+        let owner = Arc::downgrade(self);
         tokio::spawn(async move {
             let interval = timeout
                 .min(Duration::from_secs(60))
@@ -435,6 +623,9 @@ impl Service {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
+                let Some(state) = owner.upgrade() else {
+                    break;
+                };
                 if state.closing.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
@@ -454,12 +645,22 @@ impl Service {
         id: &str,
         after: Option<u64>,
     ) -> Option<crate::events::Subscription> {
+        self.subscribe_events_with_epoch(id, after, None).await
+    }
+
+    pub async fn subscribe_events_with_epoch(
+        &self,
+        id: &str,
+        after: Option<u64>,
+        expected_epoch: Option<uuid::Uuid>,
+    ) -> Option<crate::events::Subscription> {
         let session = self.live_session(id).await?;
-        Some(crate::events::Subscription::new(&session, after).await)
+        Some(crate::events::Subscription::new_with_epoch(&session, after, expected_epoch).await)
     }
     pub async fn shutdown(&self) {
         self.closing
             .store(true, std::sync::atomic::Ordering::Release);
+        self.title_stop.send_replace(true);
         let _lifecycle = self.session_lifecycle.lock().await;
         let sessions: Vec<_> = self
             .sessions
@@ -482,6 +683,26 @@ impl Service {
             session.shutdown().await;
         }))
         .await;
+        self.drain_title_tasks().await;
+        // An observer for a retired host can still be waiting for the
+        // registry even though the host has left the live session map.
+        let settlements = self
+            .turn_end_watchers
+            .lock()
+            .expect("turn-end watchers")
+            .values()
+            .filter_map(|watcher| {
+                watcher
+                    .observations
+                    .borrow()
+                    .ended_at
+                    .map(|ended_at| (watcher.session_id.clone(), ended_at))
+            })
+            .collect::<Vec<_>>();
+        let mut registry = self.registry.write().await;
+        if let Err(error) = registry.flush_turn_ends(&settlements) {
+            eprintln!("rpi-extcore: cannot persist turn ends on shutdown: {error}");
+        }
     }
 }
 
@@ -630,6 +851,10 @@ async fn session_project(state: &Service, id: &str) -> Result<Project, String> {
         .unwrap_or(&state.default_project_id)
         .to_owned();
     drop(registry);
+    remembered_project(state, &project_id).await
+}
+
+async fn remembered_project(state: &Service, project_id: &str) -> Result<Project, String> {
     state
         .projects
         .read()
@@ -767,27 +992,29 @@ pub async fn create_session(
     state: &Service,
     requested: CreateSessionRequest,
 ) -> (ReplyKind, Value) {
+    // The caller owns the wait. Once admitted, the service owns completion
+    // through registry publication or native cleanup.
+    let lifecycle = Arc::clone(&state.session_lifecycle).lock_owned().await;
     let owner = state.clone();
-    tokio::spawn(async move { create_session_owned(&owner, requested).await })
-        .await
-        .unwrap_or_else(|_| {
-            (
-                ReplyKind::Internal,
-                json!({"error":"session creation owner failed"}),
-            )
-        })
+    tokio::spawn(async move {
+        let _lifecycle = lifecycle;
+        create_session_owned(&owner, requested).await
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            ReplyKind::Internal,
+            json!({"error":"session creation owner failed"}),
+        )
+    })
 }
 
 async fn create_session_owned(
     state: &Service,
     requested: CreateSessionRequest,
 ) -> (ReplyKind, Value) {
-    let _lifecycle = state.session_lifecycle.lock().await;
-    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
-        return (
-            ReplyKind::Unavailable,
-            json!({"error":"service shutting down"}),
-        );
+    if state.is_closing() {
+        return session_start_unavailable();
     }
     let project = match project_by_id(
         state,
@@ -811,12 +1038,13 @@ async fn create_session_owned(
         Ok((session, record)) => {
             let ready = session.ready();
             let snapshot = session.snapshot().await;
-            let saved = resources::publish_record(
+            let saved = resources::publish_started_session(
                 state,
                 RegistryEntry {
                     session_id: id.clone(),
                     project_id: Some(project.id.clone()),
                     title: None,
+                    title_source: None,
                     parent_session_id: None,
                     fork_entry_id: None,
                     relation: None,
@@ -829,9 +1057,8 @@ async fn create_session_owned(
             .await;
             if let Err(error) = saved {
                 session.shutdown().await;
-                return resources::reply_error(error);
+                return error;
             }
-            state.watch_turn_ends(&id, &session);
             state.watch_turn_ends(&id, &session);
             state.sessions.write().await.insert(id.clone(), session);
             state.touch_session(&id).await;
@@ -989,10 +1216,14 @@ async fn fork_session_impl(
                 .into_reply()
         }
     };
+    // A queued caller owns this wait and its reserved permit. Once admitted,
+    // transfer both guards to the owner for preparation and cleanup.
+    let lifecycle = Arc::clone(&state.session_lifecycle).lock_owned().await;
     let owner = state.clone();
     let source_id = source_id.to_owned();
     tokio::spawn(async move {
         let _permit = permit;
+        let _lifecycle = lifecycle;
         fork_session_owned(&owner, &source_id, entry_id, requested_title).await
     })
     .await
@@ -1004,13 +1235,8 @@ async fn fork_session_owned(
     entry_id: Option<String>,
     requested_title: Option<String>,
 ) -> ServiceReply {
-    let _lifecycle = state.session_lifecycle.lock().await;
-    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
-        return (
-            ReplyKind::Unavailable,
-            json!({"error":"service shutting down"}),
-        )
-            .into_reply();
+    if state.is_closing() {
+        return session_start_unavailable().into_reply();
     }
     if let Err(error) = state.check_session_admission(source_id).await {
         return error.into_reply();
@@ -1028,16 +1254,18 @@ async fn fork_session_owned(
             .into_reply();
     }
     let title = match validated_title(requested_title) {
-        Ok(Some(title)) => title,
-        Ok(None) => {
-            if entry_id.is_some() {
-                format!("Fork of {source_id}")
-            } else {
-                format!("Clone of {source_id}")
-            }
-        }
+        Ok(Some(title)) => (title, crate::naming::TITLE_SOURCE_USER),
+        Ok(None) => (
+            match entry_id {
+                Some(_) => format!("Fork of {source_id}"),
+                None => format!("Clone of {source_id}"),
+            },
+            // Provisional: the first prompt of the fork names it.
+            crate::naming::TITLE_SOURCE_PLACEHOLDER,
+        ),
         Err((status, body)) => return (status, body).into_reply(),
     };
+    let (title, title_source) = title;
     let requested_id = uuid::Uuid::new_v4().to_string();
     let project = match session_project(state, source_id).await {
         Ok(project) => project,
@@ -1171,23 +1399,14 @@ async fn fork_session_owned(
             return resources::reply_error(error).into_reply();
         }
     };
-    // Shutdown sets closing before waiting for this lifecycle owner. Caller
-    // cancellation alone never discards completion; shutdown may refuse it.
-    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
-        session.shutdown().await;
-        return (
-            ReplyKind::Unavailable,
-            json!({"error":"service shutting down"}),
-        )
-            .into_reply();
-    }
     let snapshot = session.snapshot().await;
-    let saved = resources::publish_record(
+    let saved = resources::publish_started_session(
         state,
         RegistryEntry {
             session_id: actual_id.clone(),
             project_id: Some(project.id.clone()),
             title: Some(title.clone()),
+            title_source: Some(title_source.to_string()),
             parent_session_id: Some(source_id.to_string()),
             fork_entry_id: entry_id.clone(),
             relation: Some(if entry_id.is_some() { "fork" } else { "clone" }.into()),
@@ -1200,9 +1419,8 @@ async fn fork_session_owned(
     .await;
     if let Err(error) = saved {
         session.shutdown().await;
-        return resources::reply_error(error).into_reply();
+        return error.into_reply();
     }
-    state.watch_turn_ends(&actual_id, &session);
     state.watch_turn_ends(&actual_id, &session);
     state
         .sessions
@@ -1225,24 +1443,25 @@ async fn fork_session_owned(
 
 /// Reopen a remembered session whose native host is not running.
 pub async fn open_session(state: &Service, id: String) -> (ReplyKind, Value) {
+    // Transfer the admission guard to the owner so concurrent opens cannot
+    // start two native writers for the same transcript.
+    let lifecycle = Arc::clone(&state.session_lifecycle).lock_owned().await;
     let owner = state.clone();
-    tokio::spawn(async move { open_session_owned(&owner, id).await })
-        .await
-        .unwrap_or_else(|_| {
-            (
-                ReplyKind::Internal,
-                json!({"error":"session restoration owner failed"}),
-            )
-        })
+    tokio::spawn(async move {
+        let _lifecycle = lifecycle;
+        open_session_owned(&owner, id).await
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            ReplyKind::Internal,
+            json!({"error":"session restoration owner failed"}),
+        )
+    })
 }
 async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
-    // Concurrent tabs must not spawn two native writers for the same transcript.
-    let _lifecycle = state.session_lifecycle.lock().await;
-    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
-        return (
-            ReplyKind::Unavailable,
-            json!({"error":"service shutting down"}),
-        );
+    if state.is_closing() {
+        return session_start_unavailable();
     }
     if let Err(error) = state.check_session_admission(&id).await {
         return error;
@@ -1281,7 +1500,7 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
         if let Some(area) = session.ready()["sharedHostArea"].as_str() {
             return match state.attach_host_area_locked(area, Some(&id)).await {
                 Ok(_) => (ReplyKind::Success, json!({"sessionId":id,"status":"ready"})),
-                Err(error) => (ReplyKind::HostUnavailable, json!({"error":error})),
+                Err((kind, error)) => (kind, json!({"error":error})),
             };
         }
         match session.await_exit_confirmation().await {
@@ -1337,12 +1556,15 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
             if let Some(latest) = state.registry.read().await.get(&id) {
                 entry = latest.clone();
             }
-            let saved = resources::publish_record(
+            let saved = resources::publish_started_session(
                 state,
                 RegistryEntry {
                     session_id: id.clone(),
                     project_id: Some(project.id.clone()),
                     title: entry.title.clone(),
+                    // `publish_record` merges into the existing entry, so the
+                    // stored provenance survives this configuration write.
+                    title_source: None,
                     parent_session_id: entry.parent_session_id.clone(),
                     fork_entry_id: entry.fork_entry_id.clone(),
                     relation: entry.relation.clone(),
@@ -1355,9 +1577,8 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
             .await;
             if let Err(error) = saved {
                 session.shutdown().await;
-                return resources::reply_error(error);
+                return error;
             }
-            state.watch_turn_ends(&id, &session);
             state.watch_turn_ends(&id, &session);
             state.sessions.write().await.insert(id.clone(), session);
             state.touch_session(&id).await;
@@ -1398,16 +1619,6 @@ pub struct SessionListQuery {
 }
 
 pub async fn list_sessions(state: &Service, query: SessionListQuery) -> Value {
-    let sessions = state.sessions.read().await;
-    let registry = state.registry.read().await;
-    let project_names: HashMap<String, String> = state
-        .projects
-        .read()
-        .await
-        .entries
-        .iter()
-        .map(|project| (project.id.clone(), project.name.clone()))
-        .collect();
     let search = query
         .q
         .as_deref()
@@ -1426,35 +1637,94 @@ pub async fn list_sessions(state: &Service, query: SessionListQuery) -> Value {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_lowercase);
+    let project_names: HashMap<String, String> = if search.is_some() {
+        state
+            .projects
+            .read()
+            .await
+            .entries
+            .iter()
+            .map(|project| (project.id.clone(), project.name.clone()))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    // Capture matching metadata and host references together. A slow host
+    // projection must not hold up unrelated registry or session-map writes.
+    let candidates = {
+        let sessions = state.sessions.read().await;
+        let registry = state.registry.read().await;
+        let mut candidates = Vec::new();
+        for entry in registry.entries() {
+            let project_id = entry
+                .project_id
+                .as_deref()
+                .unwrap_or(&state.default_project_id);
+            if query
+                .project_id
+                .as_deref()
+                .is_some_and(|id| id != project_id)
+            {
+                continue;
+            }
+            let preferences = registry.preferences(&entry.session_id);
+            if query
+                .archived
+                .is_some_and(|archived| archived != preferences.archived)
+                || query
+                    .pinned
+                    .is_some_and(|pinned| pinned != preferences.pinned)
+                || tag.as_ref().is_some_and(|tag| {
+                    !preferences
+                        .tags
+                        .iter()
+                        .any(|item| item.to_lowercase() == *tag)
+                })
+            {
+                continue;
+            }
+            candidates.push((
+                entry.clone(),
+                preferences,
+                registry.deletion(&entry.session_id).is_some(),
+                sessions.get(&entry.session_id).cloned(),
+            ));
+        }
+        candidates
+    };
     let mut summaries = Vec::new();
-    for entry in registry.entries() {
-        let snapshot = match sessions.get(&entry.session_id) {
-            Some(session) => Some(session.snapshot().await),
+    for (entry, preferences, deleting, session) in candidates {
+        let snapshot = match session {
+            Some(session) => Some(session.list_snapshot().await),
             None => None,
         };
         let project_id = entry
             .project_id
-            .clone()
-            .unwrap_or_else(|| state.default_project_id.clone());
-        let preferences = registry.preferences(&entry.session_id);
-        let title = entry.title.clone().or_else(|| {
+            .as_deref()
+            .unwrap_or(&state.default_project_id);
+        let title = entry.title.as_deref().or_else(|| {
             snapshot
                 .as_ref()
-                .and_then(|snapshot| snapshot.title.clone())
+                .and_then(|snapshot| snapshot.title.as_deref())
         });
         let status = snapshot
             .as_ref()
-            .map(|snapshot| snapshot.status.clone())
-            .unwrap_or_else(|| "offline".into());
-        let project_name = project_names.get(&project_id).cloned().unwrap_or_default();
-        let searchable = format!(
-            "{} {} {}",
-            title.as_deref().unwrap_or_default(),
-            entry.session_id,
-            project_name
-        )
-        .to_lowercase();
+            .map_or("offline", |snapshot| snapshot.status.as_str());
+        if status_filter
+            .as_deref()
+            .is_some_and(|filter| filter != status.to_lowercase())
+        {
+            continue;
+        }
         if let Some(search) = &search {
+            let project_name = project_names.get(project_id).map_or("", String::as_str);
+            let searchable = format!(
+                "{} {} {}",
+                title.unwrap_or_default(),
+                entry.session_id,
+                project_name
+            )
+            .to_lowercase();
             if !searchable.contains(search)
                 && !preferences
                     .tags
@@ -1464,42 +1734,11 @@ pub async fn list_sessions(state: &Service, query: SessionListQuery) -> Value {
                 continue;
             }
         }
-        if query
-            .project_id
-            .as_deref()
-            .is_some_and(|value| value != project_id)
-        {
-            continue;
-        }
-        if let Some(tag) = &tag {
-            if !preferences
-                .tags
-                .iter()
-                .any(|item| item.to_lowercase() == *tag)
-            {
-                continue;
-            }
-        }
-        if status_filter
-            .as_deref()
-            .is_some_and(|value| value != status.to_lowercase())
-        {
-            continue;
-        }
-        if query
-            .archived
-            .is_some_and(|value| value != preferences.archived)
-            || query
-                .pinned
-                .is_some_and(|value| value != preferences.pinned)
-        {
-            continue;
-        }
         summaries.push(json!({
             "projectId": project_id,
             "pinned": preferences.pinned,
             "archived": preferences.archived,
-            "deleting": registry.deletion(&entry.session_id).is_some(),
+            "deleting": deleting,
             "tags": preferences.tags,
             "sessionId": entry.session_id,
             "title": title,
@@ -1520,10 +1759,10 @@ pub async fn list_sessions(state: &Service, query: SessionListQuery) -> Value {
             "parentSessionId": entry.parent_session_id,
             "forkEntryId": entry.fork_entry_id,
             "relation": entry.relation,
-            "error": snapshot.as_ref().and_then(|snapshot| snapshot.last_error.clone()),
+            "error": snapshot.as_ref().and_then(|snapshot| snapshot.last_error.as_ref()),
             "latestSettlement": snapshot
                 .as_ref()
-                .and_then(|snapshot| snapshot.latest_settlement.clone()),
+                .and_then(|snapshot| snapshot.latest_settlement.as_ref()),
         }));
     }
     // Sort by the last settled turn. A session that never settled a run
@@ -1646,26 +1885,8 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
     let Some(session) = session else {
         return (ReplyKind::NotFound, json!({"error":"session not found"}));
     };
-    if command.kind == "prompt" {
-        if let Some(message) = command.payload.get("message").and_then(Value::as_str) {
-            let title = summarize(message);
-            let mut registry = state.registry.write().await;
-            if let Some(mut entry) = registry
-                .get(&id)
-                .filter(|entry| entry.title.is_none())
-                .cloned()
-            {
-                entry.title = Some(title.clone());
-                entry.updated_at = session.snapshot().await.updated_at;
-                // Persist before accepting a prompt. An I/O failure must not return a
-                // failed request after the provider has already begun spending tokens.
-                if let Err(error) = registry.upsert(entry) {
-                    return (ReplyKind::Internal, json!({"error":error}));
-                }
-                session.set_title_if_empty(&title).await;
-            }
-        }
-    }
+    // A compaction names itself from the summary it produces, so it is scheduled
+    // by the settlement watcher rather than here.
     let request_id = protocol::command_id(&command);
     let mut value = serde_json::to_value(&command).unwrap_or_else(|_| json!({}));
     value["id"] = request_id.clone();
@@ -1673,8 +1894,37 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
     // races after the metadata check. Unrelated lifecycle work must never delay
     // abort/dialog replies, so command admission takes no service-wide mutex.
     let result = session.send(value).await;
+    let accepted_prompt = command
+        .payload
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|_| {
+            command.kind == "prompt"
+                && result.as_ref().is_ok_and(|response| {
+                    response["success"] == true && response["data"]["accepted"] == true
+                })
+        });
+    let anchor = if let Some(message) = accepted_prompt {
+        match state.note_prompt_anchor(&id, &session, message).await {
+            Ok(anchor) => anchor.map(|anchor| (anchor, message)),
+            Err(error) => {
+                // The native acknowledgement remains authoritative even when
+                // the supplemental registry cannot store the fallback title.
+                eprintln!("rpi-extcore: cannot set the prompt title for {id}: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     match result {
-        Ok(response) => (ReplyKind::Success, response),
+        Ok(response) => {
+            if let Some((anchor, prompt)) = anchor {
+                // Only a host that accepted the prompt starts a naming call.
+                state.spawn_title_name(&id, &session, anchor, prompt).await;
+            }
+            (ReplyKind::Success, response)
+        }
         Err(error) => (
             ReplyKind::HostUnavailable,
             protocol::response(Some(request_id), &command.kind, Err(error)),
@@ -1757,13 +2007,63 @@ pub async fn snapshot_with_options(
         )
             .into_reply();
     }
-    let data = &response["data"];
+    let (last_seq, gap, events) = session.buffered_replay(Some(start)).await;
+    if gap {
+        return (
+            ReplyKind::Conflict,
+            json!({
+                "error":"events changed too quickly while loading the snapshot; retry loading",
+                "code":"snapshot_events_evicted"
+            }),
+        )
+            .into_reply();
+    }
+    // Snapshot cursors belong to a particular live host. A reused session ID
+    // may now point to a different host even if the original RPC succeeded.
+    if !state
+        .live_session(&id)
+        .await
+        .is_some_and(|current| Arc::ptr_eq(&current, &session))
+    {
+        return (
+            ReplyKind::Conflict,
+            json!({
+                "error":"native session changed while loading the snapshot; retry loading",
+                "code":"snapshot_host_changed"
+            }),
+        )
+            .into_reply();
+    }
+    let mut snapshot = snapshot_payload(
+        id,
+        host_snapshot,
+        response,
+        history_response,
+        last_seq,
+        events,
+    );
+    snapshot["eventEpoch"] = session.event_epoch().to_string().into();
+    snapshot.into_reply()
+}
+
+fn snapshot_payload(
+    id: String,
+    mut host_snapshot: crate::host::HostSnapshot,
+    mut response: Value,
+    history_response: Option<Result<Value, String>>,
+    last_seq: u64,
+    events: Vec<crate::host::BufferedEvent>,
+) -> Value {
+    let mut data = match response.get_mut("data").map(Value::take) {
+        Some(Value::Object(fields)) => fields,
+        _ => serde_json::Map::new(),
+    };
     let history = history_response
         .and_then(Result::ok)
         .filter(|value| value["success"] == Value::Bool(true))
-        .and_then(|value| value.get("data").cloned())
+        .and_then(|mut value| value.get_mut("data").map(Value::take))
         .unwrap_or_else(|| json!({"records": [], "hasMore": false}));
-    let latest_settlement = host_snapshot.latest_settlement.clone().or_else(|| {
+    let latest_settlement = host_snapshot.latest_settlement.or_else(|| {
         history
             .get("records")
             .and_then(Value::as_array)
@@ -1777,61 +2077,67 @@ pub async fn snapshot_with_options(
                     .cloned()
             })
     });
-    let (last_seq, gap, events) = session.buffered_replay(Some(start)).await;
-    if gap {
-        return (
-            ReplyKind::Conflict,
-            json!({
-                "error":"events changed too quickly while loading the snapshot; retry loading",
-                "code":"snapshot_events_evicted"
-            }),
-        )
-            .into_reply();
-    }
     let events = events
         .into_iter()
         .map(|event| {
             let mut value = event.value;
             crate::timing::refresh_event(&mut value);
-            json!({"seq": event.seq, "event": value})
+            Value::Object(
+                [
+                    ("seq".to_owned(), event.seq.into()),
+                    ("event".to_owned(), value),
+                ]
+                .into_iter()
+                .collect(),
+            )
         })
-        .collect::<Vec<_>>();
-    json!({
-        "sessionId": id,
-        "messages": data["messages"].clone(),
-        "supportedCommands": session.ready()["supportedCommands"].clone(),
-        "status": host_snapshot.status,
-        "total": data["total"].clone(),
-        "truncated": data["truncated"].clone(),
-        "firstId": data["firstId"].clone(),
-        "lastId": data["lastId"].clone(),
-        "hasMore": data["hasMore"].clone(),
-        "leafId": data["leafId"].clone(),
-        "pendingResume": data["pendingResume"].clone(),
-        "latestSettlement": latest_settlement,
-        "pendingDialog": host_snapshot.pending_dialog,
-        "pendingDialogs": host_snapshot.pending_dialogs,
-        "history": history,
-        "lastSeq": last_seq,
-        "events": events,
-    })
-    .into_reply()
-}
-
-/// Compact a prompt into a sidebar title.
-fn summarize(message: &str) -> String {
-    let line = message.lines().find(|line| !line.trim().is_empty());
-    let text = line.unwrap_or(message).trim();
-    let mut title: String = text.chars().take(60).collect();
-    if text.chars().count() > 60 {
-        title.push('…');
+        .collect();
+    let commands = host_snapshot
+        .ready
+        .get_mut("supportedCommands")
+        .map(Value::take)
+        .unwrap_or_default();
+    // Construct the object from owned values. The generic json! value path
+    // serializes borrowed values and would duplicate these large payloads.
+    let mut snapshot: serde_json::Map<String, Value> = [
+        ("sessionId", id.into()),
+        ("supportedCommands", commands),
+        ("status", host_snapshot.status.into()),
+        ("latestSettlement", latest_settlement.unwrap_or_default()),
+        (
+            "pendingDialog",
+            host_snapshot.pending_dialog.unwrap_or_default(),
+        ),
+        (
+            "pendingDialogs",
+            Value::Array(host_snapshot.pending_dialogs),
+        ),
+        ("history", history),
+        ("lastSeq", last_seq.into()),
+        ("events", Value::Array(events)),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect();
+    for key in [
+        "messages",
+        "total",
+        "truncated",
+        "firstId",
+        "lastId",
+        "hasMore",
+        "leafId",
+        "pendingResume",
+    ] {
+        snapshot.insert(key.to_owned(), data.remove(key).unwrap_or_default());
     }
-    title
+    Value::Object(snapshot)
 }
 
 pub fn replay_gap(after: Option<u64>, first: Option<u64>, latest: u64) -> bool {
     after.is_some_and(|after| {
-        after > latest || first.is_some_and(|first| after.saturating_add(1) < first)
+        after > latest
+            || (after < latest && first.is_none_or(|first| after.saturating_add(1) < first))
     })
 }
 
@@ -1881,6 +2187,64 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn custom_registries_keep_project_catalogs_separate_after_legacy_load() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("projects").join("workspace");
+        std::fs::create_dir_all(&project).unwrap();
+        let start = |name| {
+            Service::new(BackendConfig {
+                project: project.clone(),
+                registry: root.path().join(name),
+                ..BackendConfig::default()
+            })
+        };
+        let rename = |name: &str| RenameProjectRequest { name: name.into() };
+        let legacy = start("sessions.json").unwrap();
+        let project_id = legacy.default_project_id.clone();
+        assert_eq!(
+            rename_project(&legacy, project_id.clone(), rename("Prior catalog"))
+                .await
+                .0,
+            ReplyKind::Success
+        );
+        let legacy_path = root.path().join("projects.json");
+        let original = std::fs::read(&legacy_path).unwrap();
+        legacy.shutdown().await;
+
+        let first = start("a.json").unwrap();
+        let second = start("b.json").unwrap();
+        for (service, title) in [(&first, "First name"), (&second, "Second name")] {
+            assert_eq!(
+                service.projects.read().await.entries[0].name,
+                "Prior catalog"
+            );
+            assert_eq!(
+                rename_project(service, project_id.clone(), rename(title))
+                    .await
+                    .0,
+                ReplyKind::Success
+            );
+            service.shutdown().await;
+        }
+        assert_eq!(std::fs::read(&legacy_path).unwrap(), original);
+        for (registry, title) in [
+            ("a.json", "First name"),
+            ("b.json", "Second name"),
+            ("sessions.json", "Prior catalog"),
+        ] {
+            let reopened = start(registry).unwrap();
+            assert_eq!(reopened.projects.read().await.entries[0].name, title);
+            reopened.shutdown().await;
+        }
+        std::fs::write(
+            root.path().join(".rpi-project-catalogs/a.json"),
+            b"corrupt catalog",
+        )
+        .unwrap();
+        assert!(start("a.json").is_err());
+    }
 
     #[test]
     fn host_version_parses_the_native_banner() {
@@ -2033,6 +2397,7 @@ mod tests {
                         session_id: id.clone(),
                         project_id: Some(service.default_project_id.clone()),
                         title: None,
+                        title_source: None,
                         parent_session_id: None,
                         fork_entry_id: None,
                         relation: None,
@@ -2085,6 +2450,76 @@ mod tests {
             .expect("settlement time is recorded");
         assert!(newer_ended >= older_ended);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_payload_reuses_owned_native_json() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (host, _events) = HostSession::test_connection(writer, 8);
+        let messages = json!({"data":{"messages":[{"content":"native body"}],"total":1}});
+        let history = json!({"success":true,"data":{"records":[{"type":"operation_finished","content":"history body"}]}});
+        let events = vec![crate::host::BufferedEvent {
+            seq: 7,
+            value: json!({"type":"message_update","text":"live body"}),
+        }];
+        let addresses = [
+            messages["data"]["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            history["data"]["records"][0]["content"]
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            events[0].value["text"].as_str().unwrap().as_ptr(),
+        ];
+        let payload = snapshot_payload(
+            "test".into(),
+            host.snapshot().await,
+            messages,
+            Some(Ok(history)),
+            7,
+            events,
+        );
+        let retained = [
+            &payload["messages"][0]["content"],
+            &payload["history"]["records"][0]["content"],
+            &payload["events"][0]["event"]["text"],
+        ];
+        assert_eq!(
+            retained.map(|value| value.as_str().unwrap()),
+            ["native body", "history body", "live body"]
+        );
+        for (index, (value, address)) in retained.into_iter().zip(addresses).enumerate() {
+            assert_eq!(
+                value.as_str().unwrap().as_ptr(),
+                address,
+                "payload {index} copied its text buffer"
+            );
+        }
+        assert_eq!(
+            payload["latestSettlement"],
+            payload["history"]["records"][0]
+        );
+        assert_eq!(payload["events"][0]["seq"], 7);
+    }
+
+    #[tokio::test]
+    async fn snapshot_payload_preserves_defaults_when_native_metadata_is_absent() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (host, _events) = HostSession::test_connection(writer, 8);
+        let payload = snapshot_payload(
+            "test".into(),
+            host.snapshot().await,
+            json!({"data":"invalid root"}),
+            None,
+            0,
+            Vec::new(),
+        );
+        assert_eq!(payload["messages"], Value::Null);
+        assert_eq!(payload["leafId"], Value::Null);
+        assert_eq!(payload["history"], json!({"records":[],"hasMore":false}));
+        assert_eq!(payload["events"], json!([]));
     }
 
     #[tokio::test]
@@ -2144,6 +2579,140 @@ mod tests {
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[tokio::test]
+    async fn root_snapshot_retries_when_the_native_host_is_replaced_during_the_read() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let root = tempfile::tempdir().unwrap();
+        let service = Arc::new(
+            Service::new(BackendConfig {
+                project: root.path().into(),
+                registry: root.path().join("sessions.json"),
+                ..BackendConfig::default()
+            })
+            .unwrap(),
+        );
+        let (first_writer, first_peer) = tokio::io::duplex(4096);
+        let (first_host, first_replies) = HostSession::test_connection(first_writer, 16);
+        service
+            .sessions
+            .write()
+            .await
+            .insert("history".into(), first_host);
+        let (second_writer, second_peer) = tokio::io::duplex(4096);
+        let (second_host, second_replies) = HostSession::test_connection(second_writer, 16);
+
+        let options = SnapshotOptions {
+            include_history: Some(false),
+            ..Default::default()
+        };
+        let read_snapshot = || {
+            let service = Arc::clone(&service);
+            let options = options.clone();
+            tokio::spawn(
+                async move { snapshot_with_options(&service, "history".into(), options).await },
+            )
+        };
+
+        let first_read = read_snapshot();
+        let request: Value = serde_json::from_str(
+            &BufReader::new(first_peer)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        service
+            .sessions
+            .write()
+            .await
+            .insert("history".into(), second_host);
+        first_replies
+            .send(json!({"type":"response","id":request["id"],"success":true,
+                "data":{"messages":[{"entryId":"old-host"}]}}))
+            .unwrap();
+
+        let result = first_read.await.unwrap();
+        assert_eq!(result.kind, ReplyKind::Conflict, "{}", result.value);
+        assert_eq!(result.value["code"], "snapshot_host_changed");
+
+        second_replies
+            .send_projected(json!({"type":"message_start"}))
+            .await;
+        let second_read = read_snapshot();
+        let request: Value = serde_json::from_str(
+            &BufReader::new(second_peer)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        second_replies
+            .send(json!({"type":"response","id":request["id"],"success":true,
+                "data":{"messages":[{"entryId":"new-host"}]}}))
+            .unwrap();
+        let result = second_read.await.unwrap();
+        assert_eq!(result.kind, ReplyKind::Success);
+        assert_eq!(result.value["messages"][0]["entryId"], "new-host");
+        assert_eq!(result.value["lastSeq"], 1);
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_retries_when_byte_eviction_crosses_its_boundary() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let root = tempfile::tempdir().unwrap();
+        let service = Service::new(BackendConfig {
+            project: root.path().into(),
+            registry: root.path().join("sessions.json"),
+            ..BackendConfig::default()
+        })
+        .unwrap();
+        let (writer, peer) = tokio::io::duplex(4096);
+        let (session, peer_events) = HostSession::test_connection(writer, 16);
+        service
+            .sessions
+            .write()
+            .await
+            .insert("history".into(), session);
+        let fixture = tokio::spawn(async move {
+            let mut lines = BufReader::new(peer).lines();
+            for index in 0..2 {
+                let request: Value =
+                    serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                assert_eq!(request["type"], "get_messages");
+                if index == 0 {
+                    peer_events
+                        .send_projected(
+                            json!({"type":"message_end","text":"x".repeat(8 * 1024 * 1024)}),
+                        )
+                        .await;
+                }
+                peer_events
+                    .send(json!({"type":"response","id":request["id"],"success":true,"data":{"messages":[]}}))
+                    .unwrap();
+            }
+        });
+        let options = SnapshotOptions {
+            include_history: Some(false),
+            ..Default::default()
+        };
+        let first = snapshot_with_options(&service, "history".into(), options.clone()).await;
+        assert_eq!(first.kind, ReplyKind::Conflict);
+        assert_eq!(first.value["code"], "snapshot_events_evicted");
+        let retry = snapshot_with_options(&service, "history".into(), options).await;
+        assert_eq!(retry.kind, ReplyKind::Success);
+        assert_eq!(retry.value["lastSeq"], 1);
+        assert_eq!(retry.value["events"], json!([]));
+        fixture.await.unwrap();
+        service.shutdown().await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn cancelled_auth_refresh_terminates_its_native_process() {
@@ -2190,14 +2759,17 @@ mod tests {
         assert!(replay_gap(Some(100), Some(1), 20));
         assert!(!replay_gap(Some(99), Some(100), 200));
         assert!(!replay_gap(Some(200), Some(100), 200));
+        assert!(replay_gap(Some(199), None, 200));
+        assert!(!replay_gap(Some(200), None, 200));
+        assert!(!replay_gap(None, None, 200));
     }
     #[test]
-    fn title_uses_first_non_empty_line() {
-        assert_eq!(summarize("\n\n  Fix the parser  \nmore"), "Fix the parser");
-    }
-    #[test]
-    fn title_is_truncated() {
-        let title = summarize(&"x".repeat(120));
+    fn prompt_placeholders_keep_the_previous_sidebar_shape() {
+        assert_eq!(
+            crate::naming::fallback_title("\n\n  Fix the parser  \nmore"),
+            "Fix the parser"
+        );
+        let title = crate::naming::fallback_title(&"x".repeat(120));
         assert_eq!(title.chars().count(), 61);
         assert!(title.ends_with('…'));
     }
@@ -2206,6 +2778,135 @@ mod tests {
 #[cfg(test)]
 mod run_timing_service_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn admitted_timing_reader_allows_other_session_changes_and_revalidates_the_source() {
+        let root = tempfile::tempdir().unwrap();
+        let timing_session = uuid::Uuid::new_v4().to_string();
+        let other_session = uuid::Uuid::new_v4().to_string();
+        let registry = root.path().join("registry.json");
+        std::fs::write(
+            &registry,
+            json!({"sessions":[{"sessionId":timing_session},{"sessionId":other_session}]})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join(format!("{timing_session}.jsonl")),
+            format!(
+                "{}\n",
+                json!({"kind":"header","version":4,"id":timing_session})
+            ),
+        )
+        .unwrap();
+        let state = Service::new(BackendConfig {
+            project: root.path().to_path_buf(),
+            registry,
+            session_dir: Some(root.path().into()),
+            ..BackendConfig::default()
+        })
+        .unwrap();
+        let mut timing = Box::pin(run_timings(
+            &state,
+            timing_session.clone(),
+            RunTimingsQuery::default(),
+        ));
+        let during_read = {
+            let _cache = state.run_timing_cache.lock().unwrap();
+            assert!(futures_util::poll!(&mut timing).is_pending());
+            assert_eq!(state.run_timing_workers.available_permits(), 1);
+            let mut rename = Box::pin(rename_session(
+                &state,
+                other_session,
+                RenameRequest {
+                    title: "Other session".into(),
+                },
+            ));
+            futures_util::poll!(&mut rename)
+        };
+        assert!(
+            matches!(
+                during_read,
+                std::task::Poll::Ready(ServiceReply {
+                    kind: ReplyKind::Success,
+                    ..
+                })
+            ),
+            "{during_read:?}"
+        );
+        assert_eq!(timing.await.kind, ReplyKind::Success);
+
+        let mut timing = Box::pin(run_timings(
+            &state,
+            timing_session.clone(),
+            RunTimingsQuery::default(),
+        ));
+        {
+            let _cache = state.run_timing_cache.lock().unwrap();
+            assert!(futures_util::poll!(&mut timing).is_pending());
+            let _lifecycle = state.session_lifecycle.try_lock().unwrap();
+            let mut registry = state.registry.try_write().unwrap();
+            let mut replacement = registry.get(&timing_session).unwrap().clone();
+            replacement.created_at += 1;
+            assert!(registry.remove(&timing_session).unwrap());
+            registry.upsert(replacement).unwrap();
+        }
+        let stale = timing.await;
+        assert_eq!(stale.kind, ReplyKind::Conflict);
+        assert_eq!(
+            stale.value["error"],
+            "session timing source changed; retry without a cursor"
+        );
+        state.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn queued_timing_reader_leaves_other_session_lifecycle_operations_available() {
+        let root = tempfile::tempdir().unwrap();
+        let timing_session = uuid::Uuid::new_v4().to_string();
+        let other_session = uuid::Uuid::new_v4().to_string();
+        let registry = root.path().join("registry.json");
+        std::fs::write(
+            &registry,
+            json!({"sessions":[{"sessionId":timing_session},{"sessionId":other_session}]})
+                .to_string(),
+        )
+        .unwrap();
+        let state = Service::new(BackendConfig {
+            project: root.path().to_path_buf(),
+            registry,
+            ..BackendConfig::default()
+        })
+        .unwrap();
+        let workers = state.run_timing_workers.acquire_many(2).await.unwrap();
+        let mut timing = Box::pin(run_timings(
+            &state,
+            timing_session,
+            RunTimingsQuery::default(),
+        ));
+        assert!(futures_util::poll!(&mut timing).is_pending());
+        let mut rename = Box::pin(rename_session(
+            &state,
+            other_session,
+            RenameRequest {
+                title: "Other session".into(),
+            },
+        ));
+        let during_timing_pressure = futures_util::poll!(&mut rename);
+        drop(timing);
+        drop(workers);
+        drop(rename);
+        state.shutdown().await;
+
+        assert!(matches!(
+            during_timing_pressure,
+            std::task::Poll::Ready(ServiceReply {
+                kind: ReplyKind::Success,
+                ..
+            })
+        ));
+    }
+
     #[tokio::test]
     async fn run_timings_reads_known_native_transcripts_without_starting_a_host() {
         let root =
@@ -2242,6 +2943,7 @@ mod run_timing_service_tests {
                 session_id: id.clone(),
                 project_id: Some(state.default_project_id.clone()),
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,

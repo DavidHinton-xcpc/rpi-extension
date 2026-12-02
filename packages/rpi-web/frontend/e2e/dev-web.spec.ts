@@ -70,6 +70,7 @@ const capabilities = {
     "files",
     "git_diff",
   ],
+  autoName: false,
   parityComplete: false,
 };
 
@@ -1718,7 +1719,7 @@ test("narrow desktop sidebar keeps version badges inside the brand row", async (
   await expect(page.locator(".brand-version").first()).toHaveText(
     "v0.1.101-preview",
   );
-  await expect(page.locator(".brand-host-version")).toBeHidden();
+  await expect(page.locator(".brand-host-version")).not.toBeInViewport();
   const brandBounds = await brand.evaluate((element) => {
     const right = element.getBoundingClientRect().right;
     const overflow = [...element.querySelectorAll(".brand-version")]
@@ -1735,12 +1736,6 @@ test("narrow desktop sidebar keeps version badges inside the brand row", async (
   ).toBe(true);
 });
 
-/**
- * The container query measures the sidebar's content box, so the width that
- * hides the host pill must be driven by the row's real overflow point. These
- * two cases pin the edges: the 248px default keeps both pills, and the width
- * where they no longer fit drops only the secondary one.
- */
 test("the default sidebar width keeps both version pills", async ({ page }) => {
   await mockHost(page);
   await page.route("**/api/v1/capabilities", (route) =>
@@ -1756,7 +1751,7 @@ test("the default sidebar width keeps both version pills", async ({ page }) => {
   await expect(page.locator(".brand-version").first()).toHaveText(
     "v0.1.101-preview",
   );
-  await expect(page.locator(".brand-host-version")).toBeVisible();
+  await expect(page.locator(".brand-host-version")).toBeInViewport();
   expect(
     await page.locator(".sidebar-brand").evaluate((element) => ({
       contentBox: (() => {
@@ -1772,7 +1767,7 @@ test("the default sidebar width keeps both version pills", async ({ page }) => {
   ).toMatchObject({ overflow: 0 });
 });
 
-test("the host pill only drops once the two pills no longer fit", async ({
+test("long host versions stay inside the sidebar brand row", async ({
   page,
 }) => {
   await mockHost(page);
@@ -1781,40 +1776,43 @@ test("the host pill only drops once the two pills no longer fit", async ({
       json: {
         ...capabilities,
         version: "0.1.101-preview",
-        hostVersion: "0.31.0",
+        hostVersion: "0.31.0-preview.123456789",
       },
     }),
   );
-  // 240px sidebar (216px content box) is the last width at which both pills
-  // still fit; 234px (215px content box) is the first at which they do not.
-  const measure = async (width: number) => {
-    await page.addInitScript((value) => {
-      localStorage.setItem("rpi-sidebar-width", String(value));
-    }, width);
-    await page.goto("/");
-    await expect(page.locator(".brand-version").first()).toBeAttached();
-    return page.locator(".sidebar-brand").evaluate((element) => {
-      const row = element.getBoundingClientRect();
-      const pills = [...element.querySelectorAll(".brand-version")]
-        .filter((node) => node.getBoundingClientRect().width > 0)
-        .map((node) => (node.textContent ?? "").trim());
-      return {
-        pills,
-        past: [...element.querySelectorAll(".brand-version")]
-          .filter((node) => node.getBoundingClientRect().width > 0)
-          .filter((node) => node.getBoundingClientRect().right > row.right + 1)
-          .map((node) => (node.textContent ?? "").trim()),
-      };
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("rpi-sidebar-width"))
+      localStorage.setItem("rpi-sidebar-width", "360");
+  });
+  await page.goto("/");
+  const versions = page.locator(".sidebar-brand-versions");
+  await expect(versions.locator(".brand-version")).toHaveCount(2);
+  const measure = () =>
+    versions.evaluate((element) => {
+      const content = element.getBoundingClientRect();
+      return [...element.querySelectorAll(".brand-version")]
+        .filter((node) => {
+          const pill = node.getBoundingClientRect();
+          return pill.width > 0 && pill.top < content.bottom;
+        })
+        .map((node) => {
+          const pill = node.getBoundingClientRect();
+          return {
+            text: (node.textContent ?? "").trim(),
+            fits:
+              pill.left >= content.left - 1 && pill.right <= content.right + 1,
+          };
+        });
     });
-  };
-  expect(await measure(240)).toEqual({
-    pills: ["v0.1.101-preview", "host 0.31.0"],
-    past: [],
-  });
-  expect(await measure(234)).toEqual({
-    pills: ["v0.1.101-preview"],
-    past: [],
-  });
+  expect(await measure()).toEqual([
+    { text: "v0.1.101-preview", fits: true },
+    { text: "host 0.31.0-preview.123456789", fits: true },
+  ]);
+
+  await page.evaluate(() => localStorage.setItem("rpi-sidebar-width", "250"));
+  await page.reload();
+  await expect(versions.locator(".brand-version")).toHaveCount(2);
+  expect(await measure()).toEqual([{ text: "v0.1.101-preview", fits: true }]);
 });
 
 test("the sidebar reports the native host version beside the build", async ({
@@ -2977,7 +2975,10 @@ const markdownExample = [
   "结束段落。",
 ].join("\n");
 
-async function mockMarkdownTranscript(page: Page) {
+async function mockMarkdownTranscript(
+  page: Page,
+  markdown = () => markdownExample,
+) {
   await mockHost(page);
   await page.route("**/markdown-test-image.svg", (route) =>
     route.fulfill({
@@ -3003,7 +3004,7 @@ async function mockMarkdownTranscript(page: Page) {
                 type: "thinking",
                 thinking: "**检查思路**\n\n- 确认段落\n- 确认列表",
               },
-              { type: "text", text: markdownExample },
+              { type: "text", text: markdown() },
             ],
           },
           {
@@ -3020,6 +3021,36 @@ async function mockMarkdownTranscript(page: Page) {
     }),
   );
 }
+
+test("loads syntax highlighting only after an explicitly labeled code block", async ({
+  page,
+}) => {
+  let markdown = "## Plain Markdown\n\n```\nUnlabeled code\n```";
+  const syntaxRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      /\/(?:syntax-[^/]+|rehype-highlight|highlight__js_lib_common)\.js$/.test(
+        path,
+      )
+    )
+      syntaxRequests.push(path);
+  });
+  await mockMarkdownTranscript(page, () => markdown);
+
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Plain Markdown" }),
+  ).toBeVisible();
+  expect(syntaxRequests).toEqual([]);
+
+  markdown = "```typescript\nconst answer = 42;\n```";
+  await page.reload();
+  const code = page.locator(".markdown-code-block pre code");
+  await expect(code).toContainText("const answer = 42;");
+  await expect(code.locator(".hljs-keyword")).toHaveText("const");
+  expect(syntaxRequests.length).toBeGreaterThan(0);
+});
 
 test("markdown preserves chat line breaks, readable code and contained layouts", async ({
   page,
@@ -3196,6 +3227,157 @@ test("previews image attachments when the browser omits the MIME type", async ({
     .toBeGreaterThan(0);
 });
 
+test("a dropped image uploads once, reports byte progress and opens in the viewer", async ({
+  page,
+}) => {
+  await mockHost(page);
+  const uploads: string[] = [];
+  await page.route("**/api/v1/projects/*/upload", async (route) => {
+    const body = route.request().postDataBuffer()!.toString();
+    const name = /filename="([^"]+)"/.exec(body)![1];
+    uploads.push(name);
+    await route.fulfill({
+      json: { name, path: `.rpi/uploads/${name}`, size: 5 },
+    });
+  });
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  // A real drag carries a File through dataTransfer; the composer must treat
+  // only file drags as drops and leave text drags to the textarea.
+  const dropped = await page
+    .locator(".composer")
+    .evaluate((composer, base64) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([bytes], "chart.png", { type: "image/png" }));
+      const fire = (type: string) =>
+        composer.dispatchEvent(
+          new DragEvent(type, {
+            dataTransfer: transfer,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      const opened = fire("dragenter") === false && fire("dragover") === false;
+      fire("drop");
+      return opened;
+    }, png.toString("base64"));
+  // Preventing the default on dragover is what makes the composer a drop
+  // target; a text-only drag must not be captured.
+  expect(dropped).toBe(true);
+  await expect.poll(() => uploads).toEqual(["chart.png"]);
+  const card = page.locator(".composer-attachment");
+  await expect(card.locator(".attachment-name")).toHaveText("chart.png");
+  await expect(page.locator(".composer-drop-hint")).toHaveCount(0);
+  // The uploaded thumbnail is a real button that opens the shared image viewer.
+  const preview = card.getByRole("button", {
+    name: "Enlarge image: chart.png",
+  });
+  await expect(preview).toBeVisible();
+  await preview.click();
+  await expect(page.locator(".image-viewer")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".image-viewer")).toHaveCount(0);
+  await expect(card.locator(".attachment-name")).toHaveText("chart.png");
+});
+
+test("a slow upload keeps a byte progress bar on screen and never hangs the composer", async ({
+  page,
+}) => {
+  await mockHost(page);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/v1/projects/*/upload", async (route) => {
+    const body = route.request().postDataBuffer()!.toString();
+    const name = /filename="([^"]+)"/.exec(body)![1];
+    await gate;
+    await route.fulfill({
+      json: { name, path: `.rpi/uploads/${name}`, size: 5 },
+    });
+  });
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  // The progress rail is absent at rest and appears only while bytes move.
+  await expect(page.locator(".composer-upload")).toHaveCount(0);
+  const upload = page.locator('input[type="file"]').setInputFiles({
+    name: "big.bin",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.alloc(64 * 1024, 1),
+  });
+  const bar = page.locator(".composer-upload");
+  await expect(bar).toBeVisible();
+  await expect(bar).toHaveAttribute("role", "progressbar");
+  await expect(bar).toHaveAttribute("aria-valuenow", /^\d+$/);
+  // A half-sent file cannot be submitted.
+  await expect(
+    page.getByRole("button", { name: "Send message", exact: true }),
+  ).toBeDisabled();
+  release();
+  await upload;
+  await expect(bar).toHaveCount(0);
+  await expect(page.locator(".composer-attachment")).toContainText("big.bin");
+});
+
+test("a file drag shows the drop target and a text drag never captures the composer", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  const hint = page.locator(".composer-drop-hint");
+  await expect(hint).toHaveCount(0);
+  await page.locator(".composer").evaluate((composer) => {
+    const fileTransfer = new DataTransfer();
+    fileTransfer.items.add(
+      new File(["hello"], "notes.txt", { type: "text/plain" }),
+    );
+    composer.dispatchEvent(
+      new DragEvent("dragenter", {
+        dataTransfer: fileTransfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await expect(hint).toBeVisible();
+  await expect(page.locator(".composer")).toHaveClass(/composer-dropping/);
+  // A text-only drag is not a file drop and must not open the drop target.
+  await page.locator(".composer").evaluate((composer) => {
+    const textTransfer = new DataTransfer();
+    textTransfer.setData("text/plain", "plain words");
+    composer.dispatchEvent(
+      new DragEvent("dragenter", {
+        dataTransfer: textTransfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await page.locator(".composer").evaluate((composer) => {
+    composer.dispatchEvent(
+      new DragEvent("dragleave", {
+        dataTransfer: new DataTransfer(),
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await expect(hint).toHaveCount(0);
+  await expect(page.locator(".composer")).not.toHaveClass(/composer-dropping/);
+});
+
 test.describe("clipboard attachment upload", () => {
   const png =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -3317,7 +3499,8 @@ test.describe("clipboard attachment upload", () => {
       )
       .toBeGreaterThan(0);
     expect(names).toHaveLength(1);
-    await card.getByRole("button").click();
+    // The thumbnail is its own button now, so target the remove control by name.
+    await card.getByRole("button", { name: /^Remove attachment: / }).click();
     await expect(card).toHaveCount(0);
     await expect(page.locator(".composer textarea")).toHaveValue(
       "Please inspect",
@@ -17473,7 +17656,9 @@ test.describe("delegation tool card", () => {
     let finishDelegation!: () => void;
     const held = new Promise<void>((resolve) => (releaseSnapshot = resolve));
     const textReady = new Promise<void>((resolve) => (sendText = resolve));
-    const terminal = new Promise<void>((resolve) => (finishDelegation = resolve));
+    const terminal = new Promise<void>(
+      (resolve) => (finishDelegation = resolve),
+    );
     let snapshots = 0;
     await page.route(snapshotRoute, async (route) => {
       if (++snapshots === 1) {
@@ -17566,7 +17751,9 @@ test.describe("delegation tool card", () => {
       await expect(card.locator(".delegation-report")).toContainText(progress);
 
       releaseSnapshot();
-      await expect(page.getByText("Prompt restored from snapshot")).toBeVisible();
+      await expect(
+        page.getByText("Prompt restored from snapshot"),
+      ).toBeVisible();
       await expect(estimate).toHaveAttribute("value", "45");
       await expect(card.locator(".delegation-report")).toContainText(progress);
 
@@ -19118,8 +19305,15 @@ test("settings replace shortcut hints with session auto-archive controls", async
 }) => {
   await page.addInitScript(() => {
     localStorage.setItem("rpi-web-language", "zh");
+    localStorage.setItem(
+      "rpi-session-auto-archive",
+      JSON.stringify({ enabled: true, days: 15 }),
+    );
   });
   await mockHost(page);
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({ json: { ...capabilities, autoName: true } }),
+  );
   await page.goto("/");
   await expect(
     page.getByRole("button", { name: "新建会话", exact: false }).first(),
@@ -19128,26 +19322,61 @@ test("settings replace shortcut hints with session auto-archive controls", async
   const settings = page.getByRole("dialog");
   await expect(settings).toBeVisible();
   await expect(
-    settings.getByText("自动归档闲置会话", { exact: true }),
+    settings.getByText("自动归档不活跃的聊天", { exact: true }),
   ).toBeVisible();
-  const enabled = settings.getByLabel("自动归档闲置会话");
-  await expect(enabled).toBeChecked();
-  const days = settings.getByLabel("闲置天数");
-  await expect(days).toHaveValue("15");
-  await expect(days).toHaveAttribute("min", "1");
-  await expect(days).toHaveAttribute("max", "90");
+  await expect(
+    settings.getByText("将一段时间未活动的本地聊天归档", { exact: true }),
+  ).toBeVisible();
+  const trigger = settings.getByRole("button", {
+    name: "自动归档不活跃的聊天",
+    exact: true,
+  });
+  // A stored 15-day window is not a preset. The selector must show the window
+  // the sweep will act on, not the next preset above it.
+  await expect(trigger).toHaveText("15 天");
   await expect(settings.getByText("Ctrl / ⌘ N")).toHaveCount(0);
-  await days.fill("120");
-  await days.blur();
-  await expect(days).toHaveValue("90");
-  await days.fill("0");
-  await days.blur();
-  await expect(days).toHaveValue("1");
+  // The page describes the service's naming setting; it has no toggle.
+  await expect(
+    settings.getByText(
+      /模型会在首条提示词、压缩或分叉后的首条提示词后为会话命名/,
+    ),
+  ).toBeVisible();
+  await expect(
+    settings.getByRole("button", { name: "智能会话命名", exact: true }),
+  ).toHaveCount(0);
+  // The visible label must name the control: clicking it opens the menu.
+  await settings.getByText("自动归档不活跃的聊天", { exact: true }).click();
+  const options = page.getByRole("listbox", {
+    name: "自动归档不活跃的聊天",
+    exact: true,
+  });
+  await expect(options).toBeVisible();
+
+  await expect(options.getByRole("option")).toHaveText([
+    "永不",
+    "1 天",
+    "7 天",
+    "14 天",
+    "15 天✓",
+    "30 天",
+    "90 天",
+  ]);
+  await options.getByRole("option", { name: "30 天", exact: true }).click();
   await expect(
     page.evaluate(() =>
       JSON.parse(localStorage.getItem("rpi-session-auto-archive") ?? "null"),
     ),
-  ).resolves.toEqual({ enabled: true, days: 1 });
+  ).resolves.toEqual({ enabled: true, days: 30 });
+  await expect(trigger).toHaveText("30 天");
+
+  await trigger.click();
+  await options.getByRole("option", { name: "永不", exact: true }).click();
+  await expect(trigger).toHaveText("永不");
+  await expect(
+    page.evaluate(() =>
+      JSON.parse(localStorage.getItem("rpi-session-auto-archive") ?? "null"),
+    ),
+  ).resolves.toEqual({ enabled: false, days: 30 });
 });
 
 test("changing auto-archive settings never re-runs startup or moves the chat", async ({
@@ -19189,9 +19418,7 @@ test("changing auto-archive settings never re-runs startup or moves the chat", a
 
   await page.keyboard.press("Control+,");
   const settings = page.getByRole("dialog");
-  const days = settings.getByLabel("Days without interaction");
-  await days.fill("3");
-  await days.blur();
+  await chooseMenuOption(page, "Auto-archive inactive chats", "1 day");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
@@ -19201,7 +19428,93 @@ test("changing auto-archive settings never re-runs startup or moves the chat", a
     page.evaluate(() =>
       JSON.parse(localStorage.getItem("rpi-session-auto-archive") ?? "null"),
     ),
-  ).resolves.toEqual({ enabled: true, days: 3 });
+  ).resolves.toEqual({ enabled: true, days: 1 });
   await expect(heading).toHaveText("Mock session");
   expect(sessionMutations).toEqual(afterStartup);
+});
+
+test("settings hide a footer readout without touching the values or the details jump", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  const metrics = page.locator(".slim-metrics .composer-metric");
+  // The default row keeps all three readouts beside the details jump.
+  await expect(metrics).toHaveCount(3);
+  await expect(metrics.filter({ hasText: /^20%$/ })).toHaveCount(1);
+  await expect(page.locator(".slim-metrics .slim-metrics-more")).toBeVisible();
+
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog");
+  await expect(settings).toBeVisible();
+  // The readout toggles fold behind their section row until opened.
+  const summary = settings.locator(".footer-metric-summary");
+  await expect(summary).toBeVisible();
+  await expect(
+    settings.getByRole("checkbox", { name: "Cache hit", exact: true }),
+  ).toHaveCount(0);
+  await summary.click();
+  const cache = settings.getByRole("checkbox", {
+    name: "Cache hit",
+    exact: true,
+  });
+  await expect(cache).toBeChecked();
+  await cache.uncheck();
+  await expect(cache).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // Only the toggled readout disappears; the rest and the jump stay.
+  await expect(metrics).toHaveCount(2);
+  await expect(metrics.filter({ hasText: /^20%$/ })).toHaveCount(0);
+  await expect(page.locator(".slim-metrics .slim-metrics-more")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        JSON.parse(localStorage.getItem("rpi-web-footer-metrics") ?? "null"),
+      ),
+    )
+    .toEqual(["context", "work"]);
+
+  // The choice survives a reload instead of resetting to the default row.
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await expect(page.locator(".slim-metrics .composer-metric")).toHaveCount(2);
+  await expect(
+    page.locator(".slim-metrics .composer-metric").filter({ hasText: /^20%$/ }),
+  ).toHaveCount(0);
+});
+
+test("settings describe the default service with smart names off", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-language", "en");
+  });
+  await mockHost(page);
+  // Naming is a server-side opt-in (`autoName` / `--auto-name`); the page
+  // describes the running service and never implies it can switch it on.
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({ json: { ...capabilities, autoName: false } }),
+  );
+  await page.goto("/");
+  // The page boots before Settings opens; assert the served capabilities took
+  // effect rather than racing the first render.
+  await expect(
+    page.getByRole("button", { name: "New session", exact: false }).first(),
+  ).toBeVisible();
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog");
+  await expect(settings).toBeVisible();
+  await expect(
+    settings.getByText(/Smart chat names are off for this service/),
+  ).toBeVisible();
+  await expect(
+    settings.getByText(/The model names a chat after its first prompt/),
+  ).toHaveCount(0);
 });

@@ -1,5 +1,6 @@
 """Publish portable rpi-web binaries with an identical verified frontend."""
 import argparse
+from contextlib import closing
 import importlib.util
 import json
 from pathlib import Path
@@ -87,53 +88,32 @@ def mirror(args):
         print("RustFS mirror not configured; skipping optional CDN mirror.")
         return
     root = Path(args.output)
-    files = mirror_files(root, args.tag)
-    destination = config["RPI_CDN_BASE_URL"] + "/rpi-package/releases/" if config["RPI_CDN_BASE_URL"] else "configured S3 endpoint"
-    print(f"RustFS mirror enabled for {len(files)} immutable Web release files ({destination})")
-    aws = assets.shutil.which("aws")
     if args.dry_run:
-        for tag, path in files:
-            print("DRY-RUN", " ".join(assets._aws_copy_command(aws or "aws", config, tag, path)))
+        assets.mirror_upload(config, mirror_files(root, args.tag), dry_run=True)
         return
-    if aws:
-        command_env = assets.os.environ.copy()
-        command_env.update({
-            "AWS_ACCESS_KEY_ID": config["RPI_RUSTFS_ACCESS_KEY"],
-            "AWS_SECRET_ACCESS_KEY": config["RPI_RUSTFS_SECRET_KEY"],
-            "AWS_EC2_METADATA_DISABLED": "true",
-        })
-        for tag, path in files:
-            key = assets._object_key(tag, path)
-            head = subprocess.run(
-                assets._aws_head_command(aws, config, key),
-                env=command_env,
-                capture_output=True,
-                text=True,
-            )
-            if head.returncode == 0:
-                assets._verify_existing_object(head, path)
-                print(f"Preserving existing immutable CDN object: {key}")
-                continue
-            if not assets._is_missing_object(head):
-                raise RuntimeError(f"Cannot inspect CDN object before immutable upload: {key}")
-            subprocess.run(
-                assets._aws_copy_command(aws, config, tag, path),
-                env=command_env,
-                check=True,
-            )
-    else:
-        print("AWS CLI unavailable; using the standard-library S3 uploader.")
-        for tag, path in files:
-            assets._stdlib_mirror(config, tag, path)
+    manifests = [(args.tag, "rpi-web-release.json")]
+    with closing(assets.canonical_mirror_files(root, args.repository, args.source_ref, manifests)) as files:
+        assets.mirror_upload(config, files)
+
+
+def existing_release_assets(args):
+    if not re.fullmatch(r"rpi-web-v\d+\.\d+\.\d+(?:-preview)?", args.tag):
+        raise ValueError("Invalid Web release tag")
+    assets.check_tag_source(args.repository, args.tag, args.source_ref)
+    try:
+        release = assets.command("gh", "release", "view", args.tag, "--repo", args.repository, "--json", "assets")
+    except subprocess.CalledProcessError as error:
+        raise ValueError(
+            f"Could not open GitHub Release {args.tag} in {args.repository}. "
+            "Ensure the release exists for the tag and the workflow can read it."
+        ) from error
+    return json.loads(release)["assets"]
 
 
 def publish(args):
     root = Path(args.output)
     fragments = assets.collect(root, "rpi-web.*.json", args.source_ref, assets.WEB_TARGETS)
     first = fragments[0]
-    # Preview tags carry a `-preview` suffix (`rpi-web-vX.Y.Z-preview`).
-    if not re.fullmatch(r"rpi-web-v\d+\.\d+\.\d+(?:-preview)?", args.tag):
-        raise ValueError("Invalid Web release tag")
     for fragment in fragments:
         if (fragment["schema_version"] != 1 or fragment["name"] != "rpi-web"
                 or fragment["tag"] != args.tag or f"rpi-web-v{fragment['version']}" != args.tag
@@ -141,9 +121,7 @@ def publish(args):
                 or fragment["frontend"] != first["frontend"]):
             raise ValueError("Platform metadata or frontend contents differ")
     archives = [assets.checked_archive(root, fragment["distribution"]) for fragment in fragments]
-    assets.check_tag_source(args.repository, args.tag, args.source_ref)
-    existing = json.loads(assets.command("gh", "release", "view", args.tag, "--repo", args.repository, "--json", "assets"))
-    if any(asset["name"] == "rpi-web-release.json" for asset in existing["assets"]):
+    if any(asset["name"] == "rpi-web-release.json" for asset in existing_release_assets(args)):
         print("Preserving the completed immutable Web release")
         return
     manifest = {key: first[key] for key in ("schema_version", "name", "version", "tag", "repository", "source_commit", "frontend")}
@@ -158,7 +136,7 @@ def publish(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("build", "publish", "mirror"))
+    parser.add_argument("command", choices=("check-release", "build", "publish", "mirror"))
     parser.add_argument("--source-ref")
     parser.add_argument("--repository")
     parser.add_argument("--tag", required=True)
@@ -171,6 +149,12 @@ if __name__ == "__main__":
         not args.target or not args.source_ref or not args.repository
     ):
         parser.error("build requires --target, --source-ref and --repository")
-    if args.command == "publish" and (not args.source_ref or not args.repository):
-        parser.error("publish requires --source-ref and --repository")
-    (build if args.command == "build" else publish if args.command == "publish" else mirror)(args)
+    if args.command in ("check-release", "publish") and (not args.source_ref or not args.repository):
+        parser.error(f"{args.command} requires --source-ref and --repository")
+    if args.command == "check-release":
+        try:
+            existing_release_assets(args)
+        except ValueError as error:
+            parser.exit(1, f"{error}\n")
+    else:
+        {"build": build, "publish": publish, "mirror": mirror}[args.command](args)

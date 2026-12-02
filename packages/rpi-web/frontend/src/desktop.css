@@ -51,28 +51,29 @@
 .sidebar-brand .brand-caption {
   display: none;
 }
+/* Keep a single visible row. The host badge wraps below it when the two
+   labels exceed the actual width available after the wordmark. */
 .sidebar-brand-versions {
   display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: 8px 4px;
   min-width: 0;
+  max-block-size: 18px;
   margin-left: auto;
+  overflow: hidden;
+}
+.sidebar-brand-versions .brand-version {
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .sidebar-brand-versions .brand-host-version {
   flex: 0 0 auto;
-}
-/* The sidebar can be narrowed independently of the viewport. Once the build
-   pill and host pill cannot both fit the header, drop the secondary host pill
-   instead of letting it overflow; its title still carries the full version.
-   The threshold must be expressed in the sidebar's *content* box, because
-   inline-size containment measures that box and excludes the 24px horizontal
-   padding. Measured on the desktop brand row (mark + wordmark + both pills +
-   the 8px gap), the pills start to overflow the row at a content box of
-   216px and fit from 217px up. */
-@container sidebar (max-width: 216px) {
-  .sidebar-brand-versions .brand-host-version {
-    display: none;
-  }
 }
 .workspace .brand-mark {
   width: 25px;
@@ -1537,18 +1538,8 @@
   font-size: 12px;
   color: var(--text);
 }
-.settings-number {
-  width: 76px;
-  flex: none;
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 13px;
-}
-.settings-number:disabled {
-  opacity: 0.5;
+.settings-row-days .select-menu {
+  width: 96px;
 }
 :root[data-theme="dark"] .hljs {
   color: var(--text);

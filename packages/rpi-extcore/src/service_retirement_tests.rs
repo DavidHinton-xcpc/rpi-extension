@@ -9,19 +9,34 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::build(None).await
+    }
+
+    /// Retirement cases that need a local Host pick their socket path first:
+    /// the service holds a `Weak` to itself, so the field cannot be rewritten
+    /// through `Arc::get_mut` afterwards. Local Host sockets are Unix-only.
+    #[cfg(unix)]
+    async fn with_local_host_socket(socket: PathBuf) -> Self {
+        Self::build(Some(socket)).await
+    }
+
+    async fn build(local_host_socket: Option<PathBuf>) -> Self {
         // macOS temp_dir can be under /var -> /private/var. Start fixtures at
         // the real directory; production deletion must still reject symlinks.
         let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
         let root = base.join(format!("rpi-retirement-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("sessions")).unwrap();
-        let service = Service::new(BackendConfig {
+        let config = BackendConfig {
             project: root.clone(),
             registry: root.join("registry.json"),
             session_dir: Some(root.join("sessions")),
             rpi_bin: root.join("never-spawn.exe"),
             ..BackendConfig::default()
-        })
-        .unwrap();
+        };
+        let service = match local_host_socket {
+            Some(socket) => Service::new_with_local_host_socket_for_test(config, socket).unwrap(),
+            None => Service::new(config).unwrap(),
+        };
         let id = uuid::Uuid::new_v4().to_string();
         service
             .registry
@@ -31,6 +46,7 @@ impl Fixture {
                 session_id: id.clone(),
                 project_id: Some(service.default_project_id.clone()),
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -93,6 +109,85 @@ impl Fixture {
         std::fs::remove_dir_all(self.root).unwrap();
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn idle_reaper_releases_a_dropped_service_and_exits() {
+    let Fixture { service, root, .. } = Fixture::new().await;
+    let owner = Arc::downgrade(&service);
+    let reaper = service.spawn_idle_reaper(Duration::from_secs(1));
+    drop(service);
+
+    let owner_released = owner.upgrade().is_none();
+    let result = tokio::time::timeout(Duration::from_secs(2), reaper).await;
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(owner_released, "idle reaper retained the service");
+    result.expect("idle reaper did not exit").unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_forks_and_clones_release_capacity_while_waiting_for_lifecycle() {
+    let f = Fixture::new().await;
+    let lifecycle = f.service.session_lifecycle.lock().await;
+    let capacity = f.service.resource_workers.available_permits();
+    let mut fork = Box::pin(fork_session(
+        &f.service,
+        f.id.clone(),
+        ForkRequest {
+            entry_id: Some("saved-entry".into()),
+            ..Default::default()
+        },
+    ));
+    let mut clone = Box::pin(clone_session(
+        &f.service,
+        f.id.clone(),
+        ForkRequest::default(),
+    ));
+    assert!(futures_util::poll!(&mut fork).is_pending());
+    assert!(futures_util::poll!(&mut clone).is_pending());
+    assert_eq!(f.service.resource_workers.available_permits(), 0);
+    drop(fork);
+    drop(clone);
+    let recovered = f.service.resource_workers.available_permits();
+    drop(lifecycle);
+    f.finish().await;
+    assert_eq!(
+        recovered, capacity,
+        "cancelled requests still reserved capacity"
+    );
+}
+
+#[tokio::test]
+async fn late_activity_cannot_restore_a_retired_sessions_timestamp() {
+    let fixture = Fixture::new().await;
+    let (_host, _events, _peer) = fixture.connect().await;
+    let state = &fixture.service;
+    state.touch_session(&fixture.id).await;
+    let mut activity = state.session_activity.write().await;
+    let mut touch = Box::pin(state.touch_session(&fixture.id));
+    assert!(futures_util::poll!(&mut touch).is_pending());
+
+    // Retirement removes the live host and its activity after native exit.
+    // Complete the same bookkeeping while this request waits to refresh it.
+    let mut sessions = tokio::time::timeout(Duration::from_secs(1), state.sessions.write())
+        .await
+        .unwrap();
+    assert!(sessions.remove(&fixture.id).is_some());
+    assert!(activity.remove(&fixture.id).is_some());
+    drop(sessions);
+    drop(activity);
+    touch.await;
+
+    assert!(
+        !state
+            .session_activity
+            .read()
+            .await
+            .contains_key(&fixture.id),
+        "a retired session regained an activity timestamp"
+    );
+    fixture.finish().await;
+}
+
 fn metadata(archived: Option<bool>) -> MetadataRequest {
     MetadataRequest {
         archived,
@@ -132,6 +227,185 @@ async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
         .expect("retirement deadline")
 }
 
+#[tokio::test]
+async fn turn_end_watcher_releases_a_closed_host_after_recording_settlement() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    let weak_host = Arc::downgrade(&host);
+    f.service.watch_turn_ends(&f.id, &host);
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed", "timestamp":123}))
+        .await;
+    host.terminate().await;
+    f.service.sessions.write().await.remove(&f.id);
+    drop(events);
+    drop(host);
+
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(weak_host.upgrade().is_none());
+    let registry = Registry::load(f.service.config.registry.clone()).unwrap();
+    let ended_at = registry.get(&f.id).unwrap().last_turn_ended_at;
+    assert_eq!(ended_at, Some(123));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn turn_end_watcher_recovers_a_settlement_published_before_attachment() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":123}))
+        .await;
+    host.terminate().await;
+    f.service.watch_turn_ends(&f.id, &host);
+
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let registry = Registry::load(f.service.config.registry.clone()).unwrap();
+    assert_eq!(registry.get(&f.id).unwrap().last_turn_ended_at, Some(123));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn turn_end_watcher_recovers_the_latest_settlement_after_event_queue_lag() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    f.service.watch_turn_ends(&f.id, &host);
+    let registry_guard = f.service.registry.write().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":100}))
+        .await;
+    tokio::task::yield_now().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":200}))
+        .await;
+    for _ in 0..64 {
+        events
+            .send_projected(json!({"type":"message_update"}))
+            .await;
+    }
+    host.terminate().await;
+    drop(registry_guard);
+
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let registry = Registry::load(f.service.config.registry.clone()).unwrap();
+    assert_eq!(registry.get(&f.id).unwrap().last_turn_ended_at, Some(200));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn service_shutdown_flushes_a_retired_hosts_pending_settlement() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    f.service.watch_turn_ends(&f.id, &host);
+    let registry = f.service.registry.write().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":321}))
+        .await;
+    host.terminate().await;
+    f.service.sessions.write().await.remove(&f.id);
+
+    let service = Arc::clone(&f.service);
+    let mut shutdown = tokio::spawn(async move { service.shutdown().await });
+    let completed = tokio::time::timeout(Duration::from_millis(100), &mut shutdown).await;
+    assert!(
+        completed.is_err(),
+        "shutdown completed before the pending settlement could reach disk"
+    );
+    drop(registry);
+    bounded(&mut shutdown).await.unwrap();
+
+    let reopened = Registry::load(f.service.config.registry.clone()).unwrap();
+    assert_eq!(reopened.get(&f.id).unwrap().last_turn_ended_at, Some(321));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn service_shutdown_retries_a_retired_hosts_turn_end_after_registry_recovers() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":432}))
+        .await;
+    host.terminate().await;
+    f.service.sessions.write().await.remove(&f.id);
+
+    let path = &f.service.config.registry;
+    let saved = path.with_extension("original.json");
+    std::fs::rename(path, &saved).unwrap();
+    // Replacing an existing directory with our atomic registry file fails
+    // even when the test user can write to its parent.
+    std::fs::create_dir(path).unwrap();
+    f.service.watch_turn_ends(&f.id, &host);
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    f.service.shutdown().await;
+    std::fs::remove_dir(path).unwrap();
+    std::fs::rename(&saved, path).unwrap();
+    assert_eq!(
+        Registry::load(path.clone())
+            .unwrap()
+            .get(&f.id)
+            .unwrap()
+            .last_turn_ended_at,
+        None,
+    );
+
+    f.service.shutdown().await;
+    let reopened = Registry::load(path.clone()).unwrap();
+    assert_eq!(reopened.get(&f.id).unwrap().last_turn_ended_at, Some(432));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn turn_end_watcher_exits_when_the_host_already_closed() {
+    let f = Fixture::new().await;
+    let (host, _events, _peer) = f.connect().await;
+    host.terminate().await;
+    f.service.watch_turn_ends(&f.id, &host);
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn turn_end_watcher_does_not_keep_the_session_map_alive() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    let weak_sessions = Arc::downgrade(&f.service.sessions);
+    let weak_host = Arc::downgrade(&host);
+    f.service.watch_turn_ends(&f.id, &host);
+    drop(events);
+    drop(host);
+    drop(f.service);
+
+    assert!(weak_sessions.upgrade().is_none());
+    assert!(weak_host.upgrade().is_none());
+    std::fs::remove_dir_all(f.root).unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn reopen_disconnected_local_host_requires_saved_history_and_native_writer_lease() {
@@ -157,12 +431,11 @@ async fn reopen_disconnected_local_host_requires_saved_history_and_native_writer
             .unwrap();
     }
 
-    let mut f = Fixture::new().await;
     let socket_dir = tempfile::Builder::new().prefix("rh").tempdir().unwrap();
     std::fs::set_permissions(socket_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket_path = socket_dir.path().join("rpc.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
-    Arc::get_mut(&mut f.service).unwrap().local_host_socket = Some(socket_path);
+    let f = Fixture::with_local_host_socket(socket_path).await;
     let id = f.id.clone();
     let history = f.history();
     let lock_path = history.with_extension("jsonl.lock");
@@ -191,6 +464,9 @@ async fn reopen_disconnected_local_host_requires_saved_history_and_native_writer
             .write_all(b"{\"type\":\"error\",\"message\":\"writer lease is already held\"}\n")
             .await
             .unwrap();
+        // Another test can fork while the file is open. Release the lock
+        // explicitly even if a child briefly retains the open descriptor.
+        FileExt::unlock(&old_lease).unwrap();
         drop(old_lease);
         drop(busy);
 
@@ -250,6 +526,66 @@ async fn reopen_disconnected_local_host_requires_saved_history_and_native_writer
 }
 
 #[tokio::test]
+#[cfg(unix)]
+async fn local_host_shutdown_persists_correlated_settlement_received_after_write_eof() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::{io::AsyncWriteExt, net::UnixListener};
+
+    let socket_dir = tempfile::Builder::new().prefix("rh").tempdir().unwrap();
+    std::fs::set_permissions(socket_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket_path = socket_dir.path().join("rpc.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let f = Fixture::with_local_host_socket(socket_path).await;
+    let id = f.id.clone();
+    let native = tokio::spawn(async move {
+        let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+        let mut opening = String::new();
+        socket.read_line(&mut opening).await.unwrap();
+        let opening: Value = serde_json::from_str(&opening).unwrap();
+        assert_eq!(opening["rpc"]["session_id"], id);
+        let opened = json!({"type":"opened","host_pid":std::process::id(),
+            "agent_id":uuid::Uuid::new_v4().to_string(),"session_id":id});
+        let ready = json!({"type":"ready","protocol":"rpi",
+            "semantics":{"executionLifecycle":"correlated-v1"}});
+        socket
+            .get_mut()
+            .write_all(format!("{opened}\n{ready}\n").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(socket.read_line(&mut String::new()).await.unwrap(), 0);
+        let frames = [
+            json!({"type":"execution_started","lane":"main","executionId":"closing"}),
+            json!({"type":"agent_settled","lane":"main","executionId":"old","timestamp":9999}),
+            json!({"type":"agent_settled","lane":"main","executionId":"closing",
+                "timestamp":4321,"outcome":"aborted"}),
+        ];
+        for frame in frames {
+            socket
+                .get_mut()
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    let opened = bounded(open_session(&f.service, f.id.clone())).await;
+    assert_eq!(opened.0, ReplyKind::Success, "{opened:?}");
+    let host = f.service.live_session(&f.id).await.unwrap();
+    bounded(f.service.shutdown()).await;
+    bounded(native).await.unwrap();
+
+    let registry = Registry::load(f.service.config.registry.clone()).unwrap();
+    assert_eq!(registry.get(&f.id).unwrap().last_turn_ended_at, Some(4321));
+    let (_, _, events) = host.buffered_replay(Some(0)).await;
+    let kinds = events
+        .iter()
+        .map(|event| event.value["type"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(kinds, ["agent_settled", "host_closed"]);
+    assert_eq!(host.snapshot().await.status, "closed");
+    std::fs::remove_dir_all(f.root).unwrap();
+}
+
+#[tokio::test]
 async fn archive_idle_closes_preserves_history_and_restore_never_spawns() {
     let f = Fixture::new().await;
     let files = f.native_files();
@@ -298,6 +634,7 @@ async fn bulk_archive_updates_many_sessions_and_skips_unknown() {
             session_id: second_id.clone(),
             project_id: Some(f.service.default_project_id.clone()),
             title: None,
+            title_source: None,
             parent_session_id: None,
             fork_entry_id: None,
             relation: None,

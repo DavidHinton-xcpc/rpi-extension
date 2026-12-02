@@ -404,6 +404,45 @@ async fn prompt_returns_settled_text_and_reports_progress() {
     }
 }
 
+#[tokio::test]
+async fn prompt_progress_includes_text_beyond_the_result_prefix() {
+    const LIMIT: usize = 256 * 1024;
+    let mut harness = Harness::new();
+    harness.push(request(1, "initialize", json!({})));
+    harness.push(request(
+        2,
+        "tools/call",
+        json!({
+            "name":"rpi_prompt","arguments":{"message":"fixture"},
+            "_meta":{"progressToken":"long"}
+        }),
+    ));
+    let prefix = "x".repeat(LIMIT - 1);
+    let expected = format!("{prefix}\n[truncated]");
+    let events = harness.events.clone();
+    let (frames, _) = harness.run(move |command| {
+        if command["type"] == "prompt" {
+            events.send(json!({"type":"response","id":command["id"],"success":true,"data":{"accepted":true}})).unwrap();
+            for delta in [prefix.as_str(), "🌊", "tail"] {
+                events.send(json!({"type":"message_update","eventType":"text_delta","delta":delta})).unwrap();
+            }
+            events.send(json!({"type":"agent_settled","outcome":"completed"})).unwrap();
+        }
+        None
+    }).await;
+    let result = &frames.iter().find(|frame| frame["id"] == 2).unwrap()["result"];
+    assert_eq!(result["structuredContent"]["text"], expected);
+    let progress = frames
+        .iter()
+        .filter(|frame| frame["method"] == "notifications/progress")
+        .map(|frame| frame["params"]["progress"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        progress,
+        [(LIMIT - 1) as u64, LIMIT as u64, (LIMIT + 4) as u64]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn denies_permission_dialogs_instead_of_hanging() {
     let mut harness = Harness::new();
@@ -758,5 +797,216 @@ async fn unanswerable_dialogs_are_still_denied() {
     assert_eq!(
         result["result"]["structuredContent"]["deniedApprovals"][0],
         "Note"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stdio_shutdown_retires_a_partially_written_frame() {
+    use tokio::io::AsyncReadExt;
+    use tokio::sync::mpsc;
+
+    for host_stop in [false, true] {
+        let harness = Harness::new();
+        let (out, mut peer) = tokio::io::duplex(1);
+        let (input, mut pending) = mpsc::unbounded_channel();
+        let (stop, stopped) = watch::channel(false);
+        input
+            .send(request(1, "initialize", json!({})).to_string())
+            .unwrap();
+        let server = serve(
+            harness.server,
+            || {
+                Ok(match pending.try_recv() {
+                    Ok(line) => InputLine::Line(line),
+                    Err(mpsc::error::TryRecvError::Empty) => InputLine::Pending,
+                    Err(mpsc::error::TryRecvError::Disconnected) => InputLine::Eof,
+                })
+            },
+            None,
+            stopped,
+            out,
+        );
+        let client = async {
+            assert_eq!(peer.read_u8().await.unwrap(), b'{');
+            if host_stop {
+                stop.send_replace(true);
+            } else {
+                drop(input);
+                return (peer, None);
+            }
+            (peer, Some(input))
+        };
+        let (code, (_peer, _input)) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .expect("an unread pipe must not block shutdown");
+        assert_eq!(code, i32::from(!host_stop));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stdio_shutdown_recovers_when_the_output_queue_hides_eof() {
+    let harness = Harness::new();
+    let (out, _peer) = tokio::io::duplex(1);
+    let (_stop, stopped) = watch::channel(false);
+    let mut requests = (0..80).map(|id| request(id, "ping", json!({})).to_string());
+    let start = tokio::time::Instant::now();
+    let code = tokio::time::timeout(
+        Duration::from_secs(35),
+        serve(
+            harness.server,
+            || Ok(requests.next().map_or(InputLine::Eof, InputLine::Line)),
+            None,
+            stopped,
+            out,
+        ),
+    )
+    .await
+    .expect("a full queue must not block detection of stdout failure");
+    assert_eq!(code, 1);
+    assert_eq!(start.elapsed(), Duration::from_secs(30));
+    assert!(
+        requests.next().is_some(),
+        "the fixture must block before reading EOF"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stdio_shutdown_drains_a_delayed_tool_result_for_a_half_closed_reader() {
+    let Harness {
+        server,
+        events,
+        downstream,
+        ..
+    } = Harness::new();
+    let (out, peer) = tokio::io::duplex(32);
+    let (_stop, stopped) = watch::channel(false);
+    let mut input = [
+        request(1, "initialize", json!({})),
+        request(2, "tools/call", json!({"name":"rpi_state","arguments":{}})),
+    ]
+    .into_iter();
+    let serving = serve(
+        server,
+        || {
+            Ok(input
+                .next()
+                .map_or(InputLine::Eof, |line| InputLine::Line(line.to_string())))
+        },
+        None,
+        stopped,
+        out,
+    );
+    let native = async {
+        let mut commands = BufReader::new(downstream).lines();
+        let command: Value =
+            serde_json::from_str(&commands.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(command["type"], "get_state");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        events
+            .send(json!({"type":"response","id":command["id"],"success":true,
+            "data":{"model":"fixture/model"}}))
+            .unwrap();
+        // Keep the native pipe open until the server has joined.
+        commands
+    };
+    let reader = async {
+        let mut lines = BufReader::new(peer).lines();
+        let mut output = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            output.push(serde_json::from_str::<Value>(&line).unwrap());
+        }
+        output
+    };
+    let (code, _commands, frames) = tokio::time::timeout(Duration::from_secs(7), async {
+        tokio::join!(serving, native, reader)
+    })
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["id"], 1);
+    assert_eq!(frames[1]["id"], 2);
+    assert_eq!(
+        frames[1]["result"]["structuredContent"]["model"],
+        "fixture/model"
+    );
+}
+
+#[tokio::test]
+async fn immediate_mcp_cancellation_prevents_prompt_and_compaction() {
+    for (tool, command) in [("rpi_prompt", "prompt"), ("rpi_compact", "compact")] {
+        check_immediate_cancellation(tool, command).await;
+    }
+}
+
+async fn check_immediate_cancellation(tool: &str, run_command: &str) {
+    let Harness {
+        server,
+        events,
+        downstream,
+        ..
+    } = Harness::new();
+    let (out, peer) = tokio::io::duplex(8192);
+    let (_stop, stopped) = watch::channel(false);
+    let mut inputs = [
+        request(1, "initialize", json!({})),
+        request(
+            2,
+            "tools/call",
+            json!({"name":tool,"arguments":{"message":"cancel before dispatch"}}),
+        ),
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}),
+    ]
+    .into_iter();
+    let serving = serve(
+        server,
+        || {
+            Ok(inputs
+                .next()
+                .map_or(InputLine::Eof, |line| InputLine::Line(line.to_string())))
+        },
+        None,
+        stopped,
+        out,
+    );
+    let native = async {
+        let mut commands = BufReader::new(downstream).lines();
+        let mut observed = Vec::new();
+        while let Some(line) = commands.next_line().await.unwrap() {
+            let command: Value = serde_json::from_str(&line).unwrap();
+            let kind = command["type"].as_str().unwrap();
+            observed.push(kind.to_owned());
+            if kind == run_command {
+                events.send(json!({"type":"response","id":command["id"],"success":true,"data":{"accepted":true}})).unwrap();
+                events.send(json!({"type":"agent_settled","outcome":"completed","finalText":"fixture reply"})).unwrap();
+            }
+        }
+        observed
+    };
+    let reader = async {
+        let mut replies = BufReader::new(peer).lines();
+        let mut frames = Vec::new();
+        while let Some(line) = replies.next_line().await.unwrap() {
+            frames.push(serde_json::from_str::<Value>(&line).unwrap());
+        }
+        frames
+    };
+    let (code, observed, frames) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(serving, native, reader)
+    })
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    assert!(
+        !observed.iter().any(|kind| kind == run_command),
+        "native commands: {observed:?}; MCP replies: {frames:?}"
+    );
+    let response = frames.iter().find(|frame| frame["id"] == 2).unwrap();
+    assert_eq!(response["result"]["isError"], true);
+    assert_eq!(
+        response["result"]["structuredContent"]["error"],
+        "prompt cancelled"
     );
 }
