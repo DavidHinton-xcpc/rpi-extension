@@ -134,7 +134,7 @@ impl Budget<'_> {
         self.remaining_ms().map(|_| ())
     }
 
-    fn remaining_ms(&self) -> Result<u64> {
+    pub fn remaining_ms(&self) -> Result<u64> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("workflow cancelled".into());
         }
@@ -206,10 +206,10 @@ pub struct Outcome {
 pub fn invoke(
     runtime: &impl Runtime,
     budget: &Budget<'_>,
+    timeout: u64,
     name: &str,
     arguments: Map<String, Value>,
 ) -> Result<Outcome> {
-    let timeout = budget.remaining_ms()?;
     let started = program(
         runtime,
         json!({"op":"start","name":name,"arguments":arguments,"timeoutMs":timeout}),

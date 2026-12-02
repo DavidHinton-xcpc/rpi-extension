@@ -155,27 +155,35 @@ impl Step {
     }
 
     pub fn check_input(&self, input: Option<&Value>) -> Result<()> {
-        self.resolve(&mut |reference| {
-            if let (Some(input), Reference::Input(pointer)) = (input, reference) {
-                lookup(input, pointer, "input")?;
-            }
-            Ok(Value::Null)
+        // Unknown values count as one byte, the smallest possible JSON value.
+        // This rejects provably oversized arguments without predicting tool results.
+        let unknown = Value::from(0);
+        self.resolve_arguments(|reference| match (input, reference) {
+            (Some(input), Reference::Input(pointer)) => lookup(input, pointer, "input"),
+            _ => Ok(&unknown),
         })?;
         Ok(())
     }
 
     pub fn arguments(&self, input: &Value, outputs: &Outputs) -> Result<Map<String, Value>> {
+        self.resolve_arguments(|reference| match reference {
+            Reference::Input(pointer) => lookup(input, pointer, "input"),
+            Reference::Step { id, pointer } => {
+                let output = outputs
+                    .get(id)
+                    .ok_or_else(|| format!("missing output from {id}"))?;
+                lookup(output, pointer, id)
+            }
+        })
+    }
+
+    fn resolve_arguments<'a>(
+        &self,
+        mut lookup: impl FnMut(Reference<'_>) -> Result<&'a Value>,
+    ) -> Result<Map<String, Value>> {
         let mut remaining = MAX_ARGUMENT_BYTES;
         let args = self.resolve(&mut |reference| {
-            let value = match reference {
-                Reference::Input(pointer) => lookup(input, pointer, "input")?,
-                Reference::Step { id, pointer } => {
-                    let output = outputs
-                        .get(id)
-                        .ok_or_else(|| format!("missing output from {id}"))?;
-                    lookup(output, pointer, id)?
-                }
-            };
+            let value = lookup(reference)?;
             let size = serde_json::to_vec(value)
                 .map_err(|error| error.to_string())?
                 .len();

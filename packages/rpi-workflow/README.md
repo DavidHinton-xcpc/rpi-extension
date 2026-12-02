@@ -18,13 +18,13 @@ The extension owns the definition format, validation, and execution lifecycle. O
 | `update` | `id`, `expectedRevision`, `definition` | Saves a new revision if the expected revision is current. |
 | `list` | Optional `after` and `limit` | Returns IDs and latest revision numbers. Pass `nextAfter` to continue. |
 | `get` | `id`, optional `revision` | Reads the selected revision, defaulting to the latest. |
-| `check` | `id`, optional `revision` and `input` | Returns `healthy` and step diagnostics. Checks the saved definition, reference rules, supplied input paths, and active tool names without running steps. |
+| `check` | `id`, optional `revision` and `input` | Returns `healthy` and step diagnostics. Checks reference rules, supplied inputs, provable argument size limits, and active tool names without running steps. |
 | `run` | `id`, optional `revision`, `input`, `timeoutMs`, `acknowledgeRunId` | Pins the selected revision at launch. Returns the run status and, on success, the final step's structured tool details as `output`. |
 | `status` | `id` | Returns the latest checkpoint for this workflow on the active session branch. |
 
-Definitions persist under `.rpi/workflows/` in the host's workspace directory. Revision files are immutable through the tool. The update operation checks the expected revision and publishes the next file without overwriting a concurrent writer. Old revisions stay available through `get`, `check`, and `run`.
+Definitions persist under `.rpi/workflows/` in the host's workspace directory. Revision files are immutable through the tool. The update operation checks the expected revision and publishes the next file without overwriting a concurrent writer. Old revisions stay available through `get`, `check`, and `run`. The first list page scans the project. Continuation pages may reuse the sorted workflow IDs for up to five seconds while the directory modification time matches. Each page reads current revisions.
 
-`check` uses the current invocation's tool catalog. The host validates actual tool arguments and handles permissions and approvals during execution. A reference to an earlier step's output is resolved when that output exists. Both `run` and `check` use the model-facing `workflow` tool invocation.
+`check` uses the current invocation's tool catalog. The host validates actual tool arguments and handles permissions and approvals during execution. Preflight rejects oversized arguments when the known values already exceed the limit. A reference to an earlier step's output is resolved and size-checked when that output exists. Both `run` and `check` use the model-facing `workflow` tool invocation.
 
 ## Reuse from another extension
 
@@ -48,7 +48,7 @@ Run state belongs to the current session branch. Each execution writes a guarded
 
 An `outcome_unconfirmed` checkpoint means the step may already have had effects. The next `run` for that workflow on the branch requires the exact `acknowledgeRunId` after the user reconciles the unresolved effects. It launches a fresh run from step one. A `between_steps` checkpoint contains only confirmed outcomes. Any fresh run starts at step one. `failed`, `stopped`, and `completed` describe a confirmed terminal checkpoint. `status` reads the latest run for the workflow on the selected branch.
 
-Runs support up to 32 sequential steps. Definitions, input, and resolved step arguments have 64 KiB encoded limits. Structured step results are retained up to 256 KiB combined. The default run deadline is 30 seconds, with a maximum of 120 seconds. A cancellation or deadline can leave a dispatched step's outcome unconfirmed. Recovery deliberately requires an explicit new run.
+Runs support up to 32 sequential steps. Definitions, input, and resolved step arguments have 64 KiB encoded limits. Structured step results are retained up to 256 KiB combined. The default run deadline is 30 seconds, with a maximum of 120 seconds. Cancellation or deadline expiry before the host start call records a stopped checkpoint when the write succeeds. Once the host start call is attempted, interruption can leave the step's outcome unconfirmed. Recovery deliberately requires an explicit new run.
 
 ## Verification
 
