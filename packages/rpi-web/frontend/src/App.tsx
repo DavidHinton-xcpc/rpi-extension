@@ -1624,8 +1624,6 @@ export default function App() {
         : 0;
     rememberTranscriptPosition();
   }, [historical.page, historical.rows, rememberTranscriptPosition]);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyHasMore, setHistoryHasMore] = useState(false);
   const [mutationPending, setMutationPending] = useState(false);
   const [forkPending, setForkPending] = useState(false);
   const forkInFlight = useRef(false);
@@ -3302,7 +3300,6 @@ export default function App() {
     setModels([]);
     setModelPending(false);
     setLeafId("");
-    setHistoryHasMore(false);
     earlierRequest.current = null;
     autoEarlierCursor.current = null;
     continueEarlier.current = null;
@@ -3310,7 +3307,6 @@ export default function App() {
     setMutationPending(false);
     setDialogBusy(false);
     dialogRevision.current++;
-    setHistoryLoading(false);
     sendingRevision.current++;
     sendingRef.current = false;
     setSending(false);
@@ -4002,7 +3998,6 @@ export default function App() {
               setNativeRunStart({ binding: runClockBinding, timestamp });
           }
           setHistory(value);
-          setHistoryHasMore(value.hasMore);
         });
       }
       if (actions.has("provider_auth") && supported.has("get_auth_status")) {
@@ -4104,13 +4099,6 @@ export default function App() {
     return valueLabel(language, type).replaceAll("_", " ");
   }
 
-  function historyRecordTime(record: Record<string, unknown>): string {
-    const value = record.timestamp ?? record.createdAt ?? record.updatedAt;
-    if (typeof value !== "number" && typeof value !== "string") return "";
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
-  }
-
   function redactHistoryValue(value: unknown, key = ""): unknown {
     if (
       /api.?key|access.?token|refresh.?token|secret|password|credential/i.test(
@@ -4143,7 +4131,6 @@ export default function App() {
 
   function setPersistedHistory(value: HistoryResponse | null) {
     setHistory(value);
-    setHistoryHasMore(Boolean(value?.hasMore));
   }
 
   const lastRuntimeSettlement = useRef(0);
@@ -4969,41 +4956,6 @@ export default function App() {
     }
   }
 
-  async function loadOlderHistory() {
-    const firstSeq = historyData?.firstSeq;
-    if (!sessionId || firstSeq == null || historyLoading || !historyHasMore)
-      return;
-    const navigation = navigationRevision.current;
-    setHistoryLoading(true);
-    try {
-      const page = await api.history(sessionId, {
-        beforeSeq: firstSeq,
-        limit: 100,
-      });
-      if (navigation !== navigationRevision.current) return;
-      setHistory((current) => {
-        if (!current) return page;
-        const existing = new Set(
-          current.records.map((record) => String(record.id)),
-        );
-        return {
-          ...page,
-          total: current.total,
-          records: page.records
-            .filter((record) => !existing.has(String(record.id)))
-            .concat(current.records),
-          hasMore: page.hasMore,
-        };
-      });
-      setHistoryHasMore(page.hasMore);
-    } catch (cause) {
-      if (navigation !== navigationRevision.current) return;
-      setError(errorText(cause));
-    } finally {
-      if (navigation === navigationRevision.current) setHistoryLoading(false);
-    }
-  }
-
   async function sendQueuedNow(entryId: string) {
     const targetSession = sessionId;
     const item = pendingQueueItems.find((queued) => queued.entryId === entryId);
@@ -5796,120 +5748,6 @@ export default function App() {
     panel === "details" ? (
       <>
         {project && <ResourcePanel project={project} language={language} />}
-        <div className="stat-row">
-          <span>{t("protocol")}</span>
-          <strong>{capabilities?.protocol ?? "—"}</strong>
-        </div>
-        <div className="stat-row">
-          <span>{t("settlement")}</span>
-          <strong>agent_settled</strong>
-        </div>
-        <div className="stat-row">
-          <span>{t("session")}</span>
-          <strong>{sessionId.slice(0, 8) || "—"}</strong>
-        </div>
-        <div className="stat-row">
-          <span>{t("leaf")}</span>
-          <strong>{leafId ? leafId.slice(0, 8) : "—"}</strong>
-        </div>
-        <div className="stat-row">
-          <span>{t("eventsObserved")}</span>
-          <strong>{seen}</strong>
-        </div>
-        <div className="stat-row">
-          <span>{t("context")}</span>
-          <strong>
-            {displayContext
-              ? `${displayContext.percent}% / ${formatTokens(displayContext.window)}`
-              : "—"}
-          </strong>
-        </div>
-        <div className="stat-row">
-          <span>{t("toolCalls")}</span>
-          <strong>{rows.filter((row) => row.kind === "tool").length}</strong>
-        </div>
-        <div className="stat-row">
-          <span>{t("operations")}</span>
-          <strong>{historyData?.total ?? 0}</strong>
-        </div>
-        {displayStats && (
-          <>
-            <div className="stat-row">
-              <span>{t("tokens")}</span>
-              <strong>
-                {totalTokenCount(displayStats) == null
-                  ? "—"
-                  : formatTokens(totalTokenCount(displayStats)!)}
-              </strong>
-            </div>
-            <div className="stat-row">
-              <span>{t("inputTokens")}</span>
-              <strong>
-                {inputTokenCount(displayStats) == null
-                  ? "—"
-                  : formatTokens(inputTokenCount(displayStats)!)}
-              </strong>
-            </div>
-            <div className="stat-row">
-              <span>{t("outputTokens")}</span>
-              <strong>
-                {outputTokenCount(displayStats) == null
-                  ? "—"
-                  : formatTokens(outputTokenCount(displayStats)!)}
-              </strong>
-            </div>
-            <div className="stat-row">
-              <span>{t("cachedTokens")}</span>
-              <strong>
-                {cachedTokenCount(displayStats) == null
-                  ? "—"
-                  : formatTokens(cachedTokenCount(displayStats)!)}
-              </strong>
-            </div>
-            <div className="stat-row">
-              <span>{t("cost")}</span>
-              <strong>
-                {costTotal(displayStats) == null
-                  ? "—"
-                  : `$${costTotal(displayStats)!.toFixed(4)}`}
-              </strong>
-            </div>
-            <div className="stat-row">
-              <span>{t("cacheHit")}</span>
-              <strong>
-                {cacheHitRatio(displayStats) == null
-                  ? "—"
-                  : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
-              </strong>
-            </div>
-            <div className="stats-breakdown">
-              <div className="muted">
-                {displayStats.provider ?? t("unknownProvider")} ·{" "}
-                {displayStats.modelId ?? t("unknownModel")}
-              </div>
-              {Object.entries(displayStats.operationCounts ?? {}).map(
-                ([name, value]) => {
-                  const maximum = Math.max(
-                    1,
-                    ...Object.values(displayStats.operationCounts ?? {}),
-                  );
-                  return (
-                    <div className="stats-bar-row" key={name}>
-                      <span>{valueLabel(language, name)}</span>
-                      <span className="stats-bar-track">
-                        <span
-                          className="stats-bar-fill"
-                          style={{ width: `${(value / maximum) * 100}%` }}
-                        />
-                      </span>
-                      <strong>{value}</strong>
-                    </div>
-                  );
-                },
-              )}
-            </div>
-          </>
-        )}
         {actions.has("provider_auth") && supported.has("get_auth_status") && (
           <section className="diagnostic-section">
             <h3 className="panel-heading">
@@ -6156,16 +5994,6 @@ export default function App() {
               </span>
               <span className="panel-heading-actions">
                 <strong>{historyData.total}</strong>
-                {historyHasMore && (
-                  <button
-                    type="button"
-                    className="text-button"
-                    disabled={historyLoading}
-                    onClick={() => void loadOlderHistory()}
-                  >
-                    {t(historyLoading ? "loading" : "older")}
-                  </button>
-                )}
               </span>
             </h3>
             {persistedSettlementRows(historyData).length > 0 && (
@@ -6197,87 +6025,8 @@ export default function App() {
                   ))}
                 </div>
               )}
-            <div className="history-list history-timeline">
-              {historyData.records
-                .slice()
-                .reverse()
-                .map((record) => {
-                  const target =
-                    typeof record.sourceLeafId === "string"
-                      ? record.sourceLeafId
-                      : null;
-                  const recordId = String(record.id ?? record.seq);
-                  const time = historyRecordTime(record);
-                  const runId =
-                    typeof record.runId === "string"
-                      ? record.runId.slice(0, 12)
-                      : null;
-                  return (
-                    <details
-                      className="history-item history-timeline-item"
-                      key={recordId}
-                    >
-                      <summary>
-                        <div>
-                          <strong>{historyRecordLabel(record)}</strong>
-                          <span>
-                            {t("sequenceLabel")} {String(record.seq ?? "—")}
-                            {time ? ` · ${time}` : ""}
-                          </span>
-                          {runId && (
-                            <span>
-                              {t("runLabel")} {runId}
-                            </span>
-                          )}
-                        </div>
-                        <div className="history-summary-status">
-                          {Boolean(record.outcome) && (
-                            <span>
-                              {valueLabel(language, String(record.outcome))}
-                            </span>
-                          )}
-                          {Boolean(record.error) &&
-                            typeof record.error === "object" && (
-                              <span className="error-text">
-                                {String(
-                                  (record.error as { message?: unknown })
-                                    .message ?? "error",
-                                )}
-                              </span>
-                            )}
-                        </div>
-                      </summary>
-                      <div className="history-detail">
-                        <pre>{historyRecordDetails(record)}</pre>
-                        {target && actions.has("history_mutation") && (
-                          <div className="history-actions">
-                            <button
-                              title={t("forkHere")}
-                              disabled={mutationPending || forkPending}
-                              onClick={() => void forkCurrent(target)}
-                            >
-                              <GitBranch size={12} /> {t("fork")}
-                            </button>
-                            <button
-                              title={t("rewindHere")}
-                              disabled={mutationPending}
-                              onClick={() => void rewindTo(target)}
-                            >
-                              <RotateCcw size={12} /> {t("rewind")}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </details>
-                  );
-                })}
-            </div>
           </section>
         )}
-        <div className="stat-row">
-          <span>{t("activeTools")}</span>
-          <strong>{runtime?.activeTools?.length ?? 0}</strong>
-        </div>
         <h3 className="panel-heading">{t("capabilities")}</h3>
         <div className="tool-stack capability-list">
           {capabilities?.supportedCommands.map((command) => (
@@ -7637,6 +7386,12 @@ export default function App() {
                                     : (entryId) => void forkCurrent(entryId)
                                 }
                                 forkPending={forkPending}
+                                onRewind={
+                                  visiblePreview
+                                    ? undefined
+                                    : (entryId) => void rewindTo(entryId)
+                                }
+                                rewindPending={mutationPending}
                                 assistantStreamRevision={
                                   assistantStreamRevision
                                 }
@@ -8824,6 +8579,8 @@ const RowView = memo(function RowView({
   readingRowId,
   onFork,
   forkPending,
+  onRewind,
+  rewindPending,
   assistantStreamRevision,
   thinkingStreaming,
 }: {
@@ -8834,6 +8591,8 @@ const RowView = memo(function RowView({
   readingRowId?: string | null;
   onFork?: (entryId: string) => void;
   forkPending?: boolean;
+  onRewind?: (entryId: string) => void;
+  rewindPending?: boolean;
   /** Changes when a streaming assistant turn starts or ends. */
   assistantStreamRevision?: number;
   thinkingStreaming?: boolean;
@@ -8909,6 +8668,8 @@ const RowView = memo(function RowView({
       reading={readingRowId === row.id}
       onFork={onFork}
       forkPending={forkPending}
+      onRewind={onRewind}
+      rewindPending={rewindPending}
       streaming={thinkingStreaming}
       streamKey={`${row.id}:${assistantStreamRevision ?? 0}`}
     />
@@ -9119,6 +8880,8 @@ function MessageRow({
   reading,
   onFork,
   forkPending,
+  onRewind,
+  rewindPending,
   streaming = false,
   streamKey = "",
 }: {
@@ -9128,6 +8891,8 @@ function MessageRow({
   reading?: boolean;
   onFork?: (entryId: string) => void;
   forkPending?: boolean;
+  onRewind?: (entryId: string) => void;
+  rewindPending?: boolean;
   streaming?: boolean;
   streamKey?: string;
 }) {
@@ -9186,11 +8951,37 @@ function MessageRow({
           <button
             type="button"
             className="message-copy message-copy-markdown message-action-icon"
+            disabled={!row.entryId || rewindPending}
+            onClick={() => row.entryId && onRewind?.(row.entryId)}
+            aria-label={t("rewindHere")}
+            title={t("rewindHere")}
+          >
+            <RotateCcw size={14} />
+          </button>
+          <button
+            type="button"
+            className="message-copy message-copy-markdown message-action-icon"
             onClick={() => onSpeak?.(row.id, row.text)}
             aria-label={reading ? t("stopReading") : t("readAloud")}
             title={reading ? t("stopReading") : t("readAloud")}
           >
             {reading ? <VolumeX size={14} /> : <Volume2 size={14} />}
+          </button>
+        </div>
+      )}
+      {row.role === "user" && row.entryId && (
+        <div className="message-actions">
+          <button
+            type="button"
+            className="message-copy message-copy-markdown message-action-icon"
+            disabled={rewindPending}
+            onClick={() => {
+              if (row.entryId) onRewind?.(row.entryId);
+            }}
+            aria-label={t("rewindHere")}
+            title={t("rewindHere")}
+          >
+            <RotateCcw size={14} />
           </button>
         </div>
       )}
@@ -9978,136 +9769,151 @@ function SessionDetailsPanel({
         <strong>{level ? valueLabel(language, level) : "—"}</strong>
       </div>
 
-      <h3 className="panel-heading">{t("initialTurnInjection")}</h3>
-      <p className="muted">{t("initialTurnInjectionHint")}</p>
-      <div className="stat-row">
-        <span>{t("builtinPrompt")}</span>
-        <strong>{t("injectionBuiltIn")}</strong>
-      </div>
-      {project && (
-        <div className="stat-row">
-          <span>{t("contextFiles")}</span>
-          <strong>{t("injectionActive")}</strong>
-        </div>
-      )}
-
-      <h3 className="panel-heading">{t("toolsAndExtensions")}</h3>
-      <div className="stat-row">
-        <span>{t("activeTools")}</span>
-        <strong>{runtime?.activeTools?.length ?? 0}</strong>
-      </div>
-      <button
-        type="button"
-        className="provider-manager-entry"
-        onClick={onManageProviders}
-      >
-        <ShieldCheck size={14} aria-hidden="true" />{" "}
-        {zh ? "管理供应商" : "Manage providers"}
-      </button>
-      {project && (
-        <div className="stat-row">
-          <span>{t("skillsItem")}</span>
-          <strong>
-            <ResourceCatalogCount projectId={project.id} kind="skill" />
-          </strong>
-        </div>
-      )}
-      {project && (
-        <div className="stat-row">
-          <span>{t("extensionsItem")}</span>
-          <strong>
-            <ResourceCatalogCount projectId={project.id} kind="extension" />
-          </strong>
-        </div>
-      )}
-      <div className="stat-row">
-        <span>{t("mcpItem")}</span>
-        <strong>{supported.has("get_available_tools") ? "—" : "—"}</strong>
-      </div>
-
-      <h3 className="panel-heading">{zh ? "会话诊断" : "Diagnostics"}</h3>
-      <div className="stat-row">
-        <span>{t("protocol")}</span>
-        <strong>{capabilities?.protocol ?? "—"}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("settlement")}</span>
-        <strong>agent_settled</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("session")}</span>
-        <strong>{sessionId.slice(0, 8) || "—"}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("leaf")}</span>
-        <strong>{leafId ? leafId.slice(0, 8) : "—"}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("eventsObserved")}</span>
-        <strong>{seen}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("toolCalls")}</span>
-        <strong>{toolCalls}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("operations")}</span>
-        <strong>{historyData?.total ?? 0}</strong>
-      </div>
-      {displayStats && (
-        <>
-          <div className="stat-row">
-            <span>{t("tokens")}</span>
-            <strong>
-              {totalTokenCount(displayStats) == null
-                ? "—"
-                : formatTokens(totalTokenCount(displayStats)!)}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("inputTokens")}</span>
-            <strong>
-              {inputTokenCount(displayStats) == null
-                ? "—"
-                : formatTokens(inputTokenCount(displayStats)!)}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("outputTokens")}</span>
-            <strong>
-              {outputTokenCount(displayStats) == null
-                ? "—"
-                : formatTokens(outputTokenCount(displayStats)!)}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("cachedTokens")}</span>
-            <strong>
-              {cachedTokenCount(displayStats) == null
-                ? "—"
-                : formatTokens(cachedTokenCount(displayStats)!)}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("cost")}</span>
-            <strong>
-              {costTotal(displayStats) == null
-                ? "—"
-                : `$${costTotal(displayStats)!.toFixed(4)}`}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("cacheHit")}</span>
-            <strong>
-              {cacheHitRatio(displayStats) == null
-                ? "—"
-                : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
-            </strong>
-          </div>
-        </>
-      )}
-
       {trace}
+
+      <details className="diagnostic-fold">
+        <summary className="panel-heading">{t("initialTurnInjection")}</summary>
+        <div className="diagnostic-fold-body">
+          <p className="muted">{t("initialTurnInjectionHint")}</p>
+          <div className="stat-row">
+            <span>{t("builtinPrompt")}</span>
+            <strong>{t("injectionBuiltIn")}</strong>
+          </div>
+          {project && (
+            <div className="stat-row">
+              <span>{t("contextFiles")}</span>
+              <strong>{t("injectionActive")}</strong>
+            </div>
+          )}
+        </div>
+      </details>
+
+      <details className="diagnostic-fold">
+        <summary className="panel-heading">{t("toolsAndExtensions")}</summary>
+        <div className="diagnostic-fold-body">
+          <div className="stat-row">
+            <span>{t("activeTools")}</span>
+            <strong>{runtime?.activeTools?.length ?? 0}</strong>
+          </div>
+          <button
+            type="button"
+            className="provider-manager-entry"
+            onClick={onManageProviders}
+          >
+            <ShieldCheck size={14} aria-hidden="true" />{" "}
+            {zh ? "管理供应商" : "Manage providers"}
+          </button>
+          {project && (
+            <div className="stat-row">
+              <span>{t("skillsItem")}</span>
+              <strong>
+                <ResourceCatalogCount projectId={project.id} kind="skill" />
+              </strong>
+            </div>
+          )}
+          {project && (
+            <div className="stat-row">
+              <span>{t("extensionsItem")}</span>
+              <strong>
+                <ResourceCatalogCount projectId={project.id} kind="extension" />
+              </strong>
+            </div>
+          )}
+          <div className="stat-row">
+            <span>{t("mcpItem")}</span>
+            <strong>{supported.has("get_available_tools") ? "—" : "—"}</strong>
+          </div>
+        </div>
+      </details>
+
+      <details className="diagnostic-fold">
+        <summary className="panel-heading">
+          {zh ? "会话诊断" : "Diagnostics"}
+        </summary>
+        <div className="diagnostic-fold-body">
+          <div className="stat-row">
+            <span>{t("protocol")}</span>
+            <strong>{capabilities?.protocol ?? "—"}</strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("settlement")}</span>
+            <strong>agent_settled</strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("session")}</span>
+            <strong>{sessionId.slice(0, 8) || "—"}</strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("leaf")}</span>
+            <strong>{leafId ? leafId.slice(0, 8) : "—"}</strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("eventsObserved")}</span>
+            <strong>{seen}</strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("toolCalls")}</span>
+            <strong>{toolCalls}</strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("operations")}</span>
+            <strong>{historyData?.total ?? 0}</strong>
+          </div>
+          {displayStats && (
+            <>
+              <div className="stat-row">
+                <span>{t("tokens")}</span>
+                <strong>
+                  {totalTokenCount(displayStats) == null
+                    ? "—"
+                    : formatTokens(totalTokenCount(displayStats)!)}
+                </strong>
+              </div>
+              <div className="stat-row">
+                <span>{t("inputTokens")}</span>
+                <strong>
+                  {inputTokenCount(displayStats) == null
+                    ? "—"
+                    : formatTokens(inputTokenCount(displayStats)!)}
+                </strong>
+              </div>
+              <div className="stat-row">
+                <span>{t("outputTokens")}</span>
+                <strong>
+                  {outputTokenCount(displayStats) == null
+                    ? "—"
+                    : formatTokens(outputTokenCount(displayStats)!)}
+                </strong>
+              </div>
+              <div className="stat-row">
+                <span>{t("cachedTokens")}</span>
+                <strong>
+                  {cachedTokenCount(displayStats) == null
+                    ? "—"
+                    : formatTokens(cachedTokenCount(displayStats)!)}
+                </strong>
+              </div>
+              <div className="stat-row">
+                <span>{t("cost")}</span>
+                <strong>
+                  {costTotal(displayStats) == null
+                    ? "—"
+                    : `$${costTotal(displayStats)!.toFixed(4)}`}
+                </strong>
+              </div>
+              <div className="stat-row">
+                <span>{t("cacheHit")}</span>
+                <strong>
+                  {cacheHitRatio(displayStats) == null
+                    ? "—"
+                    : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
+                </strong>
+              </div>
+            </>
+          )}
+        </div>
+      </details>
+
       {details}
     </aside>
   );

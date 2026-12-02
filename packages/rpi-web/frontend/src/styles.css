@@ -2503,6 +2503,20 @@ details[open] > summary:before {
   color: var(--text);
   font-weight: 500;
 }
+/* Collapsible secondary sections in the session details sheet. */
+.inspector details.diagnostic-fold > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.inspector details.diagnostic-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.inspector details.diagnostic-fold[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+.inspector details.diagnostic-fold .diagnostic-fold-body {
+  padding-bottom: 4px;
+}
 .tool-stack {
   margin-top: 23px;
 }
@@ -3576,7 +3590,8 @@ details[open] > summary:before {
   .composer-footer {
     padding-top: 8px;
   }
-  .inspector {
+  .inspector:not(.execution-trace),
+  .inspector.execution-trace:not(.execution-trace--embedded) {
     position: absolute;
     right: 0;
     top: 60px;

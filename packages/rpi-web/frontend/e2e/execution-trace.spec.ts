@@ -786,6 +786,56 @@ test("details sheet, execution trace pane and settings are mutually exclusive", 
   // Files capability is intentionally absent: no Workbench filesystem reads.
 });
 
+test("embedded trace stays inside the details sheet, never overlays it", async ({
+  page,
+  host,
+}) => {
+  await open(page, host);
+  await detailsJump(page).click();
+  const details = page.getByRole("heading", {
+    name: "Session details",
+    exact: true,
+  });
+  const trace = pane(page);
+  await expect(details).toBeVisible();
+  await expect(trace).toBeVisible();
+  // Desktops: a bounded block in the sheet's scroll flow — never a fixed
+  // overlay above the composer footer.
+  await expect(trace).toHaveCSS("position", "static");
+  const bounds = await trace.evaluate((el) => {
+    const panel = el.closest("aside.inspector")!;
+    const rect = el.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    return {
+      inside: rect.top >= panelRect.top && rect.bottom <= panelRect.bottom,
+      height: rect.height,
+      capped: rect.height <= panelRect.height,
+    };
+  });
+  expect(bounds.inside).toBe(true);
+  expect(bounds.capped).toBe(true);
+  expect(bounds.height).toBeGreaterThan(0);
+  // Mobile: the old rule pinned the embedded trace fixed over the whole
+  // screen above the panel; it must still scroll inside the details sheet.
+  await page.setViewportSize({ width: 480, height: 800 });
+  await page.waitForTimeout(300);
+  await expect(trace).toHaveCSS("position", "static");
+  const mobile = await trace.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const panel = el.closest("aside.inspector")!;
+    const rect = el.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    return {
+      inside: rect.top >= panelRect.top && rect.bottom <= panelRect.bottom,
+      zIndex: cs.zIndex,
+      maxHeight: cs.maxHeight,
+    };
+  });
+  expect(mobile.inside).toBe(true);
+  expect(mobile.zIndex).not.toBe("30");
+  expect(mobile.maxHeight).not.toBe("none");
+});
+
 test("details are inert plain text with secrets, thinking and image data removed", async ({
   page,
   host,

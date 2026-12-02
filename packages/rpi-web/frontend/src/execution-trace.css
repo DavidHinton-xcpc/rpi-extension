@@ -16,12 +16,19 @@
 }
 /* Embedded inside the session details panel: it is a plain block in that
    panel's scroll flow, never a fixed overlay, so the details footer jump and
-   the rest of the sheet stay reachable while the trace is visible. */
+   the rest of the sheet stay reachable while the trace is visible. Bounded
+   height keeps the open panel from being swallowed by a whole unfolded
+   trace; the outline and details scroll inside it. */
 .workspace .inspector.execution-trace.execution-trace--embedded {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   flex: none;
   max-width: none;
+  max-height: min(520px, 60vh);
+  min-height: 160px;
   margin-top: 18px;
+  overflow: hidden;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
@@ -516,8 +523,15 @@
   }
 }
 @media (max-width: 767px) {
-  .workspace .inspector.execution-trace,
-  .workspace .inspector.execution-trace.execution-trace--wide {
+  /* The embedded variant stays in the details sheet's scroll flow on mobile;
+     only the dedicated pane (and the expanded pane) becomes a full-height
+     sheet. Without this exclusion the embedded trace was pinned fixed over
+     the whole screen above the panel. */
+  .workspace .inspector.execution-trace:not(.execution-trace--embedded),
+  .workspace
+    .inspector.execution-trace.execution-trace--wide:not(
+      .execution-trace--embedded
+    ) {
     position: fixed;
     top: 51px;
     bottom: 0;
