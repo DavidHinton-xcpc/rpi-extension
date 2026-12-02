@@ -1,5 +1,7 @@
 # rpi-optchat
 
+[简体中文](README.zh-CN.md)
+
 OptChat's persistent chat memory for the `rpi` Rust agent.
 
 A native port of the memory model in
@@ -37,7 +39,7 @@ durable-scheduler state, and no model call unless compaction is switched on.
 rpi install rpi-optchat
 ```
 
-From a checkout: `rpi install --path packages/rpi-optchat --force`, or
+For a checkout, use `rpi install --path packages/rpi-optchat --force` or
 `rpi dev --package rpi-optchat --no-watch`.
 
 Requires an `rpi` host whose `GetSessionBranch` runtime action confirms
@@ -83,6 +85,9 @@ format from the file name and content (override it with `--format`):
 | JSONL / Codex / OMP | any JSON document, or per-line objects carrying a role and text |
 | text / markdown | one note per non-empty line; headings lose their `#` markers |
 
+Relative import paths resolve from the session project. The command splits
+arguments on whitespace, so use a path without spaces.
+
 Each imported message keeps the day it was written and an origin, so the view
 head reads `[IMP <day>] note` and a later reader can tell imported history from
 this session's own turns. Nothing is resumed: an imported request is a record,
@@ -121,15 +126,25 @@ unavailable call leaves the extractive cut in place.
 Without compaction the view uses the deterministic fallback upstream itself uses
 when a compressor refuses: a leaf keeps the head of its message (`kind: text`),
 and a merge keeps the head of both halves joined by `⋯`, cut at 512 bytes on a
-character boundary. The log keeps every message whole, so `zoom(id, 1)` is
-always the way to read the original; the view is a navigation summary, not a
-lossy archive.
+character boundary. Each saved message keeps up to 100,000 UTF-8 bytes. Use `zoom(id, 1)` to page
+through the saved text. The shorter view helps locate the relevant message.
 
 The view grows one line per message and, once it passes 128 KB, merges its most
 due sibling pairs down to 64 KB (`/optchat fit` merges as far as the tree
 allows). The merge order is a pure function of the log, so it can always be
 rebuilt; the shape is also saved as an `optchat-view` entry, which is what keeps
 a `/optchat fit` or a model-written layout stable across a resume.
+
+## Configuration
+
+| Environment variable | Effect |
+| --- | --- |
+| `RPI_OPTCHAT_PROFILE` | Initial profile when a branch has no saved binding. Default `default`. |
+| `RPI_OPTCHAT_STORE_DIR` | Profile store directory. Relative paths resolve from the session project. Default `.rpi/optchat`. |
+| `RPI_OPTCHAT_COMPACT` | Launch default for model compaction. `auto`, `on`, `yes`, `1` and `true` enable it. A saved setting takes precedence. |
+| `RPI_OPTCHAT_COMPACT_TIMEOUT` | Per-child timeout, 1–600 seconds. Default 60 seconds, also used for invalid values. |
+| `RPI_OPTCHAT_RPI_BIN` | Optional path to the child executable used for compaction. |
+| `RPI_OPTCHAT_DEBUG` | Set to `1` for capture and lifecycle diagnostics on stderr. |
 
 ## Known limitations
 
@@ -160,18 +175,18 @@ a `/optchat fit` or a model-written layout stable across a resume.
 - **Tool activity depends on host event dispatch.** rpi 0.24.0 dispatches
   `tool_execution_start`/`tool_execution_end` to plugins during interactive and
   `--mode rpc` runs, but not in `--print` runs; user and reply capture still
-  works there. `packages/rpi-optchat/HOST-REQUIREMENTS.md` carries the open
-  request.
+  works there. The [host requirements](HOST-REQUIREMENTS.md) track the open request.
 - **Branch switches are read from lifecycle events when the host sends them.**
   `SessionBeforeTree`/`SessionTree`/`SessionBeforeSwitch`/`SessionBeforeFork`
   drop the cache before the branch changes; on a host that does not dispatch them
   the plugin falls back to a `GetSessionBranch(limit: 1, newestFirst)` watermark,
   which costs one call per turn boundary.
-- **The session log keeps a 20000-message window; the profile store does not.**
-  Past the cap the oldest messages leave the view and `zoom`, in batches, and
-  their ids are never reused, so a printed summary keeps naming the same message.
-  They are still in `.rpi/optchat/<profile>.jsonl`: `recall` searches it, and a
-  `zoom` past the window says so instead of failing silently.
+- **Session and profile reads are bounded.** The session log retains up to
+  20,000 messages. Older entries leave the view and `zoom` in batches and IDs
+  are never reused. Profile appends keep growing the JSONL file. `recall` and
+  `attach` refuse profile files over 64 MiB and read up to 5,000 deduplicated
+  entries with the highest IDs. `recall` returns up to 20 matches from that
+  window. See the [profile store](src/store.rs).
 - **Capture is best effort.** A failed `AppendEntry` never fails the turn and the
   entry is not committed to the in-memory log, so a later capture can retry
   without creating a phantom message. `/optchat note` reports the persistence

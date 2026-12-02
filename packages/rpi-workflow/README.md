@@ -1,6 +1,10 @@
 # rpi-workflow
 
+[简体中文](README.zh-CN.md)
+
 Create, revise, check, and run reusable project workflows in rpi. Each workflow calls ordinary rpi tools in order. Install from the repository root.
+
+Use `list` to find a project workflow, then `get` to inspect the exact revision. Run `check` with the intended inputs before calling `run` and pass that revision when execution must use the reviewed definition.
 
 ```sh
 rpi install rpi-workflow --path packages/rpi-workflow

@@ -1,129 +1,112 @@
 # rpi-office
 
-让 rpi 直接读写正在打开的 Excel、Word、PowerPoint：本扩展在 rpi 进程内起一个**仅回环**的 WebSocket 服务，[pi-for-office](https://github.com/dieuluucanh/pi-for-office) 任务窗格加载项连上来，模型的 `office_*` 工具调用被代理到窗格，由 Office.js 真正执行。
+[简体中文](README.zh-CN.md)
 
-这是 Pi 原生扩展 `@dieulc/pi-office-bridge`（MIT）的 Rust 移植：**加载项一行不改**，协议仍是 wire v3。
+Read and edit open Excel, Word, and PowerPoint documents from rpi. The native
+extension runs a loopback WebSocket bridge using wire protocol v3. The
+pi-for-office task pane connects to the bridge and runs `office_*` operations
+through Office.js. Install or sideload the add-in separately. [pi-for-office](https://github.com/dieuluucanh/pi-for-office)
 
-## 安装
+## Connect a document
 
 ```sh
 rpi install rpi-office
 ```
 
-安装后重启 rpi 让扩展加载。Office 侧仍需按 pi-for-office 的方式部署/旁加载加载项（加载项不在本仓库，必须 HTTPS 托管或本地旁加载）。
-
-## 用法
-
-桥默认是**关的**，只有你明确连上时才占用 38617，因此多个会话不会互相抢占端口。
+Restart rpi, then run `/office connect` in its interactive session. In the
+Office task pane, open **Settings → Connections → Local Pi agent** and enter
+that port. The bridge starts on demand and defaults to port `38617`.
 
 ```text
-/office                   # 等同于 /office status
-/office status            # 状态、端口、已连接的应用与文档
-/office connect [port]    # 启动桥（默认 38617）
-/office close             # 关闭桥并断开加载项
-/office restart [port]    # 先关再开（可换端口）
-/office help              # 命令列表
-/office-tools             # 列出 32 个目录工具 + 发现工具，并标注是否激活
+/office                   # Same as /office status
+/office status            # Show state, port, and attached documents
+/office connect [port]    # Start the bridge
+/office close             # Stop the bridge and disconnect the add-in
+/office restart [port]    # Stop and start, optionally on a different port
+/office help              # List commands
+/office-tools             # Show registered tools and their active state
 ```
 
-在加载项里打开 Settings → Connections → Local Pi agent，填入同一个端口即可连接；`curl http://127.0.0.1:38617/health` 可确认桥和已连文档。
+Run `curl http://127.0.0.1:38617/health` to check the listener and see attached
+panes. If the listener is up with no panes, check the add-in connection and port.
+If another session owns the port, start this session's bridge on another port
+and update the pane to match.
 
-### 配置
+### Configuration
 
-| 来源 | 端口 | 自动启动 | `/health` 额外允许来源 |
+| Setting | CLI | Environment | Default |
 | --- | --- | --- | --- |
-| CLI | `--office-bridge-port <port>` | `--office-bridge-autostart` | — |
-| 环境变量 | `RPI_OFFICE_BRIDGE_PORT`（其次 `PI_OFFICE_BRIDGE_PORT`） | `RPI_OFFICE_BRIDGE_AUTOSTART`（其次 `PI_...`） | `RPI_OFFICE_BRIDGE_ALLOWED_ORIGINS`（其次 `PI_...`） |
-| 默认 | `38617` | 关 | 上游开发源与 GitHub Pages 源 |
+| Port | `--office-bridge-port <port>` | `RPI_OFFICE_BRIDGE_PORT` | `38617` |
+| Start automatically | `--office-bridge-autostart` | `RPI_OFFICE_BRIDGE_AUTOSTART` | Off |
+| Extra `/health` origins | | `RPI_OFFICE_BRIDGE_ALLOWED_ORIGINS` | Upstream development and hosted add-in origins |
 
-环境变量前缀保留上游 `PI_OFFICE_BRIDGE_*`，已有配置无需改动；`RPI_*` 优先。
+CLI values take precedence over environment values. Each environment setting
+also accepts the upstream `PI_OFFICE_BRIDGE_*` spelling, with `RPI_*` taking
+precedence. Extra origins may be comma- or whitespace-separated. Both
+`SessionStart` and `AgentStart` can trigger the same one-time initialization.
+This supports host modes that begin agent work without emitting `SessionStart`.
 
-## 工具
+## Tools and document routing
 
-工具目录与加载项共用同一份声明式目录（[`catalog/office-catalog.json`](catalog/office-catalog.json)，由上游 TypeBox 目录生成），共 32 个：
+The catalog registers 32 operations plus `office_list_documents`. The discovery
+tool reports document IDs, names, Office apps, focus, and window count. The
+bridge enables operation tools according to the capabilities of connected panes.
+Older panes using the legacy capability path are limited to the v1 op set.
+[Office tool catalog](catalog/office-catalog.json)
 
-- **Excel（15）**：`get_overview`、`read_range`、`write_cells`、`fill_formula`、`search_workbook`、`modify_structure`、`format_cells`、`conditional_format`、`charts`、`trace_dependencies`、`explain_formula`、`view_settings`、`comments`、`workbook_history`、`get_capabilities`
-- **Word（11）**：`get_overview`、`get_capabilities`、`read_document`、`insert_text`、`replace_text`、`format_range`、`insert_blocks`、`insert_table`、`insert_page_break`、`insert_image`、`insert_hyperlink`
-- **PowerPoint（6）**：`get_overview`、`read_slide`、`add_slide`、`add_text_box`、`format_slide`、`get_capabilities`
-
-外加跨应用的发现工具 `office_list_documents`（id、名称、宿主、是否聚焦、窗口数）。
-
-每个工具都可以带 `document` 参数：文档 id、唯一文档名或 `"active"`。多份文档同时打开且没有聚焦时，缺省目标会**报错并列出候选**，绝不猜测。该参数由桥剥离，不会传进加载项。
-
-工具激活跟随生命周期：桥关闭时整族工具从活动集合移除；桥打开且窗格连上后，只激活该窗格**实际声明支持**的 op（旧版 0.2.x 客户端只允许 v1 op 集）。
-
-## 与上游 Pi 扩展的差异
-
-| 能力 | 状态 |
+| App | Operations |
 | --- | --- |
-| 工具代理（29 个 op → 32 个工具） | 一致 |
-| 协议 v3（`hello`/`welcome`、`pane_state`、`tool_call`/`tool_result`、`agent_message` delta+final、`tool_activity`、`/health`） | 一致 |
-| 多文档路由、`#name` 选择器、op 能力握手 | 一致 |
-| `/office` 命令族、手动生命周期、自动启动开关 | 一致 |
-| `before_agent_start` 注入已连文档与使用规则 | 一致 |
-| `client-abort`（窗格 Stop 真正中止当前 run） | 一致：调用宿主 `RuntimeActionId::Abort`（27）；中止后不把迟到的 final 回推窗格 |
-| reload 安全（桥开着时 `/reload`） | 一致：`register_plugin_lifecycle` 的 `begin_shutdown` 非阻塞停桥，`finish_shutdown` join 桥线程与 worker 后才返回 0 |
-| 工具 `promptSnippet` / `promptGuidelines` | 一致：`register_tool_prompt`（元数据取自共享目录） |
-| TUI 输入框里 `#` 文档补全 | 一致：`register_autocomplete_provider` 把已连文档作为候选，接受后插入 `#<名称>`（同名不同文档时插入 `#<id>`）。宿主 vtable 没有该槽位时（如 `rpi 0.24.0`）自动跳过，退回 `office_list_documents` 或 `document` 参数 |
-| `/office <Tab>` 参数补全 | 一致：`register_command_completions` 补 `status/connect/close/restart/help` |
-| Pi Desktop 的 Documents rail | 不在扩展范围（属于宿主 UI） |
+| Excel | `get_overview`, `read_range`, `write_cells`, `fill_formula`, `search_workbook`, `modify_structure`, `format_cells`, `conditional_format`, `charts`, `trace_dependencies`, `explain_formula`, `view_settings`, `comments`, `workbook_history`, `get_capabilities` |
+| Word | `get_overview`, `get_capabilities`, `read_document`, `insert_text`, `replace_text`, `format_range`, `insert_blocks`, `insert_table`, `insert_page_break`, `insert_image`, `insert_hyperlink` |
+| PowerPoint | `get_overview`, `read_slide`, `add_slide`, `add_text_box`, `format_slide`, `get_capabilities` |
 
-另外，本扩展是**进程内**的 Rust 动态库：桥的生命周期绑定当前进程的会话，`session_shutdown` 一定关桥并释放端口。
+Pass `document` with an ID, unique document name, or `"active"`. With no
+explicit target, the bridge uses focus or an eligible single document. An
+ambiguous call returns the candidate documents. The bridge consumes the selector
+before passing the remaining arguments to the pane. For `office_excel_read_range`,
+use arguments like these with a name from `office_list_documents`.
 
-## 初始化时机
+```json
+{"document":"Book1.xlsx","range":"A1:B2"}
+```
 
-`SessionStart` 和 `AgentStart` 共享同一次初始化（解析 flag、对账活动工具、按
-`--office-bridge-autostart` 起桥），只会执行一次：非交互的 `--print` 会话**不会**
-派发 `SessionStart`（在 `rpi 0.24.0` 上实测，只派发 `AgentStart`/`TurnStart`/
-`BeforeAgentStart`），所以两条路径都要覆盖。
+Hosts with the editor completion slot can complete `#` document mentions. A
+unique name inserts `#<name>` and a duplicated name uses `#<id>`. The command
+completion slot supplies `/office` subcommands. The bridge streams pane-initiated
+assistant text and tool activity to the originating pane. On hosts that expose
+the Abort action, the pane's Stop command aborts the associated run and clears
+its pending reply.
 
-## 宿主版本要求
+## Bridge and host boundaries
 
-本扩展依赖 `rpi-plugin-sdk 0.26`（ABI 4）。槽位按宿主 vtable 长度逐个可用：
+- The listener binds `127.0.0.1` and accepts unauthenticated local WebSocket
+  connections. The CORS allowlist applies to browser reads of `/health`.
+- A pane can narrow its supported operations through `hello.ops`. Tool schemas
+  come from the server catalog. The bridge accepts a result only from the pane
+  connection that received its call.
+- Calls time out after 120 seconds. Disconnecting the target pane fails its
+  pending calls. Tool result text is clipped after 50,000 characters and
+  oversized `details` is replaced when it exceeds 1,000,000 bytes.
+- The workspace SDK currently pins `rpi-plugin-sdk` to `0.31.0`. Prompt guidance,
+  completions, and reload cleanup use optional host slots. On a lifecycle-aware
+  host each registration owns its bridge and worker. Session shutdown stops the
+  bridge, and lifecycle finish joins the worker before releasing registration
+  state. The crate uses SDK macros for ABI access.
 
-| 槽位 | 需要宿主 |
-| --- | --- |
-| `Abort`(27)、`register_plugin_lifecycle`、`register_tool_prompt` | ≥ 0.24.0 |
-| `register_autocomplete_provider`、`register_command_completions` | 含 0.26 槽位的宿主（`pi-rust#366`） |
-
-vtable 更短时 SDK 把这些槽位报成 `None`（注册 helper 返回 `-1`），本扩展跳过对应
-功能：不宣告 `client-abort`、不注册工具摘要、不做 reload join、没有 `#` 与参数补全。
-其余功能不受影响——在 `rpi 0.24.0` 上实测仍能加载 33 个工具。
-
-## 关于 `unsafe`
-
-crate 根保持 `#![deny(unsafe_code)]`。`src/abi.rs` 只有两处必需的 ABI 读取，分别用
-`#[expect(unsafe_code)]` 精确标注：生产路径的 runtime action `out` 读取，以及测试里
-对宿主借用 schema 字符串的读取。不存在模块级 `allow(unsafe_code)`；等宿主发布
-`call_action!` / `stb_text!` / `stb_take!` 后删除 `src/abi.rs`，即可回到完全无
-`unsafe`。
-
-## 安全模型
-
-- 只监听 `127.0.0.1`，不做外部绑定，没有鉴权（与上游一致：回环 + 能力握手）。
-- 服务端对 op 目录**权威**：窗格只能在 `hello.ops` 里缩小可执行集合，不能注入工具名、schema 或描述。
-- `tool_result` 只接受发起该调用的连接的回答；单个文本上限 50,000 字符，`details` 上限 1 MiB。
-- `/health` 只暴露桥元数据，CORS 仅放行加载项来源（可配置追加）。
-- 工具调用 120 秒超时；窗格断线立即失败并在错误里说明。
-
-## 开发
+## Verification
 
 ```sh
-cargo test -p rpi-office          # 单元 + 协议互操作 + 端到端 + 注册流程
+cargo test -p rpi-office
 cargo clippy -p rpi-office --all-targets --no-deps -- -D warnings
 cargo fmt --check -p rpi-office
 ```
 
-测试分三层：
+- Loopback WebSocket tests cover the handshake, capability gating, tool results,
+  focus routing, disconnect and cancellation, and `/health` CORS. [Bridge interoperability tests](tests/bridge_interop.rs)
+- The fake host drives plugin registration, commands, pane prompts, tool
+  polling, and streamed replies. The shared-registration test interleaves two
+  registrations and checks isolation. [Registration tests](tests/registration.rs) · [End-to-end tests](tests/end_to_end.rs)
 
-1. `src/**` 单元测试：协议校验、文档路由、能力门、生命周期、命令语法、目录一致性。
-2. `tests/bridge_interop.rs`：真实 WebSocket 客户端 ↔ 真实桥（hello/welcome、工具往返、多文档聚焦路由、断线/取消、`/health` 与 CORS、坏帧）。
-3. `tests/end_to_end.rs`、`tests/registration.rs`：用假宿主驱动真实 `rpi_plugin_register`，覆盖注册面、`/office` 全流程、工具 execute/poll 往返、窗格提问 → 注入会话 → delta/final 回推，以及终端回合不外泄。
-
-目录更新见 [`catalog/README.md`](catalog/README.md)。
-
-## 来源与许可
-
-- 协议、目录、路由规则、错误文案与用户可见行为移植自 [dieuluucanh/pi-for-office](https://github.com/dieuluucanh/pi-for-office) 的 `packages/protocol` 与 `packages/bridge-extension`（MIT）。
-- 加载项（`packages/add-in`）仍由上游提供，本仓库不包含。
-- 本扩展：MIT，与仓库其余包一致。
+The protocol and catalog were ported from pi-for-office's MIT-licensed
+`packages/protocol` and `packages/bridge-extension`. Catalog regeneration is
+documented locally. [Attribution](THIRD_PARTY_NOTICES.md) · [Catalog maintenance](catalog/README.md)

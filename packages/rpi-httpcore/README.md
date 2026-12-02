@@ -1,8 +1,16 @@
 # rpi-httpcore
 
-HTTP/SSE protocol adapter library for `rpi-extcore`. It provides a reusable Axum router and an API-only executable. It contains no frontend resources and does not depend on the plugin SDK.
+[简体中文](README.zh-CN.md)
 
-The `rpi-http` extension crate is a separate package: it maps the native plugin ABI (`rpi --http`) onto this library. Depend on `rpi-httpcore` for the server, router, configuration and security contract.
+HTTP/SSE adapter for `rpi-extcore`, with a reusable Axum router and an API-only
+executable. The [`rpi-http` plugin](../rpi-http/README.md) and
+[Web frontend](../rpi-web/README.md) use this library for their HTTP API.
+
+- [Run the API service](#standalone-service) and check its address and login mode.
+- [Authenticate and resume SSE](#authentication-and-compatibility) from a live
+  snapshot or [embed the router](#embed-the-api) with a shared core instance.
+- See [uploads](#project-uploads), [downloads](#project-file-downloads) and
+  [paginated message queries](#optional-paginated-message-queries) for client limits.
 
 ## Standalone service
 
@@ -13,6 +21,15 @@ cargo run --locked -p rpi-httpcore -- --project /path/to/project --rpi-bin /path
 ```
 
 This serves `/api/v1`, including projects, sessions, commands, snapshots, SSE, model/provider operations and file/Git previews. `/` and `/assets/*` return 404. Use `rpi --webserver` from the `rpi-web` extension when you want the bundled browser workspace.
+
+On the default local listener, check the authentication status and query the
+API. The commands below use the default configuration with access
+authentication disabled.
+
+```bash
+curl -fsS http://127.0.0.1:3030/api/v1/auth
+curl -fsS http://127.0.0.1:3030/api/v1/capabilities
+```
 
 Capability requests share a bounded native version probe per backend instance.
 The probe retains its result if a caller disconnects. A missing binary or
@@ -48,14 +65,16 @@ password disables password authentication. An empty selected allowlist uses
 
 The existing `/api/v1` payloads, cookie authentication, `X-Rpi-Web: 1` mutation marker, SSE event names/IDs and `Last-Event-ID` behavior are preserved. Log in with `POST /api/v1/auth`, retain its cookie, and include the mutation marker on POST/DELETE requests. Secure cookies follow HTTPS Origin or trusted reverse-proxy `Forwarded`/`X-Forwarded-Proto` signals while remaining usable for direct local HTTP. Protected owner mutations acquire an `authorize_commit` fence before dispatch. The request guard rechecks the lease before returning a successful response. Model API credentials remain separate and are handled by the native host.
 
-`GET /api/v1/sessions/{id}/events` emits `resync_required` when its replay cursor
-cannot be matched to the current native host's retained history. Clients should
-load a fresh snapshot and subscribe again using its sequence. Pass the snapshot's
-`eventEpoch` as an optional query parameter alongside `after` or `Last-Event-ID` to
-identify the host lifetime. A replacement host emits `resync_required` even when
-the sequence number is unchanged. Numeric-only resumes remain supported.
-A cursor ahead of
-the current host still allows new live events to be delivered after that host's
+Start with `GET /api/v1/sessions/{id}/snapshot`. Set `includeHistory=false` to
+skip the diagnostic history read when opening a transcript. Apply the snapshot
+and its buffered `events`, then open `GET /api/v1/sessions/{id}/events` with
+`after` set to `lastSeq` and `eventEpoch` set to the snapshot's epoch. On
+reconnect, use the most recently applied sequence as the cursor. If the stream
+emits `resync_required`, load a fresh snapshot and subscribe from its boundary.
+If the signal carries `terminal: true`, stop recovery for that host. A
+replacement host emits `resync_required` even when the sequence number is
+unchanged. Numeric-only resumes remain supported. A cursor ahead of the current
+host still allows new live events to be delivered after that host's
 captured boundary. When the live queue lags, the stream reports a gap only for
 events missing after replay. The `dropped` count excludes events already delivered
 from the replay buffer.
@@ -93,9 +112,9 @@ upload returns 413.
 ## Project file downloads
 
 `GET /api/v1/projects/{id}/download` returns a project file of up to 40 MiB
-as an opaque attachment. The response includes an ASCII download name and an
-encoded UTF-8 name for non-ASCII characters. Control characters in file names
-are replaced with underscores in the download name.
+as an opaque attachment. `Content-Disposition` includes an ASCII `filename`
+and adds `filename*` with percent-encoded UTF-8 for a non-ASCII name. Control
+characters, double quotes and backslashes are replaced with underscores.
 
 ## Project images
 

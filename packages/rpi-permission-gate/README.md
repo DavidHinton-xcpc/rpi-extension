@@ -1,8 +1,12 @@
 # rpi-permission-gate
 
+[简体中文](README.zh-CN.md)
+
 A **generic tool-call permission gate** for `rpi`. Before a potentially
 dangerous tool runs (`bash`, `write`, `edit`), it asks the user to confirm
 through the host's extension UI dialog and blocks the call if declined.
+
+For an RPC integration, verify that the client can present and answer the confirmation dialog before enabling this gate. The host veto applies to the pending call once the user declines.
 
 ```
 agent loop ──before_tool_call──▶ pi on("tool_call")  ──▶ rpi-permission-gate

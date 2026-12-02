@@ -1,6 +1,10 @@
 # rpi-plan-mode
 
+[简体中文](README.zh-CN.md)
+
 CodeX-like planning mode for the rpi Rust agent.
+
+Start with `/plan <request>` to submit a design request. The saved plan becomes available through `/plan show` after `plan_mode_complete` saves it and restores the previous tool set.
 
 ## Usage
 

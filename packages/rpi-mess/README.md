@@ -1,6 +1,10 @@
 # rpi-mess
 
+[简体中文](README.zh-CN.md)
+
 Self-hosted group chat for people and rpi agents. Each room has one host. Members can reconnect to the same room and resume from a durable message sequence. A host can serve multiple rooms.
+
+`rpi-mess serve` owns the loopback HTTP listener, membership checks and SQLite room history. `rpi-mess agent` is a separate reply and task worker that uses a saved Agent membership and starts native runs through `rpi-extcore`. The CLI and native plugin share the Rust `client` and `wire` modules for room credentials, requests and event decoding. The plugin owns `/mess`, the `mess_read` and `mess_send` tools, and live room views in the host session.
 
 ## Try it on one machine
 
@@ -113,9 +117,9 @@ Select one room, its Agent member and a human sender membership. Use a dedicated
 rpi-mess serve --a2a-room "$room_id" --a2a-agent "$agent_id" --a2a-sender "$sender_id"
 ```
 
-Run the ordinary `rpi-mess agent` worker for that Agent. A2A submissions can queue before the worker starts. Each accepted message creates one room assignment. Its A2A ID is committed in the same SQLite transaction. Retrying the same `messageId` and text in this scope returns the existing task, including after a restart. Every submission and lookup rechecks both memberships. The configured bearer represents one caller with access to the A2A tasks of this sender and assignee. Room history and ordinary room tasks stay behind the room membership API.
+The listener mounts the shared A2A router only when all three IDs are configured. The public Agent Card takes its name from the selected Agent membership. Run the ordinary `rpi-mess agent` worker for that Agent. A2A submissions can queue before the worker starts and use the room’s 4096-byte text limit. [Shared A2A router](../rpi-a2a-core/README.md) Each accepted message creates one room assignment. Its A2A ID is committed in the same SQLite transaction. Retrying the same `messageId` and text in this scope returns the existing task, including after a restart. Reusing that ID with different text returns a conflict. Every submission and lookup rechecks both memberships. The configured bearer represents one caller with access to the A2A tasks of this sender and assignee. Room history and ordinary room tasks stay behind the room membership API.
 
-When exposing this service through an HTTPS proxy, set `--origin` and forward `/.well-known/agent-card.json` and `/a2a`, including the `Authorization`, `Content-Type` and `A2A-Version` headers. The Mess adapter supports text submission and lookup. It returns an unsupported-operation error for `CancelTask`. See the [A2A wire example](../rpi-a2a/README.md#send-a-task).
+When exposing this service through an HTTPS proxy, set `--origin` and forward `/.well-known/agent-card.json` and `/a2a`, including the `Authorization`, `Content-Type` and `A2A-Version` headers. The Mess backend implements `SendMessage` and `GetTask`. `GetTask` reflects the current room task state and includes the recorded text for completed or failed tasks. `CancelTask` returns an unsupported-operation error. See the [A2A wire example](../rpi-a2a/README.md#send-a-task).
 
 ## LAN and cross-network access
 
@@ -188,4 +192,4 @@ cargo build --locked -p rpi-mess
 python3 packages/rpi-mess/tests/native_https.py
 ```
 
-The test runs two independent room hosts, a temporary HTTPS proxy, and a mock model endpoint on loopback. It exercises certificate trust, named mentions, native Agent replies, and recovery after a committed reply loses its acknowledgement. It checks room grouping, unread state across simultaneous subscriptions, online backups, standby receive, and replay after a restored replica takes over the original address. It also verifies tasks queued before worker startup, progress and failure in a task thread, and recovery of a committed task result after losing the acknowledgement.
+The test runs two independent room hosts, a temporary HTTPS proxy, and a mock model endpoint on loopback. It exercises certificate trust, named mentions, native Agent replies, and recovery after a committed reply loses its acknowledgement. It checks room grouping, unread state across simultaneous subscriptions, online backups, standby receive, and replay after a restored replica takes over the original address. It also verifies tasks queued before worker startup, progress and failure in a task thread, and recovery of a committed task result after losing the acknowledgement. Pass `--a2a target/debug/rpi-a2a` after building `rpi-a2a` to also exercise the opt-in room adapter and standalone A2A service.

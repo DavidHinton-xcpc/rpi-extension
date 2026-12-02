@@ -1,8 +1,28 @@
 # rpi-extcore
 
-Shared native-agent services for protocol adapters. This is a normal Rust library, not an installable rpi extension. It depends on neither Axum nor ACP nor the plugin ABI, and contains no frontend bundle.
+[简体中文](README.zh-CN.md)
 
-The Web and ACP adapters use the same native RPC driver, request correlation, bounded command writer, child cleanup and run tracker. Native transcripts remain owned by the rpi host. Existing Web and ACP storage locations are preserved by their entrypoints.
+Rust library for native-agent sessions, runs, transcripts and workspace services.
+The Web and ACP adapters use its native RPC driver and neutral service API.
+The native host owns the transcripts, and each adapter selects its storage paths.
+
+## Start here
+
+- Add the [Cargo dependency](#use-as-a-cratesio-dependency) and create a
+  [`Service` with `BackendConfig`](#reuse) for your backend. Set `project`,
+  `rpi_bin`, `registry` and optionally `session_dir` for your deployment. Share
+  that instance with adapters and await `Service::shutdown()` on exit.
+- To render a live transcript, call `service::snapshot_with_options`. The
+  message limit defaults to 80 and is clamped to 1–400. Set
+  `SnapshotOptions::include_history` to `Some(false)` to defer the diagnostic
+  history request. Apply the returned snapshot and its buffered events, then
+  resume after `lastSeq` within the same `eventEpoch`. Fetch a new snapshot if
+  the replay boundary is evicted or the host is replaced. See the
+  [replay limits](#projected-event-replay-limits) and
+  [architecture contract](../../docs/architecture/extension-core.md).
+- For saved sessions, see [read-only discovery](#read-only-session-discovery),
+  [active-branch replay](#bounded-active-branch-replay-preparation) and
+  [archival and deletion](#session-archival-and-permanent-deletion).
 
 ## Native startup failure and cleanup ownership
 
@@ -499,11 +519,11 @@ use rpi_extcore::service::{self, BackendConfig, Service};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-let core = Service::new(BackendConfig::default())?;
-let projects = service::list_projects(&core).await;
-assert!(projects["projects"].is_array());
-core.shutdown().await;
-Ok(())
+    let core = Service::new(BackendConfig::default())?;
+    let projects = service::list_projects(&core).await;
+    assert!(projects["projects"].is_array());
+    core.shutdown().await;
+    Ok(())
 }
 ```
 

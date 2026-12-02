@@ -1,9 +1,13 @@
 # rpi-orchestrator
 
+[简体中文](README.zh-CN.md)
+
 Bounded subagent orchestration for the `rpi` Rust agent. A subagent is a child
 `rpi` process; the orchestrator's fan-out and fan-in already exist in the host
 (parallel tool calls, results returned to the context), so this extension only
 adds the delegation primitive and, later, the DAG scheduler on top of it.
+
+Use `plan` to define work and its dependencies, then call `dispatch` once per ready wave. Give each node an `expectFile` or focused `verify` command when accepting the work requires concrete evidence.
 
 Design and staged plan: [`DESIGN.md`](DESIGN.md). How it collaborates with the
 host, `rpi-goal` and `rpi-mcp-adapter`: [`ARCHITECTURE.md`](ARCHITECTURE.md).

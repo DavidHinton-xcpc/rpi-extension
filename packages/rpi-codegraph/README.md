@@ -1,5 +1,7 @@
 # rpi-codegraph
 
+[简体中文](README.zh-CN.md)
+
 A Rust rpi plugin that exposes the upstream CodeGraph index through focused
 native tools. Every call (including `codegraph_status`) first runs
 `codegraph init <project>` if `.codegraph/` is absent, then runs
@@ -9,10 +11,11 @@ proxies a query to the local index; successful response text is bounded.
 
 ## Requirements
 
-Install the upstream CLI (available on PATH) and select an accessible project
-directory. A previously initialized project is **not** required:
+Install the plugin and make the upstream CLI available on `PATH`. Select an
+accessible project directory. The plugin can initialize a new index.
 
 ```bash
+rpi install rpi-codegraph
 npm install -g @colbymchenry/codegraph
 ```
 
@@ -25,7 +28,7 @@ Scoop installations do not need a hardcoded path.
 
 ## Tools
 
-The plugin registers:
+The plugin registers eight tools.
 
 - `codegraph_search` — symbol search, locations only
 - `codegraph_node` — one symbol or one indexed source file
@@ -82,11 +85,26 @@ or the CLI/index is unavailable, narrow queries or verify using `read`, `grep`
 and `find`; do not repeatedly retry an unavailable index. For truncated node
 file source, resume with an explicit later `offset` and smaller `limit`.
 
+## Query examples and responses
+
+Call `codegraph_search` with `{"query":"register_plugin","limit":5}` to locate
+matching definitions. Use `codegraph_node` with
+`{"symbol":"register_plugin","file":"src/lib.rs","includeCode":true}` to inspect
+a specific match. For file mode, `{"file":"src/lib.rs","offset":120,"limit":40}`
+requests a source window.
+
+The adapter joins MCP text blocks with newlines and returns serialized result
+JSON when there is no text. MCP `isError: true` yields a tool error. The
+25,000-character cap applies to successful output. During the MCP session,
+cancellation interrupts response waits and the adapter kills and waits for the
+server child as it exits.
+
 ## Metadata regression tests
 
 Unit tests inspect the actual `tool_specs()` used by registration, parse every
 schema as JSON, and check object/property shape, required versus optional
 fields, host metadata compatibility, default hints, enums and concise shared
 CLI/index-write/truncation/fallback guidance. Detailed timeout boundaries stay
-in this README rather than being repeated in every tool description. They do
-not invoke CodeGraph or change index behavior.
+in this README rather than being repeated in every tool description. Separate unit tests cover text extraction, MCP errors, Unicode truncation and
+common secret patterns in MCP diagnostics. These tests run without the external
+CLI.

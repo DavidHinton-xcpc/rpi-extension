@@ -1,5 +1,7 @@
 # rpi-im-message
 
+[简体中文](README.zh-CN.md)
+
 Persistent Feishu/Lark and WeCom (企业微信) messaging through official
 WebSocket long connections. The extension keeps each long connection in a
 dedicated server runtime and exposes JSON actions through one rpi tool:
@@ -172,6 +174,11 @@ process-local window before reactions, local commands and queueing. Bot/app
 messages, disallowed chats, invalid/missing IDs and oversized content are
 ignored. A malformed callback does not mark a healthy connection as failed.
 
+Each profile accepts up to 256 entries in `allowChats`. Use the chat IDs
+from incoming callbacks when configuring the list. Feishu uses `chat_id`
+for both direct and group chats. WeCom uses a direct sender’s `userid`
+or a group’s `chatid`.
+
 A non-empty `allowChats` list filters both group and direct conversations by
 `chat_id`. To receive confirmed direct (p2p) chats before you know their IDs,
 set `allowDirectChats: true`. The default is `false`. Confirmed p2p chats
@@ -267,8 +274,9 @@ any fallback) has a successful acknowledgement; it returns the final chunk's
 acknowledgement JSON. Any failed chunk fails the call, though other chunks may
 already have been delivered. A batch that has already failed does not retry
 late passive errors. Missing acknowledgements leave delivery uncertain; a local
-timeout does not retract sent chunks. At the pending-request limit, new sends
-are rejected without evicting existing requests.
+timeout does not retract sent chunks. Each WeCom connection can track up to
+512 pending acknowledgements. A new send requires capacity for every chunk
+and is rejected before any chunk is sent if the batch exceeds that capacity.
 
 Outbound writes have a 3-second transport budget shared by the entire chunk
 fan-out (separate from the tool's `timeoutSeconds` acknowledgement wait).

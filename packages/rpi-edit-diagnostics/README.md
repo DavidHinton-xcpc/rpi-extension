@@ -1,5 +1,7 @@
 # rpi-edit-diagnostics
 
+[简体中文](README.zh-CN.md)
+
 A diagnosing `edit` tool. Matching is not relaxed: an `oldText` must be present
 verbatim, or match after upstream Pi's normalization layer (trailing whitespace,
 typographic quotes, dashes and spaces) — nothing else. When that fails, the tool
@@ -87,8 +89,10 @@ error: edits[0].oldText not found in f.rs
   | }
 ```
 
-An ambiguous `oldText` lists every occurrence, collapsing repeats on one line to
-a count:
+A candidate region longer than 30 lines is reported by line range so you can
+read it directly. Ambiguity diagnostics list up to eight distinct line numbers,
+with a count for repeated matches on the same line and a summary for additional
+lines. This example shows three matches on one line.
 
 ```text
 error: edits[0].oldText occurs 3 times in edit.txt (line 1 (3 times))
@@ -141,7 +145,8 @@ Windows limitation above).
 rpi install rpi-edit-diagnostics
 ```
 
-From a checkout, build the cdylib and drop it into the extension directory:
+From a checkout, build the cdylib and place it in the extension directory. The
+copy command below uses the Linux library name.
 
 ```text
 cargo build -p rpi-edit-diagnostics --release
@@ -152,6 +157,16 @@ cp target/release/librpi_edit_diagnostics.so ~/.rpi/agent/extensions/
 deliberately failing edit — an `oldText` whose indentation differs from the file
 — answers with the report shown above instead of a plain "not found"; that is
 the cheapest way to confirm the extension is shadowing the built-in tool.
+
+## Verification
+
+```sh
+cargo test -p rpi-edit-diagnostics
+```
+
+The package tests cover copyable diagnostics, multi-edit matching, CRLF and BOM
+preservation, and concurrent writes with stale-snapshot rejection. See the
+[tool tests](src/tests.rs) and [diagnostics](src/edit_diagnostics.rs).
 
 ## Attribution
 

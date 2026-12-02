@@ -1,6 +1,10 @@
 # rpi-todo
 
+[简体中文](README.zh-CN.md)
+
 Pi-compatible session todo extension for the rpi Rust agent.
+
+An interactive user can open the same branch state with `/todos`. Use `includeDone: true` when checking completed items alongside pending work.
 
 The `todo` tool manages the current conversation's todo list. Task IDs are
 **zero-based**: the first task added is `#0`. Always call `list` first and use

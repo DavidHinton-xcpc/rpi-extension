@@ -1,6 +1,14 @@
 # rpi-run-stats
 
-Live runtime monitor for rpi. Disabled by default; enable with `/stats on`.
+[简体中文](README.zh-CN.md)
+
+Live runtime monitor for rpi. It starts hidden. Enable it with `/stats on`.
+
+```sh
+rpi install rpi-run-stats
+```
+
+Restart rpi after installation to load the extension.
 Monitoring occupies one row directly below the built-in token/cache/context
 usage footer. Chat and the editor retain their full width. Closing monitoring
 removes that row. Narrow terminals truncate the row without wrapping it.
@@ -18,11 +26,11 @@ of function-key settings.
   explain the new location; visibility preferences apply to the current process.
 - Turns count agent runs; LLM Calls count provider requests in the current session.
 - Tools count actual tool executions when they start, including calls that later
-  fail or abort. Tool completion events do not count again. These counts also
-  accumulate while the monitor is hidden and reset at session start.
+  fail or abort. Tool starts are counted even while the monitor is hidden. A session start
+  resets counters and timings and preserves the current visibility setting.
 - TTFT measures request dispatch to the first nonempty text, thinking or tool-call delta.
 - tok/s measures latest response output tokens divided by total request time, including TTFT.
-- TPM is reported token usage from requests completed within the last 60 seconds, including input, output and cache tokens. It is not a provider rate-limit quota or an extrapolated speed.
+- TPM sums the reported `usage.totalTokens` from requests completed in the last 60 seconds. When that field is absent, the plugin adds input, output, cache read and cache write tokens.
 - Input, output, cache read/write, errors/aborts and USD cost accumulate in the current session. Missing timing is displayed as `—`. USD is hidden when the current model has no pricing.
 
 The compact row has three groups: counts, response performance, and usage/cost.
@@ -102,7 +110,10 @@ literal `{ "text": "...", "color": "warning" | "error" }` entries. The host
 applies its theme colors after sanitizing text and clips the styled row to the
 terminal width. Hosts without highlights fall back to the compact plain row.
 
-Build: `cargo build --release -p rpi-run-stats`; install the platform cdylib in `~/.rpi/agent/extensions` and restart rpi.
+Build locally with `cargo build --release -p rpi-run-stats`. Install the
+platform cdylib in `~/.rpi/agent/extensions` and restart rpi. Run
+`cargo test -p rpi-run-stats` to check request accounting, session resets,
+shortcut handling and registration isolation. See the [entrypoint and tests](src/lib.rs).
 
 The footer position is registered once. Later messages update text only; F8 uses
 show/hide and preserves the registration. Host unload cleans up the component.

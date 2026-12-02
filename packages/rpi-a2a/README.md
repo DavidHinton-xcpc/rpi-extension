@@ -1,6 +1,8 @@
 # rpi-a2a
 
-Serve text tasks over A2A 1.0 JSON-RPC. The native extension and standalone executable use `rpi-extcore` to run an isolated rpi session for each task. The shared `rpi-a2a-core` library provides Agent Card discovery, bearer authentication and wire encoding. Mess embeds that library and supplies its own task backend. [Mess setup](../rpi-mess/README.md#expose-a-room-agent-over-a2a)
+[简体中文](README.zh-CN.md)
+
+Serve text tasks over A2A 1.0 JSON-RPC. The standalone `rpi-a2a` executable and native `rpi --a2a` extension share a loopback listener and an in-memory task backend. The backend owns admission, task records and worker shutdown. It uses `rpi-extcore::HostSession` to start one native RPC child per task and settle its run. Agent Card discovery, bearer authentication and JSON-RPC handling come from the shared router. [Router contract](../rpi-a2a-core/README.md) · [Mess setup](../rpi-mess/README.md#expose-a-room-agent-over-a2a)
 
 ## Start a native agent
 
@@ -14,13 +16,13 @@ export RPI_A2A_MODEL=claude-sonnet-4-5
 rpi --extension "$PWD/target/debug/librpi_a2a.dylib" --a2a
 ```
 
-On Linux the library is `librpi_a2a.so` and on Windows it is `rpi_a2a.dll`. To run the standalone executable use `target/debug/rpi-a2a` with the same environment. `--help` lists overrides, including the path to the native rpi executable. The plugin launches the same executable that loaded it. Each task starts with a fresh temporary directory and an exact resource selection with no tools, skills or extensions.
+On Linux the library is `librpi_a2a.so` and on Windows it is `rpi_a2a.dll`. To run the standalone executable use `target/debug/rpi-a2a` with the same environment. `--help` lists overrides, including the path to the native rpi executable. The plugin reads configuration from `RPI_A2A_*`, claims the host lifecycle through `StdioLifecycle` and launches the same executable that loaded it. Run `--a2a` on its own. The plugin rejects it alongside `--acp`, `--http`, `--mcp`, `--node`, `--server`, `--web`, `--webserver` or `--webui`. Each task starts with a fresh temporary directory and an exact resource selection with no tools, skills or extensions.
 
 `RPI_A2A_LISTEN` defaults to `127.0.0.1:17841`. For remote callers put an HTTPS reverse proxy in front of the loopback listener and set `RPI_A2A_ORIGIN` to its public HTTPS origin. `RPI_A2A_NAME` sets the name on the public Agent Card. All callers holding a service's bearer share the same task scope.
 
 ## Send a task
 
-Fetch `/.well-known/agent-card.json` and use the advertised JSON-RPC endpoint. This example submits a task asynchronously. `GetTask` takes its `id` and returns the current status and any text artifact. Omitting `returnImmediately` waits for completion for up to 120 seconds. If that wait expires, resubmit the same message ID and text with `returnImmediately` to recover its task ID.
+Fetch `/.well-known/agent-card.json` and use the advertised JSON-RPC endpoint. This example submits a task asynchronously. `GetTask` takes its `id` and returns the current status and any text artifact. Omitting `returnImmediately` waits up to 120 seconds for the task to settle after submission. If that wait expires, resubmit the same message ID and text with `returnImmediately` to recover its task ID.
 
 ```sh
 curl -fsS http://127.0.0.1:17841/a2a \
@@ -29,7 +31,9 @@ curl -fsS http://127.0.0.1:17841/a2a \
   -d '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"example-1","role":"ROLE_USER","parts":[{"text":"Explain what a task lease does."}]},"configuration":{"returnImmediately":true}}'
 ```
 
-The native backend supports `CancelTask`, up to four concurrent runs, and keeps the latest 256 task records in memory. When capacity is reached the oldest settled record and its message-ID association expire. Restarting clears native task records. Mess persists its records and results in the room database. Both backends support one text request per task. This first release scope covers inbound text, discovery and polling. Streaming, task listing, push notifications, multi-turn contexts and outbound delegation are outside that scope.
+The backend admits up to four workers and returns a busy error when they are all occupied. Each worker has 90 seconds for the native run after startup. `CancelTask` returns the canceled state after native cleanup. Service shutdown closes admission, cancels active workers and waits for their cleanup. An HTTP disconnect leaves an accepted task running.
+
+The backend retains up to 256 task records. When capacity is reached the oldest settled record and its message-ID association expire. Retrying a retained `messageId` with the same text returns its task. Reusing it with different text returns a conflict. Restarting clears all records. The shared router supports one text request per task. [Supported operations](../rpi-a2a-core/README.md#json-rpc-operations)
 
 ## Verification
 

@@ -1,8 +1,18 @@
 # rpi-mcp-core
 
-Caller-owned MCP connections for Rust embedders. This crate is extracted
-from `rpi-mcp-adapter`, which owns the plugin ABI and continues to expose its
-existing four tools and library helpers.
+[简体中文](README.zh-CN.md)
+
+Caller-owned MCP client runtime for Rust embedders. `McpRuntime` owns
+connection lifecycle, request correlation, cancellation, resource subscriptions
+and transport bounds for stdio and Streamable HTTP. The five-tool native
+extension uses this runtime and owns plugin registration and host result
+formatting. [Native extension](../rpi-mcp-adapter/README.md)
+
+Use `list`, `call` and `resources` with explicit `CoreRequestContext` for
+config-file or direct URL targets. Use `ConfiguredStdio` or `ConfiguredHttp`
+for in-memory tools-only targets that require explicit catalog discovery before
+calls. Both paths use blocking methods with caller-supplied `Control`. The
+runtime owns the underlying transports.
 
 ## Ownership and request context
 
@@ -199,24 +209,23 @@ Cleanup depends on OS termination and pipe semantics. Escaped/inherited handles,
 failed OS termination and permanently blocked OS I/O do not acquire a hard
 shutdown deadline. HTTP resource push remains unsupported. OAuth, sampling,
 elicitation and prompts are not implemented. The embedding crate does not activate plugins or extend native RPC by itself.
-`rpi-extcore` now uses the in-memory stdio and HTTP APIs for per-session native tool
-registration; `rpi-acp` only parses ACP `mcpServers` and maps it into that neutral
-API. Native rpi still owns schema validation, provenance, result projection and
-history; ACP independently formats native events for its client. This integration
-does not expose the legacy resource APIs through ACP and adds no MCP
-resources, prompts, sampling, OAuth, legacy SSE/GET streams, plugin activation
-or remote attachment. It does not change native or Web implementations.
 
-The extcore policy bounds ACP configuration to 16 servers / 256 KiB and the
-native catalog to 128 tools / 256 KiB, with 30-second total discovery, 45-second
-calls, 64 active requests/queued reader events and 1 MiB native outcome frames.
-These are embedding-policy limits, not replacements for the legacy limits below.
-Native export names are deterministic 64-character hashes of the server/tool
-identity; runtime scope is explicitly supplied and connections remain isolated.
-Cancellation retires admission: no automatic reconnect or replay after a cancelled
-call. Raw MCP results, including unknown metadata, are forwarded as
-`externalToolResult` for native validation; unsupported content yields explicit
-errors rather than silent filtering.
+## Native session integration
+
+`rpi-extcore` uses the in-memory APIs to discover and route MCP tools for a
+native session and owns that session’s MCP runtime. `rpi-acp` maps ACP
+`mcpServers` into the extcore API. Native rpi owns schema validation, provenance,
+result projection and transcript history. ACP formats the resulting native
+events for its client. The ACP integration exposes MCP tools.
+[Integration contract](../../docs/architecture/extension-core.md#session-owned-mcp-tools-integration)
+
+ACP bounds configuration to 16 servers and 256 KiB. Extcore bounds the native
+catalog to 128 tools and 256 KiB, discovery to 30 seconds total, and calls to
+45 seconds. It caps active requests and queued reader events at 64 each and
+native outcome frames at 1 MiB. Extcore derives each 64-character native export
+name from the server and tool names, supplies the runtime scope, and forwards
+raw MCP results as `externalToolResult` for native validation. Native reports
+an error when it encounters unsupported content.
 
 ## Validation
 
@@ -231,6 +240,12 @@ cargo test --locked -p rpi-mcp-core -p rpi-mcp-adapter --all-targets
 cargo test --locked -p rpi-mcp-core -p rpi-mcp-adapter --doc
 cargo clippy --locked -p rpi-mcp-core --all-targets -- -D warnings
 ```
+
+The core’s HTTP fixtures cover bounded pagination, raw JSON and SSE results,
+stale admission after transport failure and cleanup after failed initialization.
+An isolated subprocess test checks that the typed API bypasses ambient proxies
+and the legacy API can use them. [HTTP fixtures](src/configured_http_tests.rs)
+· [Proxy fixture](tests/http_proxy_isolation.rs)
 
 Adapter integration fixtures also exercise core instance isolation, explicit
 context, process descendants, failed setup, owner drop and resource-delivery

@@ -1,5 +1,7 @@
 # rpi-acp
 
+[简体中文](README.zh-CN.md)
+
 Run **rpi as an external agent in Computer, [Zed](https://zed.dev)** or any client
 that speaks the [Agent Client Protocol](https://agentclientprotocol.com) over a
 single `rpi --acp` process.
@@ -7,6 +9,23 @@ single `rpi --acp` process.
 ```
 Computer / Zed  ──ACP over stdio──▶  rpi --acp  ──spawn──▶  rpi --mode rpc  (per session)
 ```
+
+## Start here
+
+- Install the extension and configure an ACP client to launch `rpi --acp` over
+  pipes. For a separate executable, point the client at `rpi-acp-bridge` and set
+  `RPI_BIN` if the bridge cannot find the intended native host. See
+  [installation](#install), [Zed setup](#configure-zed),
+  [Computer setup](#configure-computer-native-acp) and the
+  [standalone bridge](#standalone-binary-acp-registry).
+- To reconnect, keep the same session store and choose `session/load` when the
+  client needs transcript replay or `session/resume` when it already has the
+  transcript. For backup, keep any `.progress.jsonl` companion with its native
+  transcript. See [persistence](#session-persistence) and
+  [saved-session discovery](#discovering-saved-sessions).
+- For client features and host requirements, see [capabilities](#capabilities-and-limitations),
+  [client-provided MCP tools](#client-provided-mcp-tools-stdio-and-streamable-http)
+  and [connection troubleshooting](#diagnosing-a-failed-connection).
 
 ## Shared runtime
 
@@ -605,11 +624,12 @@ writable persistent volume and configure the agent process environment:
 | `RPI_CODING_AGENT_DIR` | rpi configuration directory |
 | `RPI_BIN` | Optional override for the child rpi executable |
 
-Permission dialogs use standard `session/request_permission`; the native client
-controls how it presents or answers them. General `ask_user` questions require
-the client to negotiate the [question extension](#question-extension-v1).
-The agent cancels unsupported questions. Client support also determines how
-session replay and cancellation appear in Computer's UI.
+Computer presents `session/request_permission` dialogs using its client UI.
+General `ask_user` questions use ACP Elicitation when the client advertises form
+support, with the private question extension as a compatibility fallback. The
+agent cancels questions when neither is available. Client support also
+determines how session replay and cancellation appear in Computer. See
+[questions and ACP Elicitation](#questions-and-acp-elicitation).
 
 ## Configure Zed
 

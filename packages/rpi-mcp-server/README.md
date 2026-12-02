@@ -1,11 +1,11 @@
 # rpi-mcp-server
 
-Publish the rpi agent as an **MCP server**. For transport choice, client
-configuration and troubleshooting see the
-[MCP integration guide](../../docs/mcp-server.md). This is the opposite direction of
-[`rpi-mcp-adapter`](../rpi-mcp-adapter/README.md), which consumes MCP servers.
+[简体中文](README.zh-CN.md)
 
-Transports:
+Publish a native rpi agent as an **MCP server**. The `rpi-mcp-bridge` executable
+serves stdio or Streamable HTTP. The `rpi --mcp` extension serves stdio through
+the native host ABI. For client configuration and troubleshooting, see the
+[MCP integration guide](../../docs/mcp-server.md).
 
 | Transport | Entry point | Spec |
 | --- | --- | --- |
@@ -23,10 +23,15 @@ MCP client -> MCP JSON-RPC over stdin/stdout -> rpi-mcp-bridge -> rpi --mode rpc
                                                                (one child host)
 ```
 
-The adapter owns MCP framing, the tool catalog, resource exposure,
-`tools/call` concurrency and cancellation mapping. Native session lifecycle,
-prompt acceptance, settlement, cancellation and process-tree cleanup stay in
-`rpi-extcore`.
+All three transports use the `McpServer` dispatcher for initialization, tools,
+resources, progress and cancellation mapping. `run` serves inherited stdio and
+`serve_http_until` owns the HTTP listener, session table and SSE replay.
+`rpi-extcore::HostSession` owns the native child and run lifecycle. Native rpi
+owns the transcript, which this adapter reads through bounded core requests.
+[Shared runtime ownership](../../docs/architecture/extension-core.md#mcp-server-adapter)
+
+Run `rpi --mcp` by itself. The plugin rejects combinations with `--acp`,
+`--http`, `--server`, `--web`, `--webserver` and `--webui`.
 
 ## HTTP and WebSocket
 
@@ -52,7 +57,7 @@ is validated when present. Sessions are capped (`--max-sessions`, default 8, exc
 retired after 15 minutes of inactivity. `Ctrl+C`/`SIGTERM` stops the listener,
 shuts every session's native child down, and exits `0`.
 
-Security: loopback binds only need nothing extra; **a non-loopback bind requires
+Security: loopback binds may omit the token; **a non-loopback bind requires
 `--token`** and every request then needs `Authorization: Bearer <token>`.
 Cross-origin requests are rejected unless the `Origin`/`Host` is loopback or
 listed with `--allow-origin`; allowed origins also get CORS headers and a
@@ -127,10 +132,11 @@ error and the backend is stopped. Start a new MCP session to continue.
 | `rpi://session/transcript` | `text/markdown` | Committed messages of this session, read-only |
 | `rpi://session/state` | `application/json` | Native session state (model, thinking, tools, context, queue) |
 
-`resources/list` returns exactly these two; `resources/read` renders them without
-starting a run. `resources/subscribe` is supported: whenever the native run
-settles, the server sends `notifications/resources/updated` for each subscribed
-URI so the client re-reads instead of polling. If the watcher misses events, it
+`resources/list` returns these two URIs. `resources/read` renders them without
+starting a run. Use `resources/subscribe` and `resources/unsubscribe` to manage
+updates for either URI. After a native run settles, the server sends
+`notifications/resources/updated` for each subscribed URI so the client can
+read the new snapshot. If the watcher misses events, it
 also asks subscribed clients to refresh their potentially stale resources.
 Reads are bounded to 256 KiB of
 text and the transcript is capped at the newest 200 messages.
@@ -218,8 +224,8 @@ to use gated tools.
 - Negotiated versions: `2025-06-18`, `2025-03-26`, `2024-11-05`, falling back to
   `2025-06-18` for an unknown request. Capabilities: `tools` and
   `resources` (`subscribe: true`).
-- `initialize` must complete before `tools/call`;
-  `notifications/initialized` and `ping` are accepted.
+- Complete `initialize` before any tool or resource operation. The server also
+  accepts `notifications/initialized` and `ping`.
 
 ## Limits and lifecycle
 
@@ -238,9 +244,11 @@ to use gated tools.
   `-32603` instead of queueing behind the active run.
 - Other tools run concurrently with an active prompt, so `rpi_state`,
   `rpi_available_models` and `rpi_abort` stay responsive while the agent works.
-- Closing stdin drains already-dispatched calls for up to 600 s;
-  `SessionShutdown` (or a stdin I/O error) aborts them and then shuts the native
-  session down.
+- Closing stdin drains already-dispatched calls for up to 600 seconds. A
+  stdout write or flush that stalls for 30 seconds while input is open, or for
+  2 seconds after EOF, ends the connection. Progress resets the write budget.
+  `SessionShutdown` or a stdin I/O error aborts calls and shuts down the native
+  session. [Shared stdout helper](../rpi-stdio/README.md)
 
 ## Not implemented
 
@@ -259,8 +267,10 @@ cargo clippy --locked -p rpi-mcp-server --all-targets -- -D warnings
 `tests/dispatcher.rs` drives the real dispatcher against a scripted native host
 (`rpi-extcore` `test-support`): framing, `initialize` gating, method errors, tool
 validation, prompt settlement, approval elicitation and denial, cancellation of
-an unanswered elicitation, resource reads and subscription notifications.
-It does not replace a run against a real `rpi` binary.
+an unanswered elicitation, resource reads and subscription notifications. It
+also checks stdio shutdown with a partially written frame, backpressure that
+hides EOF, and a delayed result after the client closes its input.
+[Dispatcher fixtures](tests/dispatcher.rs)
 
 `tests/http.rs` starts a loopback listener and covers the HTTP session lifecycle
 (initialize/session header, `tools/list`, `202`, `400`, `403`, `404`, `405`,

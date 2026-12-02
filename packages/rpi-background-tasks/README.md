@@ -1,6 +1,10 @@
 # rpi-background-tasks
 
+[简体中文](README.zh-CN.md)
+
 Background shell jobs for the rpi Rust agent, plus a `jobs` inspector.
+
+Use `background` for a command that should outlive its tool call, then use `jobs` with the returned ID to inspect recent output or stop it. In the terminal, `/jobs` opens the session job inspector.
 
 `rpi`'s `bash` tool is synchronous and has a default timeout, so dev servers,
 watchers, large builds, and full test suites cannot be run there. This extension
