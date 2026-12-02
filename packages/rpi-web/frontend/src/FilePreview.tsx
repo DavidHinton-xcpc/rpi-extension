@@ -20,16 +20,15 @@ import { translate, type Language } from "./i18n";
 import type { ProjectFileLink } from "./messageLinks";
 import { MarkdownBody } from "./MarkdownBody";
 import { isProjectImagePath, ProjectImageContext } from "./projectImages";
-import { ProjectBaseContext, projectDirname } from "./projectBase";
+import {
+  isMarkdownPath,
+  ProjectBaseContext,
+  projectDirname,
+} from "./projectBase";
 import { readPreviewLink, writePreviewLink } from "./previewLink";
 import { absoluteProjectPath } from "./projectPaths";
 import { ZoomableImage } from "./ZoomableImage";
 import "./file-preview.css";
-
-/** Rendered Markdown is the default reading view; other files stay source-only. */
-function isMarkdownPath(path: string) {
-  return /\.(?:md|markdown|mdx)$/i.test(path);
-}
 
 /**
  * HTML documents get a rendered view in a sandboxed frame. `.htm` is the legacy

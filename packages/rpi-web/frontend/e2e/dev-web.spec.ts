@@ -976,6 +976,16 @@ test("file previews, staged diffs and project switching use the selected root", 
   await expect(workbench.getByLabel("File contents")).toContainText(
     "Hello workspace",
   );
+  const renderedView = workbench.getByRole("button", { name: "Rendered view" });
+  await renderedView.click();
+  const preview = page.getByRole("dialog", { name: "File preview" });
+  await expect(
+    preview.getByRole("heading", { name: "Rust project" }),
+  ).toBeVisible();
+  await preview.getByRole("button", { name: "View source" }).click();
+  await expect(preview.getByLabel("File code")).toContainText("# Rust project");
+  await preview.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(preview).toHaveCount(0);
   await workbench.getByRole("tab", { name: /Changes/ }).click();
   await workbench
     .locator(".change-group")
@@ -985,6 +995,7 @@ test("file previews, staged diffs and project switching use the selected root", 
   await expect(workbench.getByLabel("File contents")).toContainText(
     "+staged change",
   );
+  await expect(renderedView).toHaveCount(0);
   await workbench
     .locator(".change-group")
     .filter({ hasText: "Working changes" })

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import {
   ChevronRight,
   ChevronUp,
+  Eye,
   FileCode2,
   Files,
   Folder,
@@ -18,7 +19,10 @@ import {
   type GitStatus,
   type Project,
 } from "./api";
+import { FilePreview } from "./FilePreview";
 import type { Language } from "./i18n";
+import type { ProjectFileLink } from "./messageLinks";
+import { isMarkdownPath } from "./projectBase";
 
 export function useStoredNumber(
   key: string,
@@ -148,6 +152,7 @@ export function Workbench({
   const [content, setContent] = useState("");
   const [views, setViews] = useState<View[]>([]);
   const [active, setActive] = useState<View | null>(null);
+  const [preview, setPreview] = useState<ProjectFileLink | null>(null);
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
@@ -472,6 +477,16 @@ export function Workbench({
         <>
           <div className="source-heading">
             <span title={active.path}>{active.path}</span>
+            {active.mode === "file" && isMarkdownPath(active.path) && (
+              <button
+                type="button"
+                className="source-rendered-view"
+                onClick={() => setPreview({ path: active.path })}
+              >
+                <Eye size={14} aria-hidden="true" />
+                {zh ? "预览排版" : "Rendered view"}
+              </button>
+            )}
             <span>
               {active.mode === "diff"
                 ? zh
@@ -541,6 +556,14 @@ export function Workbench({
               : "Select a file to preview it, or review the agent’s code changes."}
           </p>
         </div>
+      )}
+      {preview && (
+        <FilePreview
+          project={project}
+          file={preview}
+          language={language}
+          onClose={() => setPreview(null)}
+        />
       )}
     </aside>
   );
