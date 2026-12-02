@@ -82,7 +82,16 @@ fn start_owner(token: usize) -> i32 {
     }
     worker.started = true;
     let host = owner.host;
-    for other in ["webserver", "web", "server", "webui", "acp", "http", "mcp"] {
+    for other in [
+        "webserver",
+        "web",
+        "server",
+        "webui",
+        "acp",
+        "http",
+        "mcp",
+        "node",
+    ] {
         if host.flag_enabled(other) {
             eprintln!("[rpi-a2a] --a2a cannot be combined with --{other}");
             host.finish(2);

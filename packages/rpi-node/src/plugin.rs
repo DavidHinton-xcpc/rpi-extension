@@ -23,7 +23,16 @@ const FLAG: &str = "node";
 const USAGE: &str = "Usage: rpi --node[=discovery|service|help]\n\
 Default: report discovery readiness on stdout and wait for stdin to close.\n\
 Service: supervise the local executable in RPI_NODE_SERVICE_EXECUTABLE.\n";
-const OTHER_SERVICES: &[&str] = &["acp", "http", "mcp", "webserver", "web", "server", "webui"];
+const OTHER_SERVICES: &[&str] = &[
+    "acp",
+    "http",
+    "mcp",
+    "webserver",
+    "web",
+    "server",
+    "webui",
+    "a2a",
+];
 
 enum Mode {
     Discovery,

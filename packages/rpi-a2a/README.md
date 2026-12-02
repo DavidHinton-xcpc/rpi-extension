@@ -4,7 +4,9 @@ Serve text tasks over A2A 1.0 JSON-RPC. The native extension and standalone exec
 
 ## Start a native agent
 
-From the checkout, build the extension and binary with `cargo build --locked -p rpi-a2a`. Set `RPI_A2A_TOKEN` to a private bearer token. Select an exact provider and model ID configured in your native rpi. The following example loads the built extension on macOS.
+Once a prebuilt release is available, install the extension with `rpi install rpi-a2a --github pi-rust/rpi-extension` and start it with `rpi --a2a`. Set `RPI_A2A_TOKEN` to a private bearer token and select an exact provider and model ID configured in your native rpi.
+
+To build the extension and binary from a checkout, run `cargo build --locked -p rpi-a2a`. The following example loads the local build on macOS.
 
 ```sh
 export RPI_A2A_PROVIDER=anthropic
