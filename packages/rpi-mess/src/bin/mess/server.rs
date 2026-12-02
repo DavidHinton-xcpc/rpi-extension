@@ -33,6 +33,7 @@ const MAX_EVENT_STREAMS: usize = 64;
 const EVENT_PAGE_SIZE: u32 = 16;
 const SHARED_EVENT_PAGE_SIZE: u32 = 4;
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(400);
+const EVENT_START_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 struct App {
@@ -404,9 +405,14 @@ async fn events(
         .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE, "too many active streams"))?;
     let anchor = after_id(&headers)?;
     let mut shutdown = app.shutdown.clone();
+    // A dispatched SQLite read retains its guards until its blocking task finishes.
     let (mut page, mut read_at) = tokio::select! {
+        biased;
         _ = shutdown.wait_for(|stopped| *stopped) => {
             return Err(HttpError(StatusCode::SERVICE_UNAVAILABLE, "room service stopping"));
+        }
+        _ = tokio::time::sleep(EVENT_START_TIMEOUT) => {
+            return Err(HttpError(StatusCode::SERVICE_UNAVAILABLE, "room replay startup timed out"));
         }
         result = app.event_page(room, token, after, anchor) => result?,
     };
@@ -690,6 +696,90 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(admin.members(room.id).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn event_start_timeout_releases_stream_slots_and_replay_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("rooms.sqlite3")).unwrap());
+        let (router, _owner, _) = app(store.clone());
+        let room = store.create("Replay").unwrap();
+        let member = join_member(&router, &store, &room, "Member", MemberKind::Human).await;
+        let message = store
+            .send(
+                room.id,
+                member.token,
+                SendMessage::new(Uuid::new_v4(), "fixture".into()),
+            )
+            .unwrap();
+        let (_stop, shutdown) = watch::channel(false);
+        let app = App {
+            store,
+            shutdown,
+            streams: Arc::new(Semaphore::new(MAX_EVENT_STREAMS)),
+            event_read: Arc::new(Mutex::new(())),
+            operations: Arc::new(Semaphore::new(1)),
+        };
+        let occupied = app.operations.acquire().await.unwrap();
+        let open = || {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {}", member.token).parse().unwrap(),
+            );
+            events(
+                State(app.clone()),
+                Path(room.id),
+                Query(Read {
+                    after: 0,
+                    limit: None,
+                }),
+                headers,
+            )
+        };
+
+        let first = open();
+        tokio::pin!(first);
+        assert!(futures_util::poll!(first.as_mut()).is_pending());
+        assert!(app.event_read.try_lock().is_err());
+        let second = open();
+        tokio::pin!(second);
+        assert!(futures_util::poll!(second.as_mut()).is_pending());
+        assert_eq!(app.streams.available_permits(), MAX_EVENT_STREAMS - 2);
+
+        let results = tokio::time::timeout(Duration::from_secs(7), async {
+            tokio::join!(first.as_mut(), second.as_mut())
+        })
+        .await
+        .expect("subscriptions must reply before the client's read timeout");
+        for result in [results.0, results.1] {
+            assert!(matches!(
+                result,
+                Err(HttpError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "room replay startup timed out"
+                ))
+            ));
+        }
+        assert_eq!(app.streams.available_permits(), MAX_EVENT_STREAMS);
+        assert_eq!(app.operations.available_permits(), 0);
+        assert!(app.event_read.try_lock().is_ok());
+
+        drop(occupied);
+        let response = tokio::time::timeout(Duration::from_secs(1), open())
+            .await
+            .unwrap()
+            .ok()
+            .unwrap()
+            .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body().into_data_stream();
+        let frame = tokio::time::timeout(Duration::from_secs(1), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&frame).contains(&format!("id: {}\n", message.seq)));
     }
 
     #[tokio::test]
