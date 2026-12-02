@@ -2415,6 +2415,32 @@ export default function App() {
     );
   }, []);
 
+  /**
+   * The context meter lives outside the event stream: native `get_state` is the
+   * only source of `context`, and the footer reads `runtime.context` directly.
+   * Refresh it when an assistant message completes so it tracks the same wave
+   * as the cache-hit stat (message_end → usage), instead of freezing until a
+   * settlement or page reload.
+   */
+  const refreshRuntimeContext = useCallback((seq: number) => {
+    const id = activeSessionRef.current;
+    if (!id) return;
+    void api
+      .runtimeState(id)
+      .then((state) => {
+        if (
+          activeSessionRef.current !== id ||
+          (seq > 0 && lastSeq.current > seq) ||
+          !state.context
+        )
+          return;
+        setRuntime((previous) =>
+          previous ? { ...previous, context: state.context } : previous,
+        );
+      })
+      .catch(() => {});
+  }, []);
+
   const applyEvent = useCallback(
     (event: SeqEvent, seq: number) => {
       if (
@@ -2697,6 +2723,9 @@ export default function App() {
             const stats = latestMessageStats([event.message]);
             if (stats)
               setMessageStats({ sessionId: activeSessionRef.current, stats });
+            // Refresh the context meter in the same breath: usage and context
+            // advance together, and this is the moment the estimate stabilizes.
+            refreshRuntimeContext(seq);
           }
           const prefix = currentAssistant.current ?? `restored-${seq}`;
           currentAssistant.current = prefix;
@@ -2746,6 +2775,7 @@ export default function App() {
       applyToolExecution,
       notifySessionCompletion,
       patchCompacting,
+      refreshRuntimeContext,
       showNextDialog,
       traceEvent,
     ],
@@ -3711,9 +3741,23 @@ export default function App() {
         if (isCurrent()) {
           // A settlement or user action may already have refreshed metadata.
           // This initial read fills missing fields, not newer authoritative data.
-          setRuntime((previous) =>
-            previous ? { ...state, ...previous } : state,
-          );
+          // A stale `previous.context` must never shadow the freshly-read one,
+          // or the footer context meter freezes until a full page reload.
+          setRuntime((previous) => {
+            if (!previous) return state;
+            const merged: RuntimeState = { ...previous };
+            for (const key of Object.keys(state) as Array<keyof RuntimeState>) {
+              const observed = state[key];
+              if (
+                observed === undefined ||
+                observed === null ||
+                merged[key] !== undefined
+              )
+                continue;
+              (merged as unknown as Record<string, unknown>)[key] = observed;
+            }
+            return merged;
+          });
           const activeCompacting = state.activeOperation?.kind === "compact";
           if (activeCompacting || !state.activeOperation) {
             patchCompacting(activeCompacting);
