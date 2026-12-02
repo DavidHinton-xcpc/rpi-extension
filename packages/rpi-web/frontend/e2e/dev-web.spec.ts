@@ -9412,6 +9412,12 @@ for (const mode of [
       const tokenDiagnostics = page.locator("aside.inspector").filter({
         has: page.getByRole("heading", { name: "Session details" }),
       });
+      // Token readouts live in the collapsible diagnostics section.
+      await tokenDiagnostics
+        .locator("details.diagnostic-fold")
+        .filter({ hasText: /Diagnostics|会话诊断/ })
+        .locator("summary")
+        .click();
       await expect(tokenDiagnostics).toContainText("Input tokens");
       await expect(tokenDiagnostics).toContainText("Cached tokens");
       await expect(tokenDiagnostics).toContainText(
@@ -9581,11 +9587,15 @@ test("automatic compaction resets footer CH and context without a new prompt", a
   const inspector = page
     .locator("aside.inspector")
     .filter({ has: page.getByRole("heading", { name: "Session details" }) });
-  await expect(
-    inspector
-      .locator(".stat-row")
-      .filter({ has: page.getByText("Context", { exact: true }) }),
-  ).toContainText("1.2% / 1.0M");
+  // Usage owns the context readout now that the duplicated stat row is gone:
+  // bar plus "tokens / window · percent".
+  await expect(inspector).toContainText("12k / 1.0M · 1.2%");
+  // Token readouts live in the collapsible diagnostics section.
+  await inspector
+    .locator("details.diagnostic-fold")
+    .filter({ hasText: /Diagnostics|会话诊断/ })
+    .locator("summary")
+    .click();
   await expect(inspector).toContainText("Input tokens");
   await expect(inspector).toContainText("\u2014");
 });
