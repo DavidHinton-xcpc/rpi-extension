@@ -3,14 +3,21 @@
 use rpi_mcp_adapter::{call_from_config, discover_from_config};
 use serde_json::json;
 use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn config_path() -> std::path::PathBuf {
+    static NEXT_CONFIG: AtomicU64 = AtomicU64::new(0);
+    // Parallel test threads share a PID and can read the same clock tick.
+    let sequence = NEXT_CONFIG.fetch_add(1, Ordering::Relaxed);
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    std::env::temp_dir().join(format!("rpi-mcp-test-{}-{suffix}.json", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "rpi-mcp-test-{}-{suffix}-{sequence}.json",
+        std::process::id()
+    ))
 }
 
 fn write_config(path: &std::path::Path) {
