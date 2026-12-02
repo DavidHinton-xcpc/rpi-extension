@@ -107,6 +107,15 @@ async function mockHost(
     snapshotMessages?: unknown[];
     messageSummaries?: unknown[];
     nativeMessageQueries?: boolean;
+    /**
+     * Context window usage reported by `get_state`; callable so a live test can
+     * watch the meter move without a page reload.
+     */
+    contextUsage?:
+      | (() => { tokens: number; window: number })
+      | { tokens: number; window: number };
+    /** Replaces the ready-only event stream, e.g. to drive a full message turn. */
+    liveEvents?: string;
   } = {},
 ) {
   // Completion notices are covered by session-loading.spec.ts. Keep this
@@ -401,7 +410,7 @@ async function mockHost(
       return route.fulfill({
         status: 200,
         contentType: "text/event-stream",
-        body: 'event: ready\ndata: {"type":"ready"}\n\n',
+        body: options.liveEvents ?? 'event: ready\ndata: {"type":"ready"}\n\n',
       });
     }
     if (/\/sessions\/[^/]+\/commands$/.test(path)) {
@@ -410,12 +419,29 @@ async function mockHost(
         includeCompleted?: boolean;
       };
       switch (body.type) {
-        case "get_state":
+        case "get_state": {
+          const usage =
+            typeof options.contextUsage === "function"
+              ? options.contextUsage()
+              : options.contextUsage;
           return route.fulfill({
             json: response(
               {
                 sessionId,
                 leafId: "leaf-1",
+                context: usage
+                  ? {
+                      tokens: usage.tokens,
+                      window: usage.window,
+                      threshold: 0,
+                      percent: Math.round((100 * usage.tokens) / usage.window),
+                      reserveTokens: 0,
+                      keepRecentTokens: 0,
+                      compactionEnabled: false,
+                      estimated: true,
+                      trailingTokens: 0,
+                    }
+                  : undefined,
                 queue: { steeringCount: 0, followUpCount: 0 },
                 stats: {
                   messageCount: 0,
@@ -428,6 +454,7 @@ async function mockHost(
               body.type,
             ),
           });
+        }
         case "get_messages":
           return route.fulfill({
             json: response(
@@ -2110,6 +2137,54 @@ test("details jump is right-aligned in the slim metrics strip (#306)", async ({
   // button follows the metrics in flow, far from the content edge.
   expect(contentRight - buttonRight).toBeLessThan(2);
   expect(buttonLeft).toBeGreaterThan(lastMetricRight);
+});
+
+test("footer context meter refreshes with the cache-hit stat on message_end", async ({
+  page,
+}) => {
+  // Both meters sit in the same strip: the cache-hit stat advances on every
+  // assistant `message_end` (usage rides the event), while context previously
+  // only moved on a settlement or full page reload. The getter hands out a
+  // different usage on the second `get_state` read, which is exactly what the
+  // post-message refresh issues.
+  let reads = 0;
+  const contextUsage = () => {
+    reads += 1;
+    return {
+      tokens: reads === 1 ? 1_000 : 2_500,
+      window: 8_000,
+    };
+  };
+  const assistantMessage = {
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "done" }],
+      usage: { input: 20, output: 5, totalTokens: 25 },
+    },
+  };
+  await mockHost(page, {
+    contextUsage,
+    liveEvents: [
+      'event: ready\ndata: {"type":"ready"}\n\n',
+      `id: 5\nevent: message_start\ndata: ${JSON.stringify({
+        type: "message_start",
+        message: { role: "assistant", content: [] },
+      })}\n\n`,
+      `id: 6\nevent: message_end\ndata: ${JSON.stringify(assistantMessage)}\n\n`,
+    ].join(""),
+  });
+  await page.goto("/");
+  const strip = page.locator(".composer-metrics.slim-metrics");
+  await expect(strip).toBeVisible();
+  const metrics = strip.locator(".composer-metric");
+  // The turn lands: usage moves the cache-hit stat immediately, and the
+  // context meter must follow in the same breath — no reload, no settlement.
+  // Before the fix the context meter froze on the pre-turn reading (1.0k)
+  // until a full page reload re-ran `get_state`.
+  await expect(page.getByText("done", { exact: true })).toBeVisible();
+  await expect(metrics.nth(0)).toHaveText("0%");
+  await expect(metrics.nth(1)).toHaveText("2.5k / 8.0k");
 });
 
 test("session tags can be edited without sidebar filters", async ({ page }) => {
