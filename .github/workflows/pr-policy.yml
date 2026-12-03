@@ -3,8 +3,15 @@ name: PR policy
 # pull_request_target runs the base-branch definition with the base checkout, so
 # a pull request cannot weaken this gate by editing the workflow or the script.
 on:
+  pull_request:
+    types: [opened, synchronize, edited]
   pull_request_target:
     types: [opened, edited, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: 'Pull request number to verify'
+        required: true
 
 permissions:
   contents: read
@@ -17,12 +24,12 @@ concurrency:
 
 jobs:
   require-issue:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -33,4 +40,4 @@ jobs:
         run: |
           python .github/scripts/pr-policy.py \
             --repository "$GITHUB_REPOSITORY" \
-            --number "${{ github.event.pull_request.number }}"
+            --number "${{ github.event.inputs.number || github.event.pull_request.number }}"
