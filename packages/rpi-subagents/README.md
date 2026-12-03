@@ -68,7 +68,11 @@ Expired handles and context mismatches fail closed.
 
 - `task` is the only required model field; there are no action-dependent required
   fields. It must be a string with non-whitespace text, at most 20,000 **UTF-8
-  bytes**. The original text (including surrounding whitespace) is forwarded.
+  bytes** by default. The original text (including surrounding whitespace) is
+  forwarded. Set `RPI_SUBAGENT_MAX_TASK_BYTES` (1–1,048,576) before starting rpi
+  to change the limit. For example, `RPI_SUBAGENT_MAX_TASK_BYTES=64000 rpi` sets
+  a 64,000-byte task limit. Long tasks require a host that supports the same
+  setting, since `IndependentRun` also checks the input including the wrapper.
 - `role`: omitted or non-string values default to `worker`. Strings are trimmed;
   the trimmed value must contain 1–200 UTF-8 bytes. Empty/whitespace-only strings
   are rejected rather than defaulted.

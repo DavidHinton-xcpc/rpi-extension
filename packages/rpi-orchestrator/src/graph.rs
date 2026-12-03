@@ -11,7 +11,24 @@ pub const MAX_MAX_TURNS: u64 = 32;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
 pub const MIN_TIMEOUT_SECS: u64 = 10;
 pub const MAX_TIMEOUT_SECS: u64 = 1800;
-pub const MAX_TASK_BYTES: usize = 20_000;
+pub const DEFAULT_MAX_TASK_BYTES: usize = 20_000;
+const MAX_CONFIGURED_TASK_BYTES: usize = 1024 * 1024;
+const MAX_TASK_BYTES_ENV: &str = "RPI_SUBAGENT_MAX_TASK_BYTES";
+
+pub(crate) fn configured_task_byte_limit() -> Result<usize, String> {
+    match std::env::var(MAX_TASK_BYTES_ENV) {
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_MAX_TASK_BYTES),
+        Err(_) => Err(format!("{MAX_TASK_BYTES_ENV} must be valid UTF-8")),
+        Ok(value) => value
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|value| (1..=MAX_CONFIGURED_TASK_BYTES).contains(value))
+            .ok_or_else(|| {
+                format!("{MAX_TASK_BYTES_ENV} must be an integer between 1 and {MAX_CONFIGURED_TASK_BYTES}")
+            }),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -68,10 +85,12 @@ impl Node {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|task| !task.is_empty())
-            .ok_or_else(|| format!("node `{id}` needs a non-empty `task`"))?
-            .to_string();
-        if task.len() > MAX_TASK_BYTES {
-            return Err(format!("node `{id}` task exceeds {MAX_TASK_BYTES} bytes"));
+            .ok_or_else(|| format!("node `{id}` needs a non-empty `task`"))?;
+        let max_task_bytes = configured_task_byte_limit()?;
+        if task.len() > max_task_bytes {
+            return Err(format!(
+                "node `{id}` task exceeds {max_task_bytes} UTF-8 bytes"
+            ));
         }
         let mut deps = parse_string_list(value.get("deps"), &format!("node `{id}` deps"))?;
         // Duplicate dependency edges are meaningless and would break the
@@ -104,7 +123,7 @@ impl Node {
         );
         Ok(Node {
             id,
-            task,
+            task: task.to_string(),
             deps,
             role,
             provider,

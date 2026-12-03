@@ -34,12 +34,16 @@ A successful exit (including reaching the turn ceiling) is not task acceptance.
 
 | param | required | default | bounds |
 | --- | --- | --- | --- |
-| `task` | yes | — | 1–20000 bytes, non-empty |
+| `task` | yes | — | Nonblank, at most 20,000 UTF-8 bytes by default |
 | `role` | no | `worker` | recorded only today |
 | `provider` | no | parent binding, best effort | nonblank override passed as `--provider`; disables inheritance of both fields |
 | `model` | no | parent binding, best effort | nonblank override passed as `--model`; disables inheritance of both fields |
 | `maxTurns` | no | 8 | 1–32 |
 | `timeoutSeconds` | no | 300 | 10–1800 |
+
+Set `RPI_SUBAGENT_MAX_TASK_BYTES` before starting rpi to change the task limit for
+`subagent` and each `plan` node. It accepts integers from 1 through 1,048,576.
+For example, `RPI_SUBAGENT_MAX_TASK_BYTES=64000 rpi` sets a 64,000-byte limit.
 
 ### `plan` — author/edit the DAG
 
@@ -50,8 +54,8 @@ A successful exit (including reaching the turn ceiling) is not task acceptance.
 | `show` | — | render the graph |
 
 A node is `{id, task, deps?, role?, provider?, model?, maxTurns?, timeoutSeconds?, expectFile?, verify?}`.
-`id` and `task` are required and trimmed; the trimmed task must contain at most
-20,000 UTF-8 bytes (the standalone `subagent` checks the original task bytes).
+`id` and `task` are required and trimmed. Each trimmed task is subject to the
+configured UTF-8 byte limit. Standalone `subagent` counts the original task bytes.
 Ids must be unique; dependencies must name existing nodes and be acyclic.
 `deps` defaults to `[]`; dependency ids are trimmed and deduplicated. Worker
 budgets have the same defaults/bounds as `subagent`; role is only metadata.

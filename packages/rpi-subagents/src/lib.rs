@@ -19,6 +19,9 @@ const GET_EXECUTION_CONTEXT: u32 = RuntimeActionId::GetExecutionContext as u32;
 const INDEPENDENT_RUN: u32 = RuntimeActionId::IndependentRun as u32;
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PARTIAL_EVENTS: usize = 8192;
+const MAX_TASK_BYTES_ENV: &str = "RPI_SUBAGENT_MAX_TASK_BYTES";
+const DEFAULT_MAX_TASK_BYTES: u64 = 20_000;
+const MAX_CONFIGURED_TASK_BYTES: u64 = 1024 * 1024;
 static JOBS: ToolHandles<Job> = ToolHandles::new();
 // Only process-lifetime host function pointers are global. Never retain a
 // registration's user_data: a candidate reload may be rolled back and freed.
@@ -81,18 +84,19 @@ struct Request {
 struct BudgetPolicy {
     max_turns: Option<u64>,
     timeout_seconds: Option<u64>,
+    max_task_bytes: Option<u64>,
 }
 
 fn parse_request(params: &Value) -> Result<Request, String> {
     parse_request_with_budget_policy(params, configured_budget_policy()?)
 }
 
-/// Independent operator policies. Neither changes native cancellation, output
-/// bounds or ownership; zero disables only the turn guard.
+/// Operator overrides read from the host process environment.
 fn configured_budget_policy() -> Result<BudgetPolicy, String> {
     Ok(BudgetPolicy {
         max_turns: configured_limit("RPI_SUBAGENT_MAX_TURNS", 0, 32)?,
         timeout_seconds: configured_limit("RPI_SUBAGENT_TIMEOUT_SECONDS", 10, 1800)?,
+        max_task_bytes: configured_limit(MAX_TASK_BYTES_ENV, 1, MAX_CONFIGURED_TASK_BYTES)?,
     })
 }
 
@@ -131,8 +135,9 @@ fn parse_request_with_budget_policy(
         .and_then(Value::as_str)
         .unwrap_or("worker")
         .trim();
-    if task.trim().is_empty() || task.len() > 20_000 {
-        return Err("task must contain 1-20000 bytes".into());
+    let max_task_bytes = policy.max_task_bytes.unwrap_or(DEFAULT_MAX_TASK_BYTES);
+    if task.trim().is_empty() || task.len() as u64 > max_task_bytes {
+        return Err(format!("task must contain 1-{max_task_bytes} UTF-8 bytes"));
     }
     if role.is_empty() || role.len() > 200 {
         return Err("role must contain 1-200 bytes".into());
@@ -519,11 +524,6 @@ fn delegate_schema_with_budget_policy(policy: BudgetPolicy) -> rpi_plugin_sdk::S
         r#"{
             "type": "object",
             "properties": {
-                "task": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Required self-contained task: objective, relevant context/paths, allowed scope and write ownership, constraints, acceptance checks and expected report. Must contain non-whitespace text and be at most 20000 UTF-8 bytes (not characters); original text is forwarded unchanged. Shared workspace, not a sandbox or isolated checkout."
-                },
                 "role": {
                     "type": "string",
                     "default": "worker",
@@ -549,6 +549,12 @@ fn delegate_schema_with_budget_policy(policy: BudgetPolicy) -> rpi_plugin_sdk::S
         }"#,
     )
     .expect("static delegate schema");
+    let max_task_bytes = policy.max_task_bytes.unwrap_or(DEFAULT_MAX_TASK_BYTES);
+    parameters["properties"]["task"] = json!({
+        "type": "string",
+        "minLength": 1,
+        "description": format!("Required self-contained task: objective, relevant context/paths, allowed scope and write ownership, constraints, acceptance checks and expected report. Must contain non-whitespace text and be at most {max_task_bytes} UTF-8 bytes. The original text is forwarded unchanged. The child shares the workspace.")
+    });
     if let Some(turns) = policy.max_turns {
         parameters["properties"]["maxTurns"] = json!({"type":"integer", "enum":[turns], "default":turns,
             "description":if turns == 0 { "Operator policy disables the turn limit. Timeout and cancellation still apply; omit maxTurns or use 0.".to_string() } else { format!("Operator policy fixes the per-child turn budget at {turns}.") }});

@@ -161,6 +161,7 @@ fn timeout_policy_is_independent_and_overrides_cached_model_arguments() {
     let policy = BudgetPolicy {
         max_turns: Some(0),
         timeout_seconds: Some(900),
+        ..Default::default()
     };
     for input in [
         json!({"task":"inspect"}),
@@ -184,6 +185,7 @@ fn timeout_policy_is_independent_and_overrides_cached_model_arguments() {
         BudgetPolicy {
             max_turns: None,
             timeout_seconds: Some(600),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -193,6 +195,7 @@ fn timeout_policy_is_independent_and_overrides_cached_model_arguments() {
         BudgetPolicy {
             max_turns: Some(0),
             timeout_seconds: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -225,6 +228,7 @@ fn resolved_operator_budgets_reach_the_native_start_and_final_report() {
         BudgetPolicy {
             max_turns: Some(0),
             timeout_seconds: Some(900),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -255,6 +259,37 @@ fn resolved_operator_budgets_reach_the_native_start_and_final_report() {
     assert!(input.contains("Complete the task within the host timeout."));
     assert!(!input.contains("at most 0 turns"));
     assert_eq!(calls.last().unwrap()["args"]["op"], "dispose");
+}
+
+#[test]
+fn configured_task_limit_matches_schema_and_forwards_long_utf8_tasks() {
+    let limit =
+        parse_operator_limit(MAX_TASK_BYTES_ENV, " 64000 ", 1, MAX_CONFIGURED_TASK_BYTES).unwrap();
+    let policy = BudgetPolicy {
+        max_task_bytes: Some(limit),
+        ..Default::default()
+    };
+    let task = format!(" {}", "界".repeat(21_333));
+    assert_eq!(task.len() as u64, limit);
+    let request =
+        parse_request_with_budget_policy(&json!({"task":task,"role":"x".repeat(200)}), policy)
+            .unwrap();
+    assert!(parse_request_with_budget_policy(&json!({"task":format!("{task} ")}), policy).is_err());
+    let parameters: Value = serde_json::from_str(&rpi_plugin_sdk::stb_text!(
+        delegate_schema_with_budget_policy(policy).parameters
+    ))
+    .unwrap();
+    assert!(parameters["properties"]["task"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("64000 UTF-8 bytes"));
+    let (action, calls) = scripted(vec![Ok(json!({"runId":"long-input"})), Ok(completed())]);
+    let (tx, _rx) = mpsc::channel();
+    run_request(request, &[], &action, tx, Arc::new(AtomicBool::new(false))).unwrap();
+    let calls = calls.lock().unwrap();
+    let input = calls[0]["args"]["input"].as_str().unwrap();
+    assert_eq!(input.split_once("\n\nTask:\n").unwrap().1, task);
+    assert!(input.len() <= task.len() + 512);
 }
 
 #[test]

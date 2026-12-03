@@ -6,8 +6,8 @@
 
 use crate::control::Control;
 use crate::graph::{
-    DEFAULT_MAX_TURNS, DEFAULT_TIMEOUT_SECS, MAX_MAX_TURNS, MAX_TASK_BYTES, MAX_TIMEOUT_SECS,
-    MIN_TIMEOUT_SECS,
+    configured_task_byte_limit, DEFAULT_MAX_TURNS, DEFAULT_TIMEOUT_SECS, MAX_MAX_TURNS,
+    MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS,
 };
 use crate::kit::{
     content_only, optional_string, optional_trimmed, progress, string_param, Progress,
@@ -27,8 +27,9 @@ pub fn subagent(
     if task.trim().is_empty() {
         return Err("task must not be empty".into());
     }
-    if task.len() > MAX_TASK_BYTES {
-        return Err(format!("task must be at most {MAX_TASK_BYTES} bytes"));
+    let max_task_bytes = configured_task_byte_limit()?;
+    if task.len() > max_task_bytes {
+        return Err(format!("task must be at most {max_task_bytes} UTF-8 bytes"));
     }
 
     // `role` is recorded but does not yet change behaviour (design §7 "只记录").
@@ -87,7 +88,11 @@ mod tests {
 
     #[test]
     fn rejects_oversized_task() {
-        let task = "x".repeat(MAX_TASK_BYTES + 1);
-        assert!(run(&serde_json::json!({ "task": task })).is_err());
+        let limit = configured_task_byte_limit().unwrap();
+        let task = "x".repeat(limit + 1);
+        assert_eq!(
+            run(&serde_json::json!({ "task": task })).unwrap_err(),
+            format!("task must be at most {limit} UTF-8 bytes")
+        );
     }
 }

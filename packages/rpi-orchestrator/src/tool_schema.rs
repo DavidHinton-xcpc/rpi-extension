@@ -3,8 +3,10 @@ use rpi_plugin_sdk::StableToolSchema;
 use serde_json::{json, Value};
 
 fn worker_properties() -> Value {
+    let max_task_bytes =
+        crate::graph::configured_task_byte_limit().unwrap_or(crate::graph::DEFAULT_MAX_TASK_BYTES);
     json!({
-        "task": {"type":"string", "pattern":"\\S", "description":"Self-contained instructions: goal, exact workspace/files allowed, constraints, deliverables and acceptance checks. No parent conversation is copied. At most 20000 UTF-8 bytes (plan nodes trim before checking; subagent checks the original string)."},
+        "task": {"type":"string", "pattern":"\\S", "description":format!("Self-contained instructions: goal, exact workspace/files allowed, constraints, deliverables and acceptance checks. No parent conversation is copied. At most {max_task_bytes} UTF-8 bytes. Plan nodes trim before checking. Standalone subagent checks the original string.")},
         "role": {"type":"string", "description":"Label only; does not restrict tools or change the child prompt. Standalone subagent default: worker."},
         "provider": {"type":"string", "description":"Usually omit both provider and model to inherit the parent session binding (best effort). An explicit nonblank provider disables inheritance of BOTH fields; specify a compatible model too when needed. Use only a known authenticated provider. Blank strings count as omitted."},
         "model": {"type":"string", "description":"Usually omit with provider. Any explicit nonblank model disables inheritance of BOTH fields; a model-only override is resolved by the child CLI, not paired with the parent provider. Prefer an explicit compatible provider/model pair. Missing host binding falls back to child defaults."},
@@ -67,7 +69,7 @@ pub(super) fn tool_schema(name: &str) -> StableToolSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::{Graph, Node, MAX_TASK_BYTES};
+    use crate::graph::{configured_task_byte_limit, Graph, Node};
 
     fn registered(name: &str) -> Value {
         let schema = tool_schema(name);
@@ -139,14 +141,14 @@ mod tests {
             Some(clamped.timeout_secs),
             fields["timeoutSeconds"]["minimum"].as_u64()
         );
-        assert!(
-            Node::from_value(&json!({"id":"a","task":"界".repeat(MAX_TASK_BYTES / 3 + 1)}))
-                .is_err()
-        );
-        // Bounds apply to trimmed node tasks, not the raw JSON string length.
-        assert!(Node::from_value(
-            &json!({"id":"a","task":format!("{}x", " ".repeat(MAX_TASK_BYTES))})
-        )
-        .is_ok());
+        let limit = configured_task_byte_limit().unwrap();
+        assert!(fields["task"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{limit} UTF-8 bytes")));
+        let task = format!("{}{}", "界".repeat(limit / 3), "x".repeat(limit % 3));
+        let node = Node::from_value(&json!({"id":"a","task":format!(" {task} ")})).unwrap();
+        assert_eq!(node.task, task);
+        assert!(Node::from_value(&json!({"id":"a","task":format!("{task}x")})).is_err());
     }
 }
