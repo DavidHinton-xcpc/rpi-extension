@@ -97,6 +97,7 @@ import {
   retainDelegationProgress,
 } from "./delegation";
 import { queueDeliverAs } from "./queueKind";
+import { latestMessageStats, mergeRuntimeRead } from "./messageStats";
 import {
   api,
   type UpdateInfo,
@@ -562,18 +563,6 @@ function normalizeRuntimeStats(value: unknown): RuntimeState["stats"] {
   return record as unknown as RuntimeState["stats"];
 }
 
-function usageNumber(value: unknown, keys: string[]): number {
-  if (!value || typeof value !== "object") return 0;
-  const record = value as Record<string, unknown>;
-  for (const key of keys) {
-    const candidate = record[key];
-    if (typeof candidate === "number" && Number.isFinite(candidate)) {
-      return candidate;
-    }
-  }
-  return 0;
-}
-
 function inputTokenCount(stats: RuntimeState["stats"]) {
   const input = statNumber(stats, ["inputTokens", "input", "promptTokens"]);
   if (input != null) return input;
@@ -629,39 +618,7 @@ function cacheHitRatio(stats: RuntimeState["stats"]): number | null {
   return total > 0 ? cached / total : null;
 }
 
-/** Native message usage keeps cache reads/writes separate from uncached input. */
-function latestMessageStats(messages: unknown[]): RuntimeState["stats"] {
-  for (const message of [...messages].reverse()) {
-    if (!message || typeof message !== "object") continue;
-    if (roleOf(message) !== "assistant") continue;
-    const usage = (message as Record<string, unknown>).usage;
-    const input = usageNumber(usage, ["input", "inputTokens", "promptTokens"]);
-    const output = usageNumber(usage, [
-      "output",
-      "outputTokens",
-      "completionTokens",
-    ]);
-    const cached = usageNumber(usage, ["cacheRead", "cachedTokens"]);
-    const written = usageNumber(usage, ["cacheWrite"]);
-    const total =
-      usageNumber(usage, ["totalTokens"]) || input + output + cached + written;
-    if (total <= 0) continue;
-    const cost = (usage as Record<string, unknown>).cost;
-    return {
-      messageCount: 1,
-      inputTokens: input + cached + written,
-      outputTokens: output,
-      cachedTokens: cached,
-      uncachedTokens: input + written,
-      totalTokens: total,
-      cacheHitRatio: null,
-      costTotal: typeof cost === "number" ? cost : usageNumber(cost, ["total"]),
-    };
-  }
-  return null;
-}
 
-/** One line of a provider error, for a transcript row. */
 function shortReason(value: unknown) {
   if (value == null) return "";
   const text = typeof value === "string" ? value : errorText(value);
@@ -2415,6 +2372,40 @@ export default function App() {
     );
   }, []);
 
+  // A settlement refresh is a full `get_state` patch; its generation stamps
+  // every partial refresh so an older reply can never overwrite a newer read.
+  const lastRuntimeSettlement = useRef(0);
+
+  /**
+   * The context meter lives outside the event stream: native `get_state` is the
+   * only source of `context`, and the footer reads `runtime.context` directly.
+   * Refresh it when an assistant message completes so it tracks the same wave
+   * as the cache-hit stat (message_end → usage), instead of freezing until a
+   * settlement or page reload.
+   */
+  const refreshRuntimeContext = useCallback((seq: number) => {
+    const id = activeSessionRef.current;
+    if (!id) return;
+    // A settlement read started after this one reports a newer estimate; its
+    // full state patch owns the runtime, so this partial patch must stand down.
+    const settlement = lastRuntimeSettlement.current;
+    void api
+      .runtimeState(id)
+      .then((state) => {
+        if (
+          activeSessionRef.current !== id ||
+          lastRuntimeSettlement.current !== settlement ||
+          (seq > 0 && lastSeq.current > seq) ||
+          !state.context
+        )
+          return;
+        setRuntime((previous) =>
+          previous ? { ...previous, context: state.context } : previous,
+        );
+      })
+      .catch(() => {});
+  }, []);
+
   const applyEvent = useCallback(
     (event: SeqEvent, seq: number) => {
       if (
@@ -2697,6 +2688,9 @@ export default function App() {
             const stats = latestMessageStats([event.message]);
             if (stats)
               setMessageStats({ sessionId: activeSessionRef.current, stats });
+            // Refresh the context meter in the same breath: usage and context
+            // advance together, and this is the moment the estimate stabilizes.
+            refreshRuntimeContext(seq);
           }
           const prefix = currentAssistant.current ?? `restored-${seq}`;
           currentAssistant.current = prefix;
@@ -2746,6 +2740,7 @@ export default function App() {
       applyToolExecution,
       notifySessionCompletion,
       patchCompacting,
+      refreshRuntimeContext,
       showNextDialog,
       traceEvent,
     ],
@@ -3701,12 +3696,19 @@ export default function App() {
       }
 
       const readRuntime = async () => {
+        // A settlement refresh that starts while this read is in flight owns a
+        // newer `get_state`, so its patch must not be replaced by this one.
+        const settlement = lastRuntimeSettlement.current;
         const state = await api.runtimeState(sessionId, requests.signal);
         if (isCurrent()) {
           // A settlement or user action may already have refreshed metadata.
           // This initial read fills missing fields, not newer authoritative data.
           setRuntime((previous) =>
-            previous ? { ...state, ...previous } : state,
+            // A settlement read that started after this one already wrote newer
+            // state; replaying this older read would overwrite it.
+            lastRuntimeSettlement.current !== settlement
+              ? previous
+              : mergeRuntimeRead(previous, state),
           );
           const activeCompacting = state.activeOperation?.kind === "compact";
           if (activeCompacting || !state.activeOperation) {
@@ -4138,7 +4140,6 @@ export default function App() {
     setHistoryHasMore(Boolean(value?.hasMore));
   }
 
-  const lastRuntimeSettlement = useRef(0);
   useEffect(() => {
     // A remembered settlement tick is not a new settlement on session switch.
     if (lastRuntimeSettlement.current === settleTick) return;
