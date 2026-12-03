@@ -48,7 +48,7 @@ pub(super) async fn capabilities(State(state): State<AppState>) -> Json<Value> {
 /// project config so they survive a service restart.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NamingSettingsRequest {
+pub(super) struct NamingSettingsRequest {
     enabled: Option<bool>,
     /// `null` follows the session model; `"provider/model"` pins one.
     model: Option<Option<String>>,
@@ -106,7 +106,7 @@ pub(super) async fn put_naming_settings(
             let text = text.trim();
             crate::config::split_provider_model(text)
                 .map(Some)
-                .ok_or_else(|| invalid_naming_model_response())
+                .ok_or_else(invalid_naming_model_response)
         }
     };
     let model = match model {
@@ -122,7 +122,7 @@ pub(super) async fn put_naming_settings(
             eprintln!("rpi-httpcore: cannot apply the naming settings: {error}");
         }
     });
-    if let Err(error) = persist_naming_web_json(&state, enabled, model.clone()) {
+    if persist_naming_web_json(&state, enabled, model.clone()).is_err() {
         return internal_error_response("cannot persist the naming settings");
     }
     (
