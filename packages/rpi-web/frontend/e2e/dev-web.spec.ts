@@ -602,6 +602,29 @@ test("message search pages older user messages", async ({ page }) => {
 
 test("runtime settings opens without a selected session", async ({ page }) => {
   await mockHost(page);
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        supportedCommands: [
+          ...capabilities.supportedCommands,
+          "get_available_models",
+          "set_model",
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/sessions/*/commands", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === "get_available_models")
+      return route.fulfill({
+        json: response(
+          { models: [{ id: "model", name: "Model", provider: "mock" }] },
+          body.type,
+        ),
+      });
+    return route.fallback();
+  });
   await page.goto("/");
   await page
     .getByRole("button", { name: "New session", exact: false })
@@ -5607,12 +5630,25 @@ test("a pending runtime change cannot overwrite the next chat runtime", async ({
         ...capabilities,
         supportedCommands: [
           ...capabilities.supportedCommands,
+          "get_available_models",
+          "set_model",
           "get_available_thinking_levels",
           "set_thinking_level",
         ],
       },
     }),
   );
+  await page.route("**/api/v1/sessions/*/commands", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === "get_available_models")
+      return route.fulfill({
+        json: response(
+          { models: [{ id: "model", name: "Model", provider: "mock" }] },
+          body.type,
+        ),
+      });
+    return route.fallback();
+  });
   let release!: () => void;
   const ready = new Promise<void>((resolve) => {
     release = resolve;
@@ -8764,6 +8800,8 @@ test("a late tool change cannot replace the next chat tool catalog", async ({
         ...capabilities,
         supportedCommands: [
           ...capabilities.supportedCommands,
+          "get_available_models",
+          "set_model",
           "get_available_tools",
           "set_active_tools",
         ],
@@ -8772,6 +8810,13 @@ test("a late tool change cannot replace the next chat tool catalog", async ({
   );
   await page.route("**/api/v1/sessions/*/commands", async (route) => {
     const body = route.request().postDataJSON();
+    if (body.type === "get_available_models")
+      return route.fulfill({
+        json: response(
+          { models: [{ id: "model", name: "Model", provider: "mock" }] },
+          body.type,
+        ),
+      });
     const old = route.request().url().includes("/session-1/");
     if (body.type === "get_available_tools")
       return route.fulfill({
