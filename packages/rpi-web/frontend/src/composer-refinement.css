@@ -171,10 +171,6 @@
   border-top: 0;
   padding: 4px 14px 2px;
 }
-/* "Send now" delivered confirmation (see desktop.css). */
-.workspace .queue-send-now.queue-send-now-sent {
-  color: var(--green);
-}
 .workspace .panel-heading-actions .queue-send-now-sent-check {
   color: var(--green);
 }

@@ -313,6 +313,21 @@ const EVENT_TYPES = [
 
 type ToolRow = Extract<Row, { kind: "tool" }>;
 
+function latestUserText(rows: Row[]) {
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index];
+    if (row.kind === "text" && row.role === "user") return row;
+  }
+}
+
+type QueuedSend = {
+  sessionId: string;
+  item: QueueItem;
+  index: number;
+  steeringId?: string;
+  promptAfter?: { seq: number; lastEntryId?: string };
+};
+
 type UiDialogOption = {
   title?: string;
   description?: string;
@@ -1181,32 +1196,24 @@ export default function App() {
   const [queueItems, setQueueItems] = useState<QueueItem[]>([]);
   const [queueOpen, setQueueOpen] = useState(true);
   const [queueRunning, setQueueRunning] = useState(false);
-  // "Send now" acknowledgement, scoped to the queue panel's per-entry send
-  // button (not the composer button): after the HTTP round trip the message
-  // is only sent once the run delivers it, so the entry's button keeps its
-  // spinner until the user message is printed (or the queue read stops
-  // listing the entry), then flashes a check for a moment.
-  const [sendNowPending, setSendNowPending] = useState<{
-    sessionId: string;
-    entryId: string;
-    text: string;
-    queuedAt: number;
-  } | null>(null);
-  // Mirror for event callbacks that must match without re-rendering first.
-  const sendNowPendingRef = useRef<{
-    sessionId: string;
-    entryId: string;
-    text: string;
-    queuedAt: number;
-  } | null>(null);
-  const [sendNowSent, setSendNowSent] = useState<{
-    sessionId: string;
-    entryId: string;
-  } | null>(null);
+  const queueAbort = useRef<AbortController | null>(null);
+  const [sendNowPending, setSendNowPending] = useState<QueuedSend | null>(null);
+  const sendNowPendingRef = useRef<QueuedSend | null>(null);
+  const [sendNowSent, setSendNowSent] = useState<string | null>(null);
   const sendNowSentTimer = useRef<number | null>(null);
-  const pendingQueueItems = queueItems.filter((item) =>
-    isEditableQueueItem(item),
-  );
+  const pendingSend =
+    sendNowPending?.sessionId === sessionId ? sendNowPending : null;
+  // Keep the original row and its stable React key while the host switches IDs.
+  const visibleQueueItems = pendingSend
+    ? queueItems.filter(
+        (item) =>
+          item.entryId !== pendingSend.item.entryId &&
+          item.entryId !== pendingSend.steeringId,
+      )
+    : queueItems;
+  if (pendingSend)
+    visibleQueueItems.splice(pendingSend.index, 0, pendingSend.item);
+  const pendingQueueItems = visibleQueueItems.filter(isEditableQueueItem);
   const [showQueueHistory, setShowQueueHistory] = useState(false);
   const [queueDraft, setQueueDraft] = useState("");
   const queueInputRef = useRef<HTMLInputElement>(null);
@@ -2201,20 +2208,65 @@ export default function App() {
     if (previouslyBusy.current && !busy) void refreshProjectRoots();
     previouslyBusy.current = busy;
   }, [busy, refreshProjectRoots]);
-  // Keep the mirror in sync after every render so callbacks reading
-  // sendNowPendingRef.current see the latest pending entry.
-  sendNowPendingRef.current = sendNowPending;
-  const markSendNowSent = useCallback((sessionId: string, entryId: string) => {
-    setSendNowPending(null);
-    sendNowPendingRef.current = null;
-    setSendNowSent({ sessionId, entryId });
-    if (sendNowSentTimer.current !== null)
-      window.clearTimeout(sendNowSentTimer.current);
-    sendNowSentTimer.current = window.setTimeout(() => {
-      sendNowSentTimer.current = null;
-      setSendNowSent(null);
-    }, 1600);
+  const trackQueuedSend = useCallback((pending: QueuedSend | null) => {
+    sendNowPendingRef.current = pending;
+    setSendNowPending(pending);
   }, []);
+  const markSendNowSent = useCallback(
+    (pending: QueuedSend) => {
+      if (
+        sendNowPendingRef.current !== pending ||
+        activeSessionRef.current !== pending.sessionId
+      )
+        return;
+      queueAbort.current?.abort();
+      setQueueItems((items) =>
+        items.filter(
+          (item) =>
+            !isEditableQueueItem(item) ||
+            (item.entryId !== pending.item.entryId &&
+              item.entryId !== pending.steeringId),
+        ),
+      );
+      trackQueuedSend(null);
+      setSendNowSent(pending.sessionId);
+      if (sendNowSentTimer.current !== null)
+        window.clearTimeout(sendNowSentTimer.current);
+      sendNowSentTimer.current = window.setTimeout(() => {
+        sendNowSentTimer.current = null;
+        setSendNowSent(null);
+      }, 1600);
+    },
+    [trackQueuedSend],
+  );
+  useLayoutEffect(() => {
+    if (!pendingSend || loadingSession) return;
+    const { steeringId, promptAfter } = pendingSend;
+    if (steeringId !== undefined) {
+      if (
+        liveRows.some(
+          (row) =>
+            row.kind === "text" &&
+            row.role === "user" &&
+            row.entryId === steeringId,
+        )
+      )
+        markSendNowSent(pendingSend);
+    } else if (promptAfter) {
+      // Direct prompts may arrive in the run-start snapshot instead of SSE.
+      const latest = latestUserText(liveRows);
+      if (
+        latest &&
+        latest.text.trim() === pendingSend.item.text.trim() &&
+        ((latest.entryId !== undefined &&
+          latest.entryId !== promptAfter.lastEntryId) ||
+          (latest.entryId === undefined &&
+            /^u\d+$/.test(latest.id) &&
+            Number(latest.id.slice(1)) > promptAfter.seq))
+      )
+        markSendNowSent(pendingSend);
+    }
+  }, [liveRows, loadingSession, markSendNowSent, pendingSend]);
   useEffect(
     () => () => {
       if (sendNowSentTimer.current !== null)
@@ -2638,26 +2690,28 @@ export default function App() {
         case "message_start": {
           if (roleOf(event.message) === "user") {
             const text = textOf(event.message);
-            // The host just delivered this queued message, so it is no longer
-            // waiting; waiting for the next queue read would show it twice.
-            setQueueItems((previous) =>
-              previous.length
-                ? previous.filter(
-                    (item) =>
-                      item.text?.trim() !== text.trim() ||
-                      !isEditableQueueItem(item),
-                  )
-                : previous,
-            );
-            // The host just delivered this queued message: the send-now
-            // acknowledgement for it succeeds here (the message is printed
-            // into the conversation, which is what "sent" means).
-            const sentNow = sendNowPendingRef.current;
-            if (sentNow && sentNow.text.trim() === text.trim())
-              markSendNowSent(sentNow.sessionId, sentNow.entryId);
+            const pending = sendNowPendingRef.current;
+            const messageId =
+              typeof event.messageId === "string" ? event.messageId : null;
+            setQueueItems((items) => {
+              const index = items.findIndex(
+                (item) =>
+                  isEditableQueueItem(item) &&
+                  (messageId
+                    ? item.entryId === messageId
+                    : item.entryId !== pending?.item.entryId &&
+                      item.entryId !== pending?.steeringId &&
+                      item.text?.trim() === text.trim()),
+              );
+              return index < 0 ? items : items.filter((_, i) => i !== index);
+            });
             const prefix = `u${seq}`;
             currentUser.current = prefix;
-            const initial = rowsFromUser(event.message, prefix);
+            const initial = rowsFromUser(
+              event.message,
+              prefix,
+              messageId ?? undefined,
+            );
             if (initial.length > 0)
               setRows((previous) => {
                 const optimistic = previous.find(
@@ -2694,7 +2748,13 @@ export default function App() {
               const text = textOf(event.message);
               const prefix = currentUser.current ?? `u${seq}`;
               currentUser.current = null;
-              const rebuilt = rowsFromUser(event.message, prefix);
+              const rebuilt = rowsFromUser(
+                event.message,
+                prefix,
+                typeof event.messageId === "string"
+                  ? event.messageId
+                  : undefined,
+              );
               if (rebuilt.length > 0)
                 setRows((previous) => {
                   const optimistic = previous.find(
@@ -3352,8 +3412,9 @@ export default function App() {
     sendingRevision.current++;
     sendingRef.current = false;
     setSending(false);
-    setSendNowPending(null);
-    sendNowPendingRef.current = null;
+    setQueueRunning(queueRunSubmission.current.has(sessionId));
+    if (sendNowPendingRef.current?.sessionId !== sessionId)
+      trackQueuedSend(null);
     setSendNowSent(null);
     setLevels([]);
     setSeen(0);
@@ -3935,44 +3996,51 @@ export default function App() {
     }
   }, [liveRows, sessionId]);
 
-  const queueAbort = useRef<AbortController | null>(null);
   /** Server truth for the waiting queue; the host owns delivery. */
   const refreshQueue = useCallback(
     async (id: string) => {
       if (!supported.has("get_queue")) return;
       if (activeSessionRef.current !== id) return;
       queueAbort.current?.abort();
+      const navigation = navigationRevision.current;
       const controller = new AbortController();
       queueAbort.current = controller;
       try {
-        const value = await api.queue(id, showQueueHistory, controller.signal);
-        if (controller.signal.aborted) return;
-        if (activeSessionRef.current !== id) return;
-        const items = value.items ?? [];
-        setQueueItems((previous) =>
-          // Only an in-flight enqueue may briefly outrun the host's list.
-          items.length === 0 && queueSubmission.current.has(id)
-            ? previous.filter(isEditableQueueItem)
-            : items,
+        const tracked = sendNowPendingRef.current;
+        const readDelivery =
+          tracked?.sessionId === id && tracked.steeringId !== undefined;
+        const value = await api.queue(
+          id,
+          showQueueHistory || readDelivery,
+          controller.signal,
         );
-        // A "send now" entry disappears from the host's list exactly when it
-        // is delivered to the run. If the message_start event was missed, the
-        // queue read is the recovery signal that ends the wait and flashes
-        // the sent check; the grace period keeps a read that raced the
-        // enqueue from ending the acknowledgement before the host lists it.
-        const pendingNow = sendNowPendingRef.current;
         if (
-          pendingNow &&
-          pendingNow.sessionId === id &&
-          Date.now() - pendingNow.queuedAt > 2_000 &&
-          !queueSubmission.current.has(id) &&
-          !items.some(
-            (item) =>
-              (item.text ?? "").trim() === pendingNow.text.trim() &&
-              item.status === "queued",
-          )
+          controller.signal.aborted ||
+          activeSessionRef.current !== id ||
+          navigation !== navigationRevision.current
         )
-          markSendNowSent(pendingNow.sessionId, pendingNow.entryId);
+          return;
+        const items = value.items ?? [];
+        const displayed =
+          readDelivery && !showQueueHistory
+            ? items.filter(isEditableQueueItem)
+            : items;
+        setQueueItems((previous) =>
+          displayed.length === 0 && queueSubmission.current.has(id)
+            ? previous.filter(isEditableQueueItem)
+            : displayed,
+        );
+        // The transcript confirms delivery. Queue history can report cancellation
+        // without waiting for a transcript row that will never arrive.
+        if (readDelivery && sendNowPendingRef.current === tracked) {
+          const delivery = items.find(
+            (item) => item.entryId === tracked.steeringId,
+          );
+          if (delivery?.status === "cancelled") {
+            trackQueuedSend(null);
+            setError(translate(language, "queueSendCancelled"));
+          }
+        }
       } catch (cause) {
         // A revoked session must log out exactly like any other read.
         if (cause instanceof ApiError && cause.status === 401) {
@@ -3985,7 +4053,7 @@ export default function App() {
         if (queueAbort.current === controller) queueAbort.current = null;
       }
     },
-    [clearAccess, showQueueHistory, supported],
+    [clearAccess, language, showQueueHistory, supported, trackQueuedSend],
   );
 
   const refreshDiagnostics = useCallback(
@@ -4097,13 +4165,20 @@ export default function App() {
   // User-message events cover the common case; this bounded poll covers the
   // remaining deliveries (tool-batch steering) while work is active.
   useEffect(() => {
-    if (!sessionId || !runActive || !sessionHydrated) return;
+    if (!sessionId || (!runActive && !pendingSend) || !sessionHydrated) return;
     if (!supported.has("get_queue")) return;
     const timer = window.setInterval(() => {
       void refreshQueue(sessionId);
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [sessionId, runActive, sessionHydrated, supported, refreshQueue]);
+  }, [
+    sessionId,
+    runActive,
+    pendingSend,
+    sessionHydrated,
+    supported,
+    refreshQueue,
+  ]);
 
   useEffect(() => {
     if (!sessionId || loadingSession || !sessionHydrated) return;
@@ -5004,27 +5079,80 @@ export default function App() {
     }
   }
 
+  function renderQueueActions(item: QueueItem) {
+    const sending = pendingSend?.item.entryId === item.entryId;
+    const disabled = !liveReady || sending;
+    return (
+      <span className="queue-item-actions">
+        {item.text?.trim() &&
+          supported.has("cancel_queued") &&
+          (sending ||
+            supported.has(runActive ? "queue_message" : "prompt")) && (
+            <button
+              type="button"
+              className="icon-button queue-send-now"
+              aria-label={`${t("sendNow")}: ${item.text}`}
+              aria-busy={sending}
+              title={t(sending ? "queueSending" : "sendNow")}
+              disabled={disabled || queueRunning || Boolean(pendingSend)}
+              onClick={() => void sendQueuedNow(item.entryId)}
+            >
+              {sending ? (
+                <Loader2 size={13} className="spin" />
+              ) : (
+                <Play size={13} />
+              )}
+            </button>
+          )}
+        <button
+          type="button"
+          className="icon-button"
+          title={t("editQueued")}
+          aria-label={t("editQueued")}
+          disabled={disabled}
+          onClick={() => editQueued(item)}
+        >
+          <SquarePen size={13} />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          title={t("cancelQueued")}
+          aria-label={t("cancelQueued")}
+          disabled={disabled}
+          onClick={() => void cancelQueued(item.entryId)}
+        >
+          <X size={13} />
+        </button>
+      </span>
+    );
+  }
+
   async function sendQueuedNow(entryId: string) {
     const targetSession = sessionId;
-    const item = pendingQueueItems.find((queued) => queued.entryId === entryId);
+    const index = queueItems.findIndex((item) => item.entryId === entryId);
+    const item = queueItems[index];
+    const text = item?.text?.trim();
     if (
       !canWriteSession() ||
       (busy && !runActive) ||
-      queueRunning ||
-      !item?.text?.trim() ||
+      !text ||
+      !isEditableQueueItem(item) ||
       !supported.has("cancel_queued") ||
+      sendNowPendingRef.current?.sessionId === targetSession ||
       queueRunSubmission.current.has(targetSession)
     )
       return;
-    // A running task takes this text as steering, so "send now" changes course
-    // in the current run; an idle session has nothing to steer and starts a run.
     const running = runActive;
-    if (!running && !supported.has("prompt")) return;
+    if (!supported.has(running ? "queue_message" : "prompt")) return;
     const navigation = navigationRevision.current;
-    const priorStatus = status;
-    const priorActive = runActive;
     queueRunSubmission.current.add(targetSession);
     setQueueRunning(true);
+    setQueueOpen(true);
+    let pending: QueuedSend = { sessionId: targetSession, item, index };
+    trackQueuedSend(pending);
+    let removedOriginal = false;
+    const cursor = lastSeq.current;
     if (!running) {
       setStatus("starting");
       setRunActive(true);
@@ -5032,55 +5160,81 @@ export default function App() {
     setInterrupted(false);
     setError("");
     try {
-      // Enqueue the steering copy before cancelling the waiting one, so a
-      // rejected delivery never loses the message. Other entries keep order.
+      // Enqueue before cancelling so a rejected steering request keeps the follow-up.
       const steered = running
-        ? await api.queueMessage(targetSession, item.text.trim(), "steer")
+        ? await api.queueMessage(targetSession, text, "steer")
         : null;
-      await api.cancelQueued(targetSession, item.entryId);
-      if (navigation !== navigationRevision.current) return;
-      setQueueItems((current) => [
-        ...current.filter((queued) => queued.entryId !== item.entryId),
-        ...(steered
-          ? [
-              {
-                entryId: steered.entryId,
-                queue: steered.queue || "steer",
-                text: item.text.trim(),
-                status: "queued",
-              },
-            ]
-          : []),
-      ]);
-      // The HTTP round trip only accepted the message; keep this entry's
-      // button spinning until the run delivers it and the message is printed.
-      setSendNowPending({
-        sessionId: targetSession,
-        entryId: item.entryId,
-        text: item.text.trim(),
-        queuedAt: Date.now(),
-      });
-      if (!running && canWriteSession())
-        await commandData(targetSession, "prompt", {
-          message: item.text.trim(),
-        });
-      if (navigation === navigationRevision.current) {
-        setQueueOpen(true);
-        await refreshDiagnostics(targetSession);
+      const cancelled = await api.cancelQueued(targetSession, entryId);
+      const consumed = cancelled.outcome === "alreadyconsumed";
+      const cleared = cancelled.outcome === "alreadycleared";
+      removedOriginal = !consumed && !cleared;
+      const replacement =
+        !removedOriginal && steered
+          ? await api.cancelQueued(targetSession, steered.entryId)
+          : null;
+      if (navigation !== navigationRevision.current) {
+        if (!running && removedOriginal)
+          restoreQueuedDraft(targetSession, text);
+        return;
       }
-    } catch (cause) {
-      if (navigation !== navigationRevision.current) return;
-      setStatus((current) =>
-        current === "reconnecting" ? current : priorStatus,
+      setQueueItems((items) =>
+        items.filter((queued) => queued.entryId !== entryId),
       );
-      setRunActive(priorActive);
+      if (sendNowPendingRef.current !== pending) return;
+      if (!removedOriginal) {
+        const deliveredId =
+          replacement?.outcome === "alreadyconsumed"
+            ? steered?.entryId
+            : consumed
+              ? entryId
+              : undefined;
+        if (deliveredId) {
+          pending = { ...pending, steeringId: deliveredId };
+          trackQueuedSend(pending);
+        } else {
+          trackQueuedSend(null);
+          setError(t("queueSendCancelled"));
+        }
+        if (!running && lastSeq.current === cursor) {
+          setStatus(status);
+          setRunActive(false);
+        }
+      } else if (steered) {
+        pending = { ...pending, steeringId: steered.entryId };
+        trackQueuedSend(pending);
+      } else {
+        const lastUserRow = latestUserText(liveRows);
+        pending = {
+          ...pending,
+          promptAfter: {
+            seq: lastSeq.current,
+            lastEntryId: lastUserRow?.entryId,
+          },
+        };
+        trackQueuedSend(pending);
+        if (!canWriteSession()) throw new Error(t("sessionUnavailable"));
+        await commandData(targetSession, "prompt", { message: text });
+      }
+      if (navigation === navigationRevision.current)
+        await refreshQueue(targetSession);
+    } catch (cause) {
+      if (!running && removedOriginal && sendNowPendingRef.current === pending)
+        restoreQueuedDraft(targetSession, text);
+      if (navigation !== navigationRevision.current) return;
+      if (
+        !running &&
+        sendNowPendingRef.current === pending &&
+        lastSeq.current === cursor
+      ) {
+        setStatus((current) => (current === "reconnecting" ? current : status));
+        setRunActive(false);
+      }
+      if (sendNowPendingRef.current === pending) trackQueuedSend(null);
       setError(errorText(cause));
-      setSendNowPending(null);
-      sendNowPendingRef.current = null;
-      await refreshDiagnostics(targetSession);
+      await refreshQueue(targetSession);
     } finally {
       queueRunSubmission.current.delete(targetSession);
-      if (navigation === navigationRevision.current) setQueueRunning(false);
+      if (targetSession === activeSessionRef.current) setQueueRunning(false);
     }
   }
 
@@ -5193,6 +5347,31 @@ export default function App() {
       setQueueItems(previous);
       setError(errorText(cause));
     }
+  }
+
+  async function editUserPrompt(text: string) {
+    const navigation = navigationRevision.current;
+    const existing = draftBySession.current.get(sessionId);
+    if (existing?.trim() && existing !== text) {
+      const confirmed = await requestText({
+        kind: "confirm",
+        title: t("editPrompt"),
+        message: t("replacePromptDraft"),
+      });
+      if (
+        confirmed === null ||
+        navigation !== navigationRevision.current ||
+        draftBySession.current.get(sessionId) !== existing
+      )
+        return;
+    }
+    updateDraft(text);
+    requestAnimationFrame(() => {
+      if (navigation !== navigationRevision.current) return;
+      const composer = composerInputRef.current;
+      composer?.focus();
+      composer?.setSelectionRange(text.length, text.length);
+    });
   }
 
   async function forkSession(
@@ -5365,8 +5544,7 @@ export default function App() {
       const reclaimed = [...(result.steer ?? []), ...(result.followUp ?? [])];
       // A stop drains the native queue: a pending send-now acknowledgement has
       // nothing left to wait for.
-      setSendNowPending(null);
-      sendNowPendingRef.current = null;
+      trackQueuedSend(null);
       setSendNowSent(null);
       if (reclaimed.length === 0) return;
       const queuedText = reclaimed
@@ -5390,8 +5568,7 @@ export default function App() {
       setError(errorText(cause));
       // A trampled abort reply can still have drained the native queue, so read
       // the host's list instead of showing rows that may already be gone.
-      setSendNowPending(null);
-      sendNowPendingRef.current = null;
+      trackQueuedSend(null);
       setSendNowSent(null);
       if (targetSession === activeSessionRef.current)
         void refreshQueue(targetSession);
@@ -5901,14 +6078,14 @@ export default function App() {
                 <ListTodo size={14} /> {t("queue")}
               </span>
               <span className="panel-heading-actions">
-                {sendNowSent?.sessionId === sessionId && (
+                {sendNowSent === sessionId && (
                   <Check
                     size={14}
                     className="queue-send-now-sent-check"
                     aria-label={t("sentNow")}
                   />
                 )}
-                <strong>{queueItems.length}</strong>
+                <strong>{visibleQueueItems.length}</strong>
                 {actions.has("queue_status") && (
                   <button
                     type="button"
@@ -5919,11 +6096,11 @@ export default function App() {
                   </button>
                 )}
                 {supported.has("clear_queue") &&
-                  queueItems.some((item) => isEditableQueueItem(item)) && (
+                  visibleQueueItems.some(isEditableQueueItem) && (
                     <button
                       type="button"
                       className="text-button"
-                      disabled={!liveReady}
+                      disabled={!liveReady || Boolean(pendingSend)}
                       onClick={() => void clearQueue()}
                     >
                       {t("clear")}
@@ -5931,7 +6108,7 @@ export default function App() {
                   )}
               </span>
             </h3>
-            {queueItems.map((item) => (
+            {visibleQueueItems.map((item) => (
               <div className="queue-item" key={item.entryId}>
                 <div>
                   <strong>
@@ -5945,66 +6122,7 @@ export default function App() {
                     </small>
                   )}
                 </div>
-                {isEditableQueueItem(item) && (
-                  <span className="queue-item-actions">
-                    {item.text?.trim() &&
-                      supported.has("prompt") &&
-                      supported.has("cancel_queued") && (
-                        <button
-                          type="button"
-                          className={`icon-button queue-send-now${
-                            sendNowSent?.entryId === item.entryId &&
-                            sendNowSent?.sessionId === sessionId
-                              ? " queue-send-now-sent"
-                              : ""
-                          }`}
-                          title={t("sendNow")}
-                          aria-label={`${t("sendNow")}: ${item.text}`}
-                          onClick={() => void sendQueuedNow(item.entryId)}
-                          disabled={
-                            !liveReady ||
-                            queueRunning ||
-                            (sendNowPending?.entryId === item.entryId &&
-                              sendNowPending?.sessionId === sessionId) ||
-                            (sendNowSent?.entryId === item.entryId &&
-                              sendNowSent?.sessionId === sessionId)
-                          }
-                        >
-                          {sendNowPending?.entryId === item.entryId &&
-                          sendNowPending?.sessionId === sessionId ? (
-                            <Loader2 size={13} className="spin" />
-                          ) : sendNowSent?.entryId === item.entryId &&
-                            sendNowSent?.sessionId === sessionId ? (
-                            <Check size={13} />
-                          ) : queueRunning ? (
-                            <Loader2 size={13} className="spin" />
-                          ) : (
-                            <Play size={13} />
-                          )}
-                        </button>
-                      )}
-                    <button
-                      type="button"
-                      className="icon-button"
-                      title={t("editQueued")}
-                      aria-label={t("editQueued")}
-                      disabled={!liveReady}
-                      onClick={() => editQueued(item)}
-                    >
-                      <SquarePen size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      title={t("cancelQueued")}
-                      aria-label={t("cancelQueued")}
-                      disabled={!liveReady}
-                      onClick={() => void cancelQueued(item.entryId)}
-                    >
-                      <X size={13} />
-                    </button>
-                  </span>
-                )}
+                {isEditableQueueItem(item) && renderQueueActions(item)}
               </div>
             ))}
             {supported.has("queue_message") && !queueEditId && (
@@ -7434,6 +7552,11 @@ export default function App() {
                                     : (entryId) => void forkCurrent(entryId)
                                 }
                                 forkPending={forkPending}
+                                onEdit={
+                                  liveReady
+                                    ? (text) => void editUserPrompt(text)
+                                    : undefined
+                                }
                                 onRewind={
                                   visiblePreview ||
                                   !actions.has("history_mutation")
@@ -7596,69 +7719,7 @@ export default function App() {
                     {pendingQueueItems.map((item) => (
                       <div className="composer-queue-item" key={item.entryId}>
                         <span>{item.text || t("nonTextMessage")}</span>
-                        {isEditableQueueItem(item) && (
-                          <span className="queue-item-actions">
-                            {item.text?.trim() &&
-                              supported.has("prompt") &&
-                              supported.has("cancel_queued") && (
-                                <button
-                                  type="button"
-                                  className={`icon-button queue-send-now${
-                                    sendNowSent?.entryId === item.entryId &&
-                                    sendNowSent?.sessionId === sessionId
-                                      ? " queue-send-now-sent"
-                                      : ""
-                                  }`}
-                                  aria-label={`${t("sendNow")}: ${item.text}`}
-                                  title={t("sendNow")}
-                                  onClick={() =>
-                                    void sendQueuedNow(item.entryId)
-                                  }
-                                  disabled={
-                                    !liveReady ||
-                                    queueRunning ||
-                                    (sendNowPending?.entryId === item.entryId &&
-                                      sendNowPending?.sessionId ===
-                                        sessionId) ||
-                                    (sendNowSent?.entryId === item.entryId &&
-                                      sendNowSent?.sessionId === sessionId)
-                                  }
-                                >
-                                  {sendNowPending?.entryId === item.entryId &&
-                                  sendNowPending?.sessionId === sessionId ? (
-                                    <Loader2 size={13} className="spin" />
-                                  ) : sendNowSent?.entryId === item.entryId &&
-                                    sendNowSent?.sessionId === sessionId ? (
-                                    <Check size={13} />
-                                  ) : queueRunning ? (
-                                    <Loader2 size={13} className="spin" />
-                                  ) : (
-                                    <Play size={13} />
-                                  )}
-                                </button>
-                              )}
-                            <button
-                              type="button"
-                              className="icon-button"
-                              aria-label={t("editQueued")}
-                              title={t("editQueued")}
-                              disabled={!liveReady}
-                              onClick={() => editQueued(item)}
-                            >
-                              <SquarePen size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-button"
-                              aria-label={t("cancelQueued")}
-                              title={t("cancelQueued")}
-                              disabled={!liveReady}
-                              onClick={() => void cancelQueued(item.entryId)}
-                            >
-                              <X size={13} />
-                            </button>
-                          </span>
-                        )}
+                        {isEditableQueueItem(item) && renderQueueActions(item)}
                       </div>
                     ))}
                   </div>
@@ -8627,6 +8688,7 @@ const RowView = memo(function RowView({
   onSpeak,
   readingRowId,
   onFork,
+  onEdit,
   forkPending,
   onRewind,
   rewindPending,
@@ -8639,6 +8701,7 @@ const RowView = memo(function RowView({
   onSpeak?: (rowId: string, text: string) => void;
   readingRowId?: string | null;
   onFork?: (entryId: string) => void;
+  onEdit?: (text: string) => void;
   forkPending?: boolean;
   onRewind?: (entryId: string) => void;
   rewindPending?: boolean;
@@ -8716,6 +8779,7 @@ const RowView = memo(function RowView({
       onSpeak={onSpeak}
       reading={readingRowId === row.id}
       onFork={onFork}
+      onEdit={onEdit}
       forkPending={forkPending}
       onRewind={onRewind}
       rewindPending={rewindPending}
@@ -8928,6 +8992,7 @@ function MessageRow({
   onSpeak,
   reading,
   onFork,
+  onEdit,
   forkPending,
   onRewind,
   rewindPending,
@@ -8939,6 +9004,7 @@ function MessageRow({
   onSpeak?: (rowId: string, text: string) => void;
   reading?: boolean;
   onFork?: (entryId: string) => void;
+  onEdit?: (text: string) => void;
   forkPending?: boolean;
   onRewind?: (entryId: string) => void;
   rewindPending?: boolean;
@@ -8947,6 +9013,13 @@ function MessageRow({
 }) {
   const t = (key: MessageKey) => translate(language, key);
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+  const copyLabel = t(
+    copiedMarkdown
+      ? "copied"
+      : row.role === "user"
+        ? "copyPrompt"
+        : "copyMarkdown",
+  );
 
   async function copyMarkdown() {
     try {
@@ -8976,39 +9049,52 @@ function MessageRow({
           <UserMessageBody text={row.text} language={language} />
         )}
       </div>
-      {row.role === "assistant" && (
-        <div className="message-actions">
+      <div className="message-actions">
+        <button
+          type="button"
+          className="message-copy message-copy-markdown message-action-icon"
+          onClick={() => void copyMarkdown()}
+          aria-label={copyLabel}
+          title={copyLabel}
+        >
+          {copiedMarkdown ? <Check size={14} /> : <Copy size={14} />}
+        </button>
+        {row.role === "user" && onEdit && (
           <button
             type="button"
             className="message-copy message-copy-markdown message-action-icon"
-            onClick={() => void copyMarkdown()}
-            aria-label={copiedMarkdown ? t("copied") : t("copyMarkdown")}
-            title={copiedMarkdown ? t("copied") : t("copyMarkdown")}
+            onClick={() => onEdit(row.text)}
+            aria-label={t("editPrompt")}
+            title={t("editPrompt")}
           >
             {copiedMarkdown ? <Check size={14} /> : <Copy size={14} />}
           </button>
+        )}
+        {(row.role === "assistant" || onFork) && (
           <button
             type="button"
             className="message-copy message-copy-markdown message-action-icon"
-            disabled={!row.entryId || forkPending}
+            disabled={!row.entryId || forkPending || !onFork}
             onClick={() => row.entryId && onFork?.(row.entryId)}
             aria-label={t("forkHere")}
             title={t("forkHere")}
           >
             <GitBranch size={14} />
           </button>
-          {onRewind && (
-            <button
-              type="button"
-              className="message-copy message-copy-markdown message-action-icon"
-              disabled={!row.entryId || rewindPending}
-              onClick={() => row.entryId && onRewind(row.entryId)}
-              aria-label={t("rewindHere")}
-              title={t("rewindHere")}
-            >
-              <RotateCcw size={14} />
-            </button>
-          )}
+        )}
+        {row.role === "assistant" && onRewind && (
+          <button
+            type="button"
+            className="message-copy message-copy-markdown message-action-icon"
+            disabled={!row.entryId || rewindPending}
+            onClick={() => row.entryId && onRewind(row.entryId)}
+            aria-label={t("rewindHere")}
+            title={t("rewindHere")}
+          >
+            <RotateCcw size={14} />
+          </button>
+        )}
+        {row.role === "assistant" && (
           <button
             type="button"
             className="message-copy message-copy-markdown message-action-icon"
@@ -9018,22 +9104,8 @@ function MessageRow({
           >
             {reading ? <VolumeX size={14} /> : <Volume2 size={14} />}
           </button>
-        </div>
-      )}
-      {row.role === "user" && row.entryId && onRewind && (
-        <div className="message-actions">
-          <button
-            type="button"
-            className="message-copy message-copy-markdown message-action-icon"
-            disabled={rewindPending}
-            onClick={() => row.entryId && onRewind(row.entryId)}
-            aria-label={t("rewindHere")}
-            title={t("rewindHere")}
-          >
-            <RotateCcw size={14} />
-          </button>
-        </div>
-      )}
+        )}
+      </div>
     </article>
   );
 }
