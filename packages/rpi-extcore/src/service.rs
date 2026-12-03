@@ -746,6 +746,20 @@ impl Service {
         let session = self.live_session(id).await?;
         Some(crate::events::Subscription::new_with_epoch(&session, after, expected_epoch).await)
     }
+    /// Capture shared replay entries for a transport that materializes them on demand.
+    pub async fn subscribe_shared_events(
+        &self,
+        id: &str,
+        after: Option<u64>,
+        expected_epoch: Option<uuid::Uuid>,
+    ) -> Option<crate::events::Subscription<Arc<crate::host::BufferedEvent>>> {
+        let session = self.live_session(id).await?;
+        Some(
+            crate::events::Subscription::new_shared_with_epoch(&session, after, expected_epoch)
+                .await,
+        )
+    }
+
     pub async fn shutdown(&self) {
         self.closing
             .store(true, std::sync::atomic::Ordering::Release);

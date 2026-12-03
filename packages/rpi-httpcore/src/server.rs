@@ -599,10 +599,10 @@ done
     async fn live_events_do_not_duplicate_replay_or_the_snapshot_cursor() {
         for replay in [
             vec![],
-            vec![BufferedEvent {
+            vec![Arc::new(BufferedEvent {
                 seq: 5,
                 value: json!({"type":"agent_start"}),
-            }],
+            })],
         ] {
             let (sender, receiver) = broadcast::channel(8);
             for seq in [4, 5, 6] {

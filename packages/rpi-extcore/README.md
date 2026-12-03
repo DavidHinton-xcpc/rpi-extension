@@ -552,7 +552,10 @@ use also includes allocator and container overhead. An individual event that
 exceeds the budget still reaches live subscribers and advances the sequence.
 Older cursors that cross evicted events receive a resync signal. A snapshot
 whose event window was evicted returns `snapshot_events_evicted` so the caller
-can fetch a new snapshot. The budget applies to the replay cache.
+can fetch a new snapshot. The budget applies to the replay cache. SSE
+subscriptions share retained event payloads and materialize one event per
+poll. A pending replay can hold references to evicted payloads until consumed
+or disconnected.
 
 ### Compact native message updates
 

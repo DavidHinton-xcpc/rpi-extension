@@ -1,6 +1,6 @@
 use super::BufferedEvent;
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 const EVENT_LIMIT: usize = 512;
 pub(super) const BYTE_BUDGET: usize = 8 * 1024 * 1024;
@@ -14,13 +14,13 @@ pub(super) struct ReplayHistory {
 
 struct RetainedEvent {
     bytes: usize,
-    event: BufferedEvent,
+    event: Arc<BufferedEvent>,
 }
 
 impl ReplayHistory {
     pub(super) fn push(&mut self, event: &BufferedEvent) {
         self.latest = event.seq;
-        let mut remaining = BYTE_BUDGET - size_of::<RetainedEvent>();
+        let mut remaining = BYTE_BUDGET - size_of::<RetainedEvent>() - size_of::<BufferedEvent>();
         if charge_children(&event.value, &mut remaining).is_none() {
             // Keep a contiguous suffix. The oversized event is still sent to
             // live subscribers, but replay cannot cross its sequence.
@@ -38,7 +38,7 @@ impl ReplayHistory {
         }
         self.events.push_back(RetainedEvent {
             bytes,
-            event: event.clone(),
+            event: Arc::new(event.clone()),
         });
         self.bytes += bytes;
     }
@@ -61,7 +61,7 @@ impl ReplayHistory {
         )
     }
 
-    pub(super) fn after(&self, after: u64) -> impl Iterator<Item = &BufferedEvent> {
+    pub(super) fn after(&self, after: u64) -> impl Iterator<Item = &Arc<BufferedEvent>> {
         let first = self
             .events
             .partition_point(|entry| entry.event.seq <= after);

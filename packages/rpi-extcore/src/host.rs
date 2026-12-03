@@ -1779,20 +1779,21 @@ impl HostSession {
         self.buffered_replay(after).await.2
     }
 
-    /// Capture replay and its boundaries under one history guard. Clone only
-    /// the events that the caller can use.
+    /// Capture replay and its boundaries under one history guard. Materialize
+    /// owned events after releasing the guard.
     pub(crate) async fn buffered_replay(
         &self,
         after: Option<u64>,
     ) -> (u64, bool, Vec<BufferedEvent>) {
         let (latest, gap, replay, _) = self.buffered_subscription(after).await;
+        let replay = replay.into_iter().map(Arc::unwrap_or_clone).collect();
         (latest, gap, replay)
     }
 
     pub(crate) async fn buffered_subscription(
         &self,
         after: Option<u64>,
-    ) -> (u64, bool, Vec<BufferedEvent>, bool) {
+    ) -> (u64, bool, Vec<Arc<BufferedEvent>>, bool) {
         let history = self.runtime.history.lock().await;
         let latest = history.latest();
         let gap = history.has_gap(after);

@@ -8,7 +8,7 @@ use axum::{
 use futures_util::{future::Either, stream, Stream, StreamExt};
 use rpi_extcore::{events::StreamItem, host::BufferedEvent};
 use serde_json::{json, Value};
-use std::convert::Infallible;
+use std::{convert::Infallible, sync::Arc};
 use tokio::sync::{broadcast, watch};
 
 #[derive(Debug, serde::Deserialize)]
@@ -47,7 +47,7 @@ pub(super) async fn events(
     };
     let Some(subscription) = state
         .backend
-        .subscribe_events_with_epoch(&id, after, expected_epoch)
+        .subscribe_shared_events(&id, after, expected_epoch)
         .await
     else {
         return (
@@ -86,7 +86,7 @@ pub(super) async fn events(
 
 pub(super) fn event_stream(
     ready: Value,
-    replay: Vec<BufferedEvent>,
+    replay: Vec<Arc<BufferedEvent>>,
     receiver: broadcast::Receiver<BufferedEvent>,
     gap: bool,
     after: Option<u64>,
@@ -97,11 +97,7 @@ pub(super) fn event_stream(
         std::iter::once(Ok(Event::default().event("ready").data(ready.to_string())))
             .chain(gap.then(|| Ok(resync_frame(None, terminal || *closing.borrow()))))
             .collect();
-    let events = if terminal {
-        Either::Left(stream::iter(replay.into_iter().map(StreamItem::Event)))
-    } else {
-        Either::Right(rpi_extcore::events::replay_stream(replay, receiver, after))
-    };
+    let events = rpi_extcore::events::shared_replay_stream(replay, receiver, after, terminal);
     let tail = stream::unfold(Some((Box::pin(events), closing)), |state| async move {
         let (mut events, closing) = state?;
         let (output, closed) = match events.next().await? {
@@ -177,10 +173,10 @@ mod tests {
         let (_sender, receiver) = broadcast::channel(4);
         let stream = event_stream(
             json!({"type":"ready"}),
-            vec![BufferedEvent {
+            vec![Arc::new(BufferedEvent {
                 seq: 3,
                 value: json!({"type":"host_closed"}),
-            }],
+            })],
             receiver,
             true,
             Some(1),

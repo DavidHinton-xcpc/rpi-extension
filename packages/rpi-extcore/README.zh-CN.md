@@ -32,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 - `HostSession::begin_prompt` 建立事件订阅、取得运行租约并提交提示。原生 `agent_settled` 提供最终运行结果。兼容宿主还可用 `begin_compaction` 触发上下文压缩。
 - `service::snapshot_with_options` 读取有界消息页，默认 80 条，范围为 1 到 400 条。`include_history: Some(false)` 可延后诊断历史查询。先应用快照及其 `events`，再以同一 `eventEpoch` 从 `lastSeq` 之后接收事件。
-- 每个会话的回放缓存最多保留 512 条事件和 8 MiB 事件数据。遇到回放缺口或宿主更换时重新获取快照。每份注册表只使用一个写入方。连接到同一 `Service` 的客户端才能共享实时会话状态。
+- 每个会话的回放缓存最多保留 512 条事件和 8 MiB 事件数据。遇到回放缺口或宿主更换时重新获取快照。 SSE 订阅共享回放负载，在读取时逐条生成事件。尚未读取的引用会保留到事件被读取或订阅断开。每份注册表只使用一个写入方。连接到同一 `Service` 的客户端才能共享实时会话状态。
 - `session_catalog` 可按显式记录根目录分批发现已保存会话。它读取并校验原生 v4 文件头。快照、已保存会话回放和运行计时各有独立的查询限制。
 - 支持按会话接入 stdio 和 Streamable HTTP MCP 工具。需要原生宿主声明外部工具相关命令和事件。会话负责工具发现、调用取消和资源清理。
 

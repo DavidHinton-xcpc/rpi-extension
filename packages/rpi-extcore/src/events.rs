@@ -4,6 +4,7 @@ use futures_util::{
     stream::{self, Stream},
     StreamExt,
 };
+use std::sync::Arc;
 use tokio::sync::broadcast;
 
 pub enum StreamItem {
@@ -21,7 +22,39 @@ pub fn replay_stream(
         .map(|event| event.seq)
         .unwrap_or_default()
         .max(after.unwrap_or_default());
-    let live = stream::unfold((receiver, cursor), |(mut receiver, cursor)| async move {
+    stream::iter(replay.into_iter().map(StreamItem::Event)).chain(live_events(receiver, cursor))
+}
+
+/// Materialize a replay entry when polled and drain only replay for a boundary
+/// that already contains the terminal event.
+pub fn shared_replay_stream(
+    replay: Vec<Arc<BufferedEvent>>,
+    receiver: broadcast::Receiver<BufferedEvent>,
+    after: Option<u64>,
+    terminal: bool,
+) -> impl Stream<Item = StreamItem> {
+    let cursor = replay
+        .last()
+        .map_or(0, |event| event.seq)
+        .max(after.unwrap_or_default());
+    let replay = stream::iter(
+        replay
+            .into_iter()
+            .map(|event| StreamItem::Event(Arc::unwrap_or_clone(event))),
+    );
+    let live = if terminal {
+        futures_util::future::Either::Left(stream::empty())
+    } else {
+        futures_util::future::Either::Right(live_events(receiver, cursor))
+    };
+    replay.chain(live)
+}
+
+fn live_events(
+    receiver: broadcast::Receiver<BufferedEvent>,
+    cursor: u64,
+) -> impl Stream<Item = StreamItem> {
+    stream::unfold((receiver, cursor), |(mut receiver, cursor)| async move {
         let mut lagged = false;
         loop {
             match receiver.recv().await {
@@ -48,14 +81,13 @@ pub fn replay_stream(
             gap.into_iter()
                 .chain(std::iter::once(StreamItem::Event(event))),
         )
-    });
-    stream::iter(replay.into_iter().map(StreamItem::Event)).chain(live)
+    })
 }
 
 /// A snapshot of the replay boundary, acquired after subscribing to live events.
-pub struct Subscription {
+pub struct Subscription<ReplayEvent = BufferedEvent> {
     pub ready: serde_json::Value,
-    pub replay: Vec<BufferedEvent>,
+    pub replay: Vec<ReplayEvent>,
     pub receiver: broadcast::Receiver<BufferedEvent>,
     pub gap: bool,
     /// The replay boundary already includes the host's terminal event.
@@ -71,6 +103,34 @@ impl Subscription {
     }
 
     pub async fn new_with_epoch(
+        session: &crate::host::HostSession,
+        after: Option<u64>,
+        expected_epoch: Option<uuid::Uuid>,
+    ) -> Self {
+        let Subscription {
+            ready,
+            replay,
+            receiver,
+            gap,
+            terminal,
+            closing,
+            after,
+        } = Subscription::new_shared_with_epoch(session, after, expected_epoch).await;
+        Self {
+            ready,
+            replay: replay.into_iter().map(Arc::unwrap_or_clone).collect(),
+            receiver,
+            gap,
+            terminal,
+            closing,
+            after,
+        }
+    }
+}
+
+impl Subscription<Arc<BufferedEvent>> {
+    /// Capture replay entries without copying their payloads.
+    pub async fn new_shared_with_epoch(
         session: &crate::host::HostSession,
         after: Option<u64>,
         expected_epoch: Option<uuid::Uuid>,
@@ -200,6 +260,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_subscriptions_release_evicted_events_on_poll_and_disconnect() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (session, events) = crate::host::HostSession::test_connection(writer, 8);
+        let payload = json!({"type":"tool_execution_end","result":"x".repeat(64 * 1024)});
+        events.send_projected(payload.clone()).await;
+        let first = Subscription::new_shared_with_epoch(&session, Some(0), None).await;
+        let second = Subscription::new_shared_with_epoch(&session, Some(0), None).await;
+        assert!(Arc::ptr_eq(&first.replay[0], &second.replay[0]));
+        let retained = Arc::downgrade(&first.replay[0]);
+
+        for _ in 0..512 {
+            events
+                .send_projected(json!({"type":"session_entry_committed"}))
+                .await;
+        }
+        assert_eq!(retained.strong_count(), 2);
+
+        let mut stream = std::pin::pin!(shared_replay_stream(
+            first.replay,
+            first.receiver,
+            first.after,
+            first.terminal,
+        ));
+        let remaining = shared_replay_stream(
+            second.replay,
+            second.receiver,
+            second.after,
+            second.terminal,
+        );
+        assert!(matches!(stream.next().await, Some(StreamItem::Event(event))
+            if event.seq == 1 && event.value == payload));
+        assert_eq!(retained.strong_count(), 1);
+        drop(remaining);
+        assert!(retained.upgrade().is_none());
+    }
+
+    #[tokio::test]
     async fn a_cursor_from_an_older_host_does_not_hide_new_live_events() {
         let (writer, _peer) = tokio::io::duplex(1024);
         let (session, events) = crate::host::HostSession::test_connection(writer, 8);
@@ -207,6 +304,8 @@ mod tests {
 
         // A prior host instance could have published more events than this one.
         let subscription = Subscription::new(&session, Some(10)).await;
+        let shared = Subscription::new_shared_with_epoch(&session, Some(10), None).await;
+        assert!(shared.gap && shared.replay.is_empty());
         assert!(subscription.gap);
         assert!(subscription.replay.is_empty());
         events.send_projected(json!({"type":"message_end"})).await;
@@ -220,6 +319,17 @@ mod tests {
         let next = tokio::time::timeout(Duration::from_millis(100), stream.next())
             .await
             .expect("the stale cursor hid a new live event");
+        assert!(matches!(next, Some(StreamItem::Event(event)) if event.seq == 2));
+
+        let mut stream = std::pin::pin!(shared_replay_stream(
+            shared.replay,
+            shared.receiver,
+            shared.after,
+            shared.terminal,
+        ));
+        let next = tokio::time::timeout(Duration::from_millis(100), stream.next())
+            .await
+            .expect("the stale cursor hid a new shared live event");
         assert!(matches!(next, Some(StreamItem::Event(event)) if event.seq == 2));
     }
 }
