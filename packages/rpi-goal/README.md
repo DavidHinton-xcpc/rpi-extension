@@ -1,9 +1,13 @@
 # rpi-goal
 
+[简体中文](README.zh-CN.md)
+
 Goal mode for the `rpi` Rust agent. Give the agent one session-scoped objective
 and it keeps working after every settled run — until the work is complete, the
 goal is blocked, it is waiting for an external event, or a budget/safety limit
 stops it.
+
+Use `/goal status` to inspect the active objective and its budget. Set `/goal turns <N>`, `/goal time <duration>` or `/goal tokens <N>` when the work needs a finite budget.
 
 ```text
 /goal Ship the release, then open the PR
@@ -57,7 +61,7 @@ default limits exist because of that; they are not a dollar-cost cap.
 /goal start <objective>    explicit start (--notes "...", --tokens 100k)
 /goal                       show status
 /goal status                show status
-/goal pause                 stop automatic work after the current run
+/goal pause                 pause continuation and abort the active run on supported hosts
 /goal resume                resume a paused, blocked, or limited goal
 /goal stop                  complete and archive (aliases: done, complete)
 /goal clear                 drop the goal and any legacy project file

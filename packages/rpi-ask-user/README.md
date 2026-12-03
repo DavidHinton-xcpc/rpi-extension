@@ -1,11 +1,11 @@
 # rpi-ask-user
 
+[简体中文](README.zh-CN.md)
+
 Interactive questions for workflows that need an explicit user decision.
 
-The ABI v2 `ask_user` tool normalizes the native Pi shape (`question`,
-`context`, option objects, `allowMultiple`, `allowFreeform`, `allowComment`,
-`displayMode`, `timeout`, and `suggest`) as well as the older `questions[]`
-alias. Each question keeps a stable `id`, optional `header`, context, and
+The ABI v2 `ask_user` tool accepts a single question or a sequential batch in
+`questions[]`. Each question keeps a stable `id`, optional `header`, context, and
 option descriptions.
 
 When the host exposes the rpi UI runtime action, the tool sends a unique
@@ -30,6 +30,12 @@ also available for hosts that expose the native command selector directly:
 ```text
 /ask_user {"question":"Which target?","options":["Linux","Windows"]}
 ```
+
+The command accepts plain question text or JSON. It renders only the first
+question from a batch and reports the submitted value in a command message.
+Use the tool for sequential dialogs and structured `details.answers`. Each tool
+question gets its own deadline when its dialog opens. A timeout ends the batch
+with an error, so earlier answers are unavailable in a completed tool result.
 
 ## Arguments and defaults
 
@@ -115,7 +121,7 @@ JSON text; arrays are not nested choice groups. Prefer canonical strings or
 `{title, description}` objects; these legacy forms are not advertised in the
 model-facing schema.
 
-Install the published package with:
+Install the published package with this command.
 
 ```text
 rpi install rpi-ask-user

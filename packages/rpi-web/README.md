@@ -1,12 +1,33 @@
 # rpi-web
 
-**Android client:** [`android/`](android/) is the Kotlin/system-WebView app alongside `frontend/`, with independent Gradle tests, fixed-signature release APK builds and an Android-only Actions workflow. It connects to an existing HTTPS node; it is not a native chat UI or a bundled backend. See its README for downloads/builds, signing migration and emulator verification limits.
+[简体中文](README.zh-CN.md)
 
-rpi-web is a browser workspace for the native `rpi` coding agent. It provides a project and session sidebar, streaming conversations, tool interactions, Markdown rendering, file previews, and Git diffs. Tool cards show elapsed execution time while commands run and keep the final duration after completion, reload, and service restart. The interface supports English and Simplified Chinese, with light and dark themes. **Settings → Appearance → System / 设置 → 外观 → 随系统** follows OS day/night changes immediately without reloading chat or clearing drafts; new users default to System. Existing explicit light/dark preferences remain unchanged. The sidebar logo also shows the running build as a small `vX.Y.Z` pill. It prefers the `version` reported by `GET /api/v1/capabilities` — the service that is actually running — and falls back to the version baked into the bundle at build time, so a stale dev server or an older host still renders something truthful. A second pill reports the native host version from the same response: `GET /api/v1/capabilities` probes the configured `rpi` binary with `--version` once per service process (bounded timeout, cached, warmed at startup), so `host 0.26.1` answers "is the binary I am talking to current?" next to the extension version. Older services, a missing binary and a non-version banner all omit the field, and the sidebar then shows the build pill alone. Language, appearance, tool names and the manual chat refresh live in **Settings**; the sidebar footer has a single Settings entry, and the setup no longer shows a fake account identity or a refresh icon.
+rpi-web is a browser workspace for the native `rpi` agent. Open projects and
+sessions, stream conversations, answer tool prompts and inspect files or Git
+diffs. The service runs the native agent where the project files and model
+credentials are available.
+
+- [Install and start Web](#installation) with `rpi --webserver` or the `rpi-web`
+  executable. For repeated launches, [save settings in `.rpi/web.json`](#recommended-save-startup-settings-in-rpi).
+- [Start a conversation](#first-conversation), [configure composer readouts](#composer-footer-and-runtime-details)
+  or [preview project files](#message-links-and-branding).
+- For deployments, see [LAN and server access](#lan-and-server-access),
+  [persistence](#persistence-and-upgrades) and the [API reference](#development-and-api-reference).
+  The [Android client](android/README.md) connects to an existing HTTPS node.
+
+The interface supports English and Simplified Chinese. **Settings → Appearance →
+System** follows OS day/night changes immediately. The sidebar shows the running
+Web version from `GET /api/v1/capabilities`, with the bundle version as a
+fallback. It also shows the configured native host's version when the backend
+can read it. Language, appearance, tool names and manual chat refresh are in
+**Settings**.
 
 The sidebar keeps one entry point per action: **New session**, **Search chats / 搜索会话** (Ctrl / Cmd + K, matching session titles, project names and tags across projects) and **Recent chats / 最近会话**, an inline list capped at **ten** rows that the heading collapses and restores with one click (kept inline because a floating copy duplicated the tree row for row). Running, starting and answer-blocked sessions pin to the top of that list so live work is never pushed below finished chats by the completed-turn order. Archived sessions are a filter on the same project tree. Hidden row actions (`+`, `…`) keep `pointer-events: none` while invisible and reveal on hover or `:focus-visible`, so a click can no longer pin or trigger a control that is not visible.
 
-The right-hand rail is one exclusive panel: **Execution trace**, **Project files**, or **Runtime and context**. Runtime and context holds runtime settings plus the read-only diagnostics (resources, queue, history, provider auth and statistics) that used to be a separate inspector; it is reachable from the **details** jump in the composer and from the runtime entry at the top of the model menu. The composer keeps cache hit and context always visible and drops the always-on Shift+Enter tutorial. **Message search / 搜索消息** remains available with Ctrl / Cmd + F. The right-side project files/changes panel starts collapsed at every screen width, including after a page reload; use the toolbar's **Toggle project files / 切换项目文件面板** button to open or close it when needed.
+Open **Project files** or **Execution trace** from the chat toolbar. The files
+panel starts closed on desktop and mobile. **Message search / 搜索消息** is
+available with Ctrl / Cmd + F. Open runtime details from the composer or model
+menu.
 
 Session lists on desktop and mobile show **Interrupted / 异常中断** for reported errors or failed runs, and **Needs resume / 待恢复** when the latest settlement explicitly reports a pending resume. Running/starting/input-waiting sessions suppress older failure markers; normal stops and declined operations are not labeled as abnormal. Successful completion clears the marker when the refreshed summary clears the error. This uses existing session-list metadata only, with no per-session history scan or extra RPC requests. It does **not** detect every offline crash: if a host restart leaves only an offline registry entry without error/settlement evidence, the UI does not invent a persisted interruption status.
 
@@ -227,7 +248,46 @@ performed. See [qualification](../../docs/codemode-full-parity-matrix.md#current
 
 ## Message links and branding
 
-Project-contained Markdown file links and explicit inline-code paths such as `src/main.ts:2` open an authenticated, read-only code preview on click. Inline code links only when it names a real directory and file, so a bare filename (`message-links.spec.ts`) or a git ref (`origin/main`) stays plain code instead of being joined onto the project root and failing to open; an openable inline path is underlined while code that cannot be opened keeps the neutral chip, so the affordance matches what a click does. A path the project does not contain literally is resolved once, for every previewable kind (source, Markdown, PDF, sheets): the dialog first looks for the exact `dir/file` suffix, then for the file name alone, and reports the corrected location. Linked worktrees are searched too (`/projects/{id}/files?root=…`), so a file that only exists in a `git worktree` checkout opens from that checkout and the dialog names it; one match opens silently, several become a bounded list labelled by checkout (project root first), and none keeps the explicit error. A link that guessed the wrong directory therefore never dead-ends. Anything that still cannot be previewed offers **Download / 下载到本地**: `GET /api/v1/projects/{id}/download` returns any regular project file as `application/octet-stream` with `Content-Disposition: attachment` and `nosniff` (same browsable boundary and 40 MiB cap), so the browser saves it instead of rendering it. When the host has neither route, the dialog says so and offers a local copy instead, so PDFs and sheets stay previewable without a backend upgrade. Relative paths and project-contained absolute Windows/Unix paths support `:12` and `#L12-L20` line references. The preview highlights source and target lines, shows the absolute local path and keeps copy, view, fullscreen and close in one compact icon strip instead of a row of labelled buttons. Markdown files (`*.md`, `.markdown`, `.mdx`) open in a rendered reading view with the existing chat Markdown renderer; the icon strip toggles **View source / 查看源码** back to the numbered source, and a `:12` or `#L12-L20` deep link starts in source so the target lines stay visible. The dialog is addressable: opening it writes `file`, `root` (linked worktree) and `line`/`endLine` to the URL with `replaceState`, a resolved candidate or worktree replaces the guessed path, reloading `?file=…` reopens the preview, and closing it clears those parameters again. Stacked previews (a link inside a rendered file) each own the URL in turn: closing the inner one restores the outer file, and Escape closes only the top dialog. Links and images inside a rendered file resolve against **that file's directory** and worktree — `sub/next.md` in `docs/notes.md` opens `docs/sub/next.md`, `../README.md` opens the checkout's README — while a reference that climbs out of the checkout is refused like the server boundary; chat messages have no base and keep project-root resolution. HTML files (`*.html`, `.htm`) open in the same dialog as a rendered page inside a `sandbox="allow-scripts"` frame without `allow-same-origin`: inline scripts and styles still render, but the opaque origin cannot read session cookies, drafts or the workspace API, and top-navigation, popups, forms and downloads stay blocked. The icon strip toggles back to the numbered source (a `:12`/`#L12-L20` deep link starts there), and a note appears when the document contains scripts. Project-relative subresources are not rewritten, so only inline, `data:` or absolute URLs resolve inside the frame. **Fullscreen / 全屏查看** expands the dialog to the viewport. Retry and Escape/Close restore focus, and stale reads are aborted on close or project/session navigation. **Copy path** copies the absolute path shown in the dialog, joined from the server's `Project.path` with that root's own separator (Windows vs Unix is determined by the server, not the browser); line suffixes remain display-only. If the root is a shape the client cannot join unambiguously (for example a stripped verbatim UNC prefix), the dialog falls back to the project-relative path and disables **Copy path**. **Copy relative path** keeps the project-relative form used in agent messages. PDF and Office files reuse the same click-to-open affordance. The client fetches a PDF from `/api/v1/projects/{id}/document` and opens the resulting blob in the browser's viewer; `.xlsx` workbooks are parsed in the page with SheetJS, loaded on demand as its own chunk so opening a chat never pays for it. Every sheet gets a tab (first eight), numbers and dates keep their number formats, and each sheet renders as a read-only table with row numbers and a sticky header column; 200 rows × 40 columns, cells capped at 200 characters, with an explicit truncation note. Bytes still come from the bounded document route, or from a local file the user picks when the host has no such route. Word, PowerPoint, legacy `.xls`/`.doc`/`.ppt` binaries cannot be rendered in the browser, so the dialog names the file and offers a download for a desktop app. That route is extension-whitelisted, limited to 40 MiB, checks the file signature against the extension, and fails with `415` for anything else; an older backend without the route falls back to the text read and its explicit message. It reuses the bounded project file API and the same sensitive-file and symlink boundaries; no file is read before a click. Fenced code is not linkified. HTTP(S) links open a separate browser tab with `noopener noreferrer`; unsafe schemes, traversal, UNC paths and files outside the project stay inert.
+From the chat toolbar, open **Project files** and select a file to read its
+source or switch to **Changes** to inspect a Git diff. In a `.md`, `.markdown`
+or `.mdx` source tab, select **Rendered view / 预览排版** to open the same
+read-only Markdown preview used by message links. Use **View source** in the
+preview to return to numbered source. Rendered links and images resolve from
+the Markdown file's directory in its checkout.
+
+Message file links and inline paths such as `src/main.ts:2` open a read-only
+preview through the project API. Use a Markdown link for a file in the project
+root. Inline paths require a directory and filename. Line references such as
+`:12` or `#L12-L20` open numbered source with the target lines highlighted.
+Fenced code stays plain, and external HTTP(S) links open in a separate tab.
+
+When a path without an explicit worktree returns 404, the preview searches the
+project and its linked worktrees within a 64-directory budget. Exact path
+suffix matches take priority across the search. The filename alone is used
+when no exact match is found. A single result opens directly, multiple results
+show up to eight choices, and an unsuccessful lookup leaves the read error.
+
+The dialog records `file`, `root`, `line` and `endLine` in the URL as applicable.
+Reloading the link reopens the selected file. In a stack of previews, Escape
+closes the top one and restores the outer link. The dialog provides fullscreen,
+relative-path copying and absolute-path copying when the server path can be
+joined safely. Close or navigate away to cancel pending reads.
+
+- Markdown previews use the chat renderer. Relative links and images use the
+  file's checkout and directory. Links in chat resolve from the project root.
+- HTML previews run in a sandboxed frame with an opaque origin. Inline scripts
+  can run within the frame. Project-relative subresources retain their original
+  URLs, and the frame blocks access to workspace data, forms, popups, downloads
+  and top-level navigation.
+- The browser opens PDFs in its viewer. The `.xlsx` preview shows up to eight
+  sheets, 200 rows and 40 columns, with a 200-character limit per cell. Word,
+  PowerPoint and legacy spreadsheet files can be downloaded for a desktop app.
+  If document streaming is unavailable, use **Preview a local copy** for PDFs
+  and `.xlsx` files you already have.
+- Use **Download / 下载到本地** when the preview cannot display a file. The
+  project download route streams eligible files as attachments up to 40 MiB.
+  Document reads enforce their own format and signature checks. Both routes
+  enforce project and worktree containment and sensitive-path restrictions.
 
 Workspace/login branding and browser icons use a locally bundled light variant of the rpi three-column mark. The question timeline uses a 15px step on desktop and phones, retaining ten visible question nodes, keyboard navigation and existing rail widths.
 
@@ -291,14 +351,12 @@ and install once more; reinstalling over the old entry keeps the stale icon.
 
 ## Installation
 
-This guide uses the **rpi 0.7.0** native host. Web shares one implementation between a native extension and a standalone executable.
+Web shares one implementation between a native extension and a standalone executable. Install a compatible native rpi from the [host releases](https://github.com/bigfish1913/pi-rust/releases) before starting Web.
 
 ### Native extension
 
-The latest release supports native extension installation (Web 0.1.1 and earlier are standalone only):
-
 ```bash
-rpi install rpi-web --github pi-rust/rpi-package
+rpi install rpi-web --github pi-rust/rpi-extension
 rpi --webserver=init  # Create project .rpi/web.json once.
 rpi --webserver      # Start from that project directory.
 ```
@@ -311,9 +369,9 @@ rpi --webserver=init
 rpi --webserver
 ```
 
-Run the installation command from the `rpi-package` repository root, then start Web from the project you want to use. The extension includes the complete frontend in its library; it needs no standalone Web executable, Node.js, or separate assets directory. Unless `rpiBin` is explicitly configured, sessions use the same `rpi` executable that loaded the extension. RPC children do not start another Web server. Starting with Web 0.1.7, `--webserver` is the preferred entry point; `--web` remains a compatibility alias, including `=init`, `=help`, and `=CONFIG`. Both names use the same `.rpi/web.json`. Use one name per invocation; different values supplied to both names are rejected.
+Run the `--path` installation command from the repository root. Start Web from the project you want to use. The extension includes the complete frontend in its library; it needs no standalone Web executable, Node.js, or separate assets directory. Unless `rpiBin` is explicitly configured, sessions use the same `rpi` executable that loaded the extension. RPC children do not start another Web server. Starting with Web 0.1.7, `--webserver` is the preferred entry point; `--web` remains a compatibility alias, including `=init`, `=help`, and `=CONFIG`. Both names use the same `.rpi/web.json`. Use one name per invocation; different values supplied to both names are rejected.
 
-Both entry points read the same `.rpi/web.json`. Use `rpi --webserver=/absolute/path/to/web.json` to select an explicit file, and `rpi --webserver=help` for help. Keep the host process running; Ctrl+C stops Web, closes streams and session children, and releases the listener. Saved transcripts remain available after restart. Choose one service entry point per process: `--webserver` cannot be combined with `--acp`, `--webui`, or `--server`.
+Both entry points read the same `.rpi/web.json`. Use `rpi --webserver=/absolute/path/to/web.json` to select an explicit file, and `rpi --webserver=help` for help. Keep the host process running; Ctrl+C stops Web, closes streams and session children, and releases the listener. Saved transcripts remain available after restart. Choose one service entry point per process. `--webserver` and `--web` conflict with `--acp`, `--mcp`, `--webui` and `--server`.
 
 The host also forwards its own `--port` and `--bind` options to Web, so a one-off override needs no file edit:
 
@@ -348,8 +406,8 @@ After the listener binds successfully, the terminal shows a server status page:
 
 The standalone program remains available for direct execution and container deployments:
 
-1. Download and extract `rpi` for your platform from the [host v0.7.0 release](https://github.com/bigfish1913/pi-rust/releases/tag/v0.7.0).
-2. Download and extract `rpi-web` from the [Web releases](https://github.com/pi-rust/rpi-package/releases?q=rpi-web-v). Builds are available for Windows x64, Linux GNU x64 / ARM64, Linux musl x64, and macOS Intel / Apple Silicon.
+1. Download and extract a compatible `rpi` for your platform from the [host releases](https://github.com/bigfish1913/pi-rust/releases).
+2. Download and extract the `rpi-web-standalone-*` archive from the [Web releases](https://github.com/pi-rust/rpi-extension/releases?q=rpi-web-v). Builds are available for Windows x64, Linux GNU x64 / ARM64, Linux musl x64, and macOS Intel / Apple Silicon.
 3. The archive includes a complete `assets/` directory for external frontend overrides. Place the host executable alongside the Web executable, or select it with an absolute `--rpi-bin` path. The release's `rpi-web-release.json` contains checksums.
 
 The musl extension requires a musl `rpi` host; GNU and musl libraries are not interchangeable. The musl standalone program and extension use the dynamic musl runtime (and `libgcc_s`), rather than a fully static executable. On Alpine, install `libgcc`. Release CI builds both entrypoints with a native musl Rust compiler, tests the packages, loads the extension with a musl `dlopen` fixture, and checks the standalone HTTP listener before publishing. The CDN mirror includes both standalone archives and installable extension archives with their manifests.
@@ -483,6 +541,24 @@ rpi-web --project /work/project-a --add-project /work/project-b --add-project /w
 ```
 
 Sessions are grouped by project. New sessions use the selected project as the tools' working directory; forks and clones retain their source project. Session menus support rename, tags, pin, archive, and restore. Archiving retains history and does not cancel a running task. Sidebar search filters project names, session titles, tags, and ids; tag and status selectors provide narrower views.
+
+### Composer footer and runtime details
+
+Expand **Settings → Footer readouts / 底部指标显示** to toggle **Cache hit**,
+**Context** and **Session work**. The browser remembers the selection and keeps
+the **details / 明细** button available even when every readout is hidden.
+
+Context shows estimated tokens used and the model window. Web refreshes the
+native estimate with a `get_state` read after each assistant `message_end`.
+Cache hit uses usage from the completed message. A later settlement refresh
+takes precedence over an in-flight message refresh. When the host omits the
+estimate, Web can use the latest assistant message's usage with a known model
+window.
+
+Open **details** for usage, model settings and the embedded execution trace.
+Expand the diagnostics sections to see resources, queue and operation counts.
+Use the actions on eligible message rows to rewind or fork where the host
+supports the corresponding operation.
 
 ### Read aloud
 
@@ -625,7 +701,7 @@ deadline. When the support probe fails, Web retries it on the next check.
 | Symptom | What to check |
 | --- | --- |
 | Cannot start `rpi` | Check `rpi --version` and set an absolute `--rpi-bin` path |
-| `rpi --webserver` opens terminal chat instead of the server | Install the Web extension with `rpi install rpi-web --github pi-rust/rpi-package`, then restart rpi. Check that Web 0.1.7 or newer is installed for `--webserver`; older extensions use `--web`. |
+| `rpi --webserver` opens terminal chat instead of the server | Install the Web extension with `rpi install rpi-web --github pi-rust/rpi-extension`, then restart rpi. Check that Web 0.1.7 or newer is installed for `--webserver`; older extensions use `--web`. |
 | Blank page or JS / CSS 404 | Check that `--assets` contains `index.html` and the nested `assets/` directory; update the complete frontend bundle and refresh |
 | LAN access rejected | Check the bind address, port connectivity, and the Host / port entries in `RPI_WEB_ALLOWED_HOSTS` |
 | Login succeeds but model calls fail | Configure model authorization separately from the Web password; check the service user's credentials and selected model |
@@ -639,7 +715,7 @@ The following sections cover protocol details, persistence, and frontend develop
 
 ### Run from source
 
-From the `rpi-package` repository root, with a native host already installed or built:
+From the repository root, with a native host already installed or built:
 
 ```bash
 cargo run --locked -p rpi-web -- --project /path/to/project --rpi-bin /path/to/rpi --assets packages/rpi-web/assets --port 3030

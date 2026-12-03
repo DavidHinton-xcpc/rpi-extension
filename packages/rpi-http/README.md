@@ -1,74 +1,63 @@
 # rpi-http
 
-Native `rpi-plugin-sdk` extension entry point for the API-only HTTP/SSE service.
-The cdylib registers `rpi --http`; the `rpi-http-service` executable uses the same
-configuration and server. All HTTP behavior lives in the
-[`rpi-httpcore`](../rpi-httpcore/README.md) library; this crate only adapts the
-plugin ABI. It contains no frontend, no project/workspace owner, no independent
-node runtime and no Work component/UI protocol.
+[简体中文](README.zh-CN.md)
+
+Start the API-only HTTP/SSE service with the `rpi --http` extension or the
+`rpi-http-service` executable. Both use the configuration and router from
+[`rpi-httpcore`](../rpi-httpcore/README.md). See [startup](#usage),
+[session ownership](#session-boundary) and the
+[HTTP client contract](../rpi-httpcore/README.md#authentication-and-compatibility).
 
 ## Usage
 
 ```bash
+rpi install rpi-http
 rpi --http --bind 127.0.0.1 --port 3030
-rpi --http=/path/to/http.json
+rpi --http=/path/to/http.json --port 3031
 rpi --http=help
 ```
 
-`--http` starts the `rpi-httpcore` standalone contract: `/api/v1`, SSE, cookies,
-Host/Origin checks and listener lifecycle. Optional `--bind`/`--port` override
-the JSON configuration. Authentication comes from `RPI_HTTP_PASSWORD` (or the
-legacy `RPI_WEB_PASSWORD`), and allowed Host authorities from
-`RPI_HTTP_ALLOWED_HOSTS`; this extension does not add a second authentication or
-binding layer. See [rpi-httpcore](../rpi-httpcore/README.md) for the complete server,
-configuration file, endpoint and security contract.
+The service exposes `/api/v1` and SSE with the shared cookie authentication and
+Host/Origin checks. Set `RPI_HTTP_PASSWORD` for access authentication and
+`RPI_HTTP_ALLOWED_HOSTS` for allowed Host authorities. The corresponding legacy
+`RPI_WEB_*` variables serve as fallbacks. See the
+[rpi-httpcore configuration reference](../rpi-httpcore/README.md#standalone-service).
 
-`rpi --http` conflicts with `--webserver`, `--web`, `--server`, `--webui` and
-`--acp`, because each of those owns a service lifecycle of its own.
+`--http=CONFIG` loads the selected JSON file. Relative JSON paths resolve from
+that file, and the plugin forwards the host's `--bind` and `--port` flags as
+listener overrides. With `--port 0`, use the address printed after binding.
+Choose one service mode per process. `--http` conflicts with `--webserver`,
+`--web`, `--server`, `--webui`, `--acp` and `--mcp`.
 
-The standalone binary is the same API-only service without the plugin host:
+Run the standalone binary directly or use Cargo from this checkout.
 
 ```bash
 rpi-http-service --project /path/to/project --rpi-bin /path/to/rpi --port 3030
+cargo run --locked -p rpi-http --bin rpi-http-service -- --config /path/to/http.json
 ```
 
 ## Lifecycle and ABI
 
-The extension uses the existing rpi plugin ABI only:
+The extension maps host lifecycle events to the service.
 
-- it declares `{"ownsStdio":true}` and does not request `requiresAgent:false`;
-  normal rpi model configuration is still required, exactly as for the existing
-  `--webserver` entry point;
-- `SessionStart` starts the service on a dedicated runtime, `SessionShutdown`
-  signals it to stop and joins the worker, and service exit is reported through the
-  existing `StdioLifecycle` action;
-- the native child host defaults to the running `rpi` executable. No synthetic
-  credential, private control channel or extra stdin protocol is introduced.
+- The plugin declares `{"ownsStdio":true}` and requires normal rpi model
+  configuration.
+- `SessionStart` starts the service on a dedicated runtime. `SessionShutdown`
+  signals it to stop and joins the worker. `StdioLifecycle` reports its exit code.
+- The native child host defaults to the running `rpi` executable.
 
 ## Session boundary
 
-The plugin starts one `rpi-extcore::service::Service` inside the process that
-loaded the plugin, but that service owns its own live session registry and native
-children. It does **not** attach to, share or take over the Agent session that
-loaded the extension: the Agent session and the HTTP service do not share
-in-memory runs, dialogs or event streams merely because they live in the same
-process. One service instance owns each live registry, and one writer per
-registry file is still required. Sharing live sessions across processes would
-require clients to connect to a single service instance; it is not provided by
-this extension.
+The HTTP service owns its live session registry and native children. The
+Agent session that loaded the plugin has independent runs, dialogs and events.
+Point clients that need shared live sessions at the same service instance and
+keep a single writer per registry file.
 
 ## Distribution
 
-The crate is published as `rpi-http` 0.2.0 because crates.io already holds
-`rpi-http` 0.1.x from the former library crate, which is now `rpi-httpcore`. The
-plugin ABI, the `rpi --http` flags and the `/api/v1` contract are unchanged; only
-the crate name, the installed cdylib file name and the install command moved from
-`rpi install rpi-http-extension` to `rpi install rpi-http`.
-
-The package keeps the workspace repository identity and the standard prebuilt
-extension metadata (`package.metadata.rpi.prebuilt`) for the supported platforms.
-It is published as an ordinary rpi prebuilt extension; no Work UI or native
-component bundle is required.
+Install the `rpi-http` 0.2.x plugin with `rpi install rpi-http`. The 0.1.x crate
+name belonged to the library now published as `rpi-httpcore`. Supported prebuilt
+targets are listed in [Cargo.toml](Cargo.toml).
 
 ## Verification
 

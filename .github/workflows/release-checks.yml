@@ -8,6 +8,7 @@ on:
       - '.github/workflows/release-*.yml'
       - 'catalog/packages.json'
       - 'Cargo.toml'
+      - 'packages/*/Cargo.toml'
       - 'tools/build-musl.sh'
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - '.github/workflows/release-*.yml'
       - 'catalog/packages.json'
       - 'Cargo.toml'
+      - 'packages/*/Cargo.toml'
       - 'tools/build-musl.sh'
   workflow_dispatch:
 

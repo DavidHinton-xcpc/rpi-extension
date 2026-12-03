@@ -1,5 +1,7 @@
 # rpi-voice
 
+[简体中文](README.zh-CN.md)
+
 Hands-free voice conversation for the rpi Rust agent — assistant replies can be
 spoken aloud (TTS), and you can talk to the agent instead of typing (STT).
 Auto-TTS is opt-in and starts disabled.
@@ -14,9 +16,9 @@ voice is layered on top.
   (free, no API key) and played through the default output device. Replies are
   queued on one worker thread, so a multi-message turn is spoken in order
   rather than dropped while audio is playing.
-- **Voice input** — `/voice` records the microphone, stops automatically after a
-  short trailing silence, transcribes with a Whisper-compatible API, and injects
-  the text into the conversation as a user message.
+- **Voice input** — `/voice` records the microphone, stops after trailing
+  silence, and transcribes with local SenseVoice or an OpenAI-compatible API.
+  The default output is an editable draft.
 - **Push-to-talk** — `/voice ptt` dedicates a key (default space) to talking:
   hold it and the footer counts down, then becomes a live mic level meter
   (`🎤 listening █████░░░ 1.1s`); release and the utterance is transcribed and
@@ -72,9 +74,9 @@ as normal voice mode. No separate pet package or API key is needed.
 | `/voice` | Record → transcribe → editable draft in the input box |
 | `/voice auto [on\|off]` | Continuous conversation: reply, then listen again |
 | `/voice on` / `/voice off` | Enable / disable auto-TTS of replies |
-| `/voice ptt [on|off]` | Push-to-talk: hold the key, release to deliver |
+| `/voice ptt [on\|off]` | Enable push-to-talk and reply playback. Release the key to deliver the recording. |
 | `/voice stop` | Stop the reply that is being read aloud |
-| `/voice output [draft|send]` | Where a transcription goes (default `draft`) |
+| `/voice output [draft\|send]` | Select the transcription destination. The default is `draft`. |
 | `/voice status` | Auto-TTS state, current voice, recording/playing, STT key |
 | `/voice set <name>` | Set the TTS voice for this session |
 | `/voice model` | Show STT engine + local model status |
@@ -121,10 +123,16 @@ Select another backend with `RPI_STT_ENGINE`:
 | `RPI_STT_ENGINE` | Behaviour |
 | --- | --- |
 | `local` (default) | Use the embedded engine and download missing model files automatically |
-| `auto` | Use local SenseVoice when available; fall back to the API if unavailable |
+| `auto` | Try to prepare the local model and use the API if model preparation fails |
 | `api` | Force the OpenAI-compatible endpoint |
 
-#### Embedded offline model — SenseVoice (recommended)
+API-only builds use the configured transcription endpoint for every recording.
+`/voice model` reports the selected engine, compiled model support, and the
+local model's download and load state. API transcription sends a WAV recording
+to the configured endpoint. Speech playback sends the prepared reply text to
+Microsoft even when transcription is local. [TTS client](../rpi-tts/README.md)
+
+#### Embedded offline model — SenseVoice
 
 The default build includes the embedded engine and runs entirely on-device via
 [the official sherpa-onnx Rust bindings](https://crates.io/crates/sherpa-onnx) + **SenseVoice** (中文/英/日/韩/粤,
@@ -246,9 +254,9 @@ you:  what if I make it synchronous?
    …
 ```
 
-The loop is closed by **playback finishing**, never by a timer: the microphone
-opens only after the speakers go quiet, so the assistant can never transcribe
-its own voice (the classic hands-free echo bug).
+The playback worker hands control back to the listener after it finishes the
+utterance. A typing or push-to-talk interruption invalidates that handoff so the
+worker does not reopen the mic over the new input.
 
 ### Getting out
 
@@ -434,7 +442,14 @@ delivered, so use `/voice` instead.
   `RPI_VOICE_PTT_MAX_MS` cap still stops it.
 - Interrupting on *typing* needs a host that emits `editorChange`; on an older
   host use push-to-talk or `/voice stop` instead.
-- STT needs a reachable OpenAI-compatible endpoint: the hosted API (with a key),
-  a free local server, or the embedded offline engine (`--features local-stt`).
-- Edge TTS is an undocumented Microsoft endpoint; if it changes, synthesis can
-  break and the failure is logged to stderr.
+- Speech synthesis failures appear in the voice footer and `/voice status`.
+  Set `RPI_VOICE_DEBUG=1` to record details in `rpi-voice-debug.log` in the
+  system temporary directory.
+
+## Verification
+
+Run `cargo test --locked -p rpi-voice --no-default-features --lib` from the
+workspace root to check the API-only build, including draft defaults,
+push-to-talk key handling, and playback interruption. The ignored microphone
+probe above needs an input device. The ignored `edge_tts_synthesizes_mp3` test
+contacts Microsoft.

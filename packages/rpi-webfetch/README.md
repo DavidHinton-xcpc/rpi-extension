@@ -1,5 +1,7 @@
 # rpi-webfetch
 
+[简体中文](README.zh-CN.md)
+
 Fetch bounded text from a public HTTP(S) URL. Requires network access; no API
 key, browser session or JavaScript execution is provided.
 
@@ -14,6 +16,15 @@ The top-level object accepts extra properties, including host `__rpi` metadata;
 the tool ignores these. `maxChars` remains optional. Missing values or values not
 readable as unsigned integers use the runtime default; callers should use the
 schema's integer range.
+
+To read the beginning of a public page, pass a URL and a character budget.
+
+```json
+{"url":"https://example.com/","maxChars":2000}
+```
+
+Parse the JSON in `content[0].text` on success. Check `details.error` first,
+then inspect `status` and `skipped` before using `text` as evidence.
 
 ## Results and bounds
 
@@ -33,9 +44,9 @@ schema's integer range.
 - Text is clipped from the beginning to `maxChars`; `truncated` reports whether
   extracted text was longer. No continuation token, pagination or full-page
   completeness guarantee is provided.
-- Fetch errors become readable content plus `details: {error: true, message}`
-  rather than a failed tool step. Handle this result and try another reference
-  when appropriate.
+- Fetch errors complete the step with readable content and
+  `details: {error: true, message}`. Cancellation is checked before the blocking
+  fetch starts. A running DNS lookup or HTTP request continues until it returns.
 
 ## Trust, network checks and side effects
 
@@ -52,7 +63,7 @@ to the connection. These checks are **not a complete SSRF/security boundary**;
 metadata must not promise that every redirect destination or address class is
 blocked. Avoid sensitive/internal targets even when a URL passes validation.
 
-## Metadata tests
+## Verification
 
 `src/lib.rs::tests::registered_schema_contract` parses the schema built by the
 same `tool_schema()` helper used by registration. It checks JSON shape, required

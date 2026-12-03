@@ -1,7 +1,13 @@
 # rpi-mcp-adapter
 
-MCP tools for the RPI Rust extension ABI, with persistent stdio and Streamable
-HTTP connections. The host registers five tools:
+[简体中文](README.zh-CN.md)
+
+Load `rpi-mcp-adapter` into native rpi as an extension to consume MCP tools and
+resources over persistent stdio or Streamable HTTP. For a local build, run
+`cargo build --locked -p rpi-mcp-adapter --lib` and load the resulting library
+with `rpi --extension <path>`. The library is `librpi_mcp_adapter.dylib` on
+macOS, `librpi_mcp_adapter.so` on Linux and `rpi_mcp_adapter.dll` on Windows.
+The host registers five tools:
 
 - `mcp_list`: list configured servers, discover tools, or fetch selected signatures;
 - `mcp_call`: call a known tool directly, preserving text/images and structured results;
@@ -12,20 +18,21 @@ HTTP connections. The host registers five tools:
 
 ## Shared core and compatibility boundary
 
-The reusable connection runtime lives in [`rpi-mcp-core`](../rpi-mcp-core/README.md).
-It owns MCP connections, resource subscriptions, bounded queues, cancellation and
-process-tree cleanup without depending on the plugin SDK or ACP. Its
-`McpRuntime` instances are caller-owned and use explicit scope/cwd context.
+The reusable connection runtime owns MCP connections, resource subscriptions,
+bounded queues, cancellation and process-tree cleanup. Windows process
+containment uses safe SDK helpers. The core exposes a Rust API independent
+of the plugin ABI and ACP. [MCP client runtime](../rpi-mcp-core/README.md)
 
-The adapter owns ABI callbacks and public library helpers.
-Its compatibility facade owns a default core runtime; SDK host/session context,
-active-session fallback, tool-result projection and TurnEnd message formatting
-remain here. The adapter explicitly supplies its existing MCP client identity
-and HTTP User-Agent, rather than adopting the new core crate version.
+Each plugin registration owns a core runtime and its tool workers. The adapter
+resolves host context, projects tool results and formats resource updates at
+`TurnEnd`. It supplies its own MCP client identity and HTTP User-Agent.
 
-This is an extraction of existing stdio/Streamable HTTP behavior, not new OAuth,
-sampling or ACP `mcpServers` integration. Native external-tool registration is a
-separate interface and is not connected by this package change.
+Rust helpers such as `discover_from_config` and `call_from_config` use a
+separate process-wide compatibility runtime. `shutdown_connections()` on the
+facade drains that runtime. Embedders can construct their own `McpRuntime` and
+pass an explicit `CoreRequestContext` for independent ownership. ACP’s
+`mcpServers` support uses the typed core APIs through `rpi-extcore`.
+[Session-owned MCP tools](../../docs/architecture/extension-core.md#session-owned-mcp-tools-integration)
 
 ## Model-facing tool contract
 
@@ -214,10 +221,10 @@ stays adjacent to its `toolResult`s.
 
 Updates are queued **per session scope**, not globally: only updates produced
 under the session the host is currently serving are injected, and a session
-switch drops the rest. The active session comes from the SDK environment, with
-the latest tool call's `__rpi.sessionId` as a fallback for older embedders. Otherwise
-switching sessions would leak one session's resource contents into another's
-context. Closing a connection or unsubscribing a URI drops its queued updates
+switch drops the rest. At delivery time the adapter asks the host for its current execution context.
+On legacy registrations where that action fails, it checks the SDK session
+environment, then falls back to the last observed tool scope when the
+environment value is absent. Closing a connection or unsubscribing a URI drops its queued updates
 and prevents reads from that subscription lifetime from enqueueing late results.
 Subscribing again starts a new lifetime, so an older read cannot reach it.
 It also drops content already queued by the old lifetime. Repeating `subscribe`
@@ -264,8 +271,9 @@ connection's catalog for up to 30 seconds. The stdio reader and HTTP SSE
 responses invalidate it when they receive a `notifications/tools/list_changed`
 notification. Replaced and closed connections discard their catalogs.
 `mcp_list` with `action: "close"` releases an individual connection. Session shutdown
-releases all connections in the extension instance. The host's reload flow must
-finish old extension shutdown handlers before unloading DLLs.
+stops and joins the registration’s workers and drains its connections. Hosts
+with plugin lifecycle callbacks stop admission at the begin callback and
+complete cleanup before releasing the registration at finish.
 
 The ABI executes on a background worker; `poll` is nonblocking. Cancellation and
 per-request deadlines cover stdin writes, stdout reads, connection lock waits and
@@ -317,7 +325,10 @@ cargo test --locked -p rpi-mcp-adapter registered_schemas
 ```
 
 The registration integration test exercises compact discovery, argument checks,
-denial before spawn, and probe isolation through the plugin callbacks.
+denial before spawn, and probe isolation through the plugin callbacks. It also
+checks that separate registrations using the same session ID have independent
+connections, event delivery and cleanup. [Registration fixtures](tests/registration_isolation.rs)
+· [Resource delivery fixtures](tests/resource_delivery.rs)
 For runtime changes, run `cargo test -p rpi-mcp-adapter` and
 `cargo clippy -p rpi-mcp-adapter --all-targets -- -D warnings`.
 Tests exercise persistent processes, pagination, blocked writes, cancellation,

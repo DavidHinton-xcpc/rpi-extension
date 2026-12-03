@@ -1,11 +1,15 @@
 # rpi-node
 
+[简体中文](README.zh-CN.md)
+
 Native extension for `rpi --node` and Rust library for node lifecycle and discovery.
 
 ## Usage
 
-Install a plugin-enabled release with `rpi install rpi-node`. To run a local
+Install the plugin-enabled release with
+`rpi install rpi-node --github pi-rust/rpi-extension`. To run a local default
 build, pass its shared library with `rpi --extension <library> --node`.
+[Package catalog](../../catalog/packages.json)
 
 ```sh
 rpi --node
@@ -16,7 +20,8 @@ rpi --node=help
 The built-in discovery node emits one validated `node_ready` JSONL frame on
 stdout and runs until piped stdin closes or the host stops. In a terminal, use
 Ctrl+C to stop. Diagnostics go to stderr.
-Its manifest advertises stdio discovery with an empty capability list.
+Its manifest advertises stdio discovery with an empty capability list. This
+mode reports readiness and discards stdin input while waiting for EOF.
 Each discovery start generates a fresh owner epoch and reuses the node ID stored in
 `~/.rpi/agent/node/identity.json`. The identity must be a regular JSON file of
 at most 4 KiB. Set `RPI_CODING_AGENT_DIR` to an absolute path to choose another
@@ -32,7 +37,9 @@ launcher sends a single 64-character hexadecimal control token followed by a
 newline on piped stdin and keeps the pipe open for the service lifetime.
 `rpi-node` starts the executable with `--rpi-node-service` and passes the token
 through a private stdin pipe. When it observes launcher EOF during handoff, it
-cancels startup before launching the executable.
+cancels startup before launching the executable. The supervisor allows up to
+five seconds to receive the launcher token and up to 25 seconds to receive
+the executable's ready frame.
 
 The supervisor writes a `node_service` frame with protocol `rpi-node` and
 version `1` after handing off the token. The service writes one `node_ready`
@@ -51,13 +58,23 @@ loopback interface.
 
 ## Rust API
 
-The Rust library exposes `NodeHost`, `NodeIdentityStore`, bounded ready-frame
-encoding and decoding, protocol adapter registration, and discovery providers.
-Implement `NodeExtension` and `NodeInstance` to supply domain behavior. Keep
-one `NodeHost` per node and pass its instance to the required protocol adapters.
-Use `default-features = false` for library-only builds. When building several
-plugins together, Cargo can unify the `plugin` feature across their dependencies.
-Other plugins that only need discovery can depend directly on `rpi-node-discovery`.
+For an embedded node, implement `NodeExtension` and `NodeInstance` to supply
+domain behavior. Start one `NodeHost` for the node with `start` or
+`start_with_adapters` so its protocol adapters share the same instance and
+owner epoch. Startup validates identity and manifest and shuts down an
+instance whose capabilities differ from the manifest. `query` and `mutate`
+validate requests and responses, and `subscribe` checks the cursor against the
+current owner. Call `shutdown().await` to release the instance's resources.
+
+`ready_line()` encodes the bounded stdio bootstrap frame. `discovery()` builds
+the validated document from the bindings the caller wants to advertise. The
+HTTP adapter owns the listener and HTTP policy, and the caller retains the
+mDNS advertisement for the listener's lifetime. [Node architecture](../../docs/architecture/node-core.md) · [Host implementation](src/lib.rs)
+
+Use `default-features = false` in a dependency for library-only builds. When
+building several plugins together, Cargo can unify the `plugin` feature across
+their dependencies. Callers that only need LAN discovery can depend directly
+on `rpi-node-discovery`. [Discovery crate](../rpi-node-discovery/README.md)
 
 ## LAN discovery for Rust callers
 
@@ -78,11 +95,10 @@ let _advertisement = mdns.publish_http(&identity, 8080)?;
 let observations = mdns.discover(MDNS_SERVICE_TYPE).await?;
 ```
 
-The advertisement contains only the service type, HTTP port, discovery path,
-node identity and owner epoch. It does not contain credentials or capability
-payloads. The caller must keep the `MdnsAdvertisement` alive, fetch
-`/.well-known/rpi-node` from each observation, and then apply normal HTTP
-authentication and authorization. mDNS is a locator, not a trust decision.
+The advertisement carries the HTTP locator, protocol and version, node ID and
+owner epoch. Keep both the provider and the `MdnsAdvertisement` alive while
+publishing. For each observation, fetch and validate `/.well-known/rpi-node`
+and apply normal HTTP authentication and authorization.
 
 The caller chooses when to create the provider and which HTTP port to advertise.
 `publish_http` supplies a deterministic `.local.` hostname, and `publish` accepts
@@ -90,7 +106,16 @@ an explicit hostname.
 
 ## Verification
 
-Build the library with `cargo build --locked -p rpi-node --lib`. Run
-`python3 packages/rpi-node/tests/native_smoke.py <rpi> <library>` to verify the
-real host's flag handling, readiness, stable identity and EOF shutdown. On
-Unix this also exercises service handoff, readiness relay and cleanup.
+Run these from the workspace root.
+
+```sh
+cargo test --locked -p rpi-node
+cargo build --locked -p rpi-node --lib
+python3 packages/rpi-node/tests/native_smoke.py /path/to/rpi /path/to/library
+```
+
+The Rust tests cover host validation, registry behavior and concurrent identity
+creation. The Python harness loads the built plugin into the supplied native
+host to check flag handling, readiness, stable identity and EOF shutdown. On
+Unix it also uses a fixture executable to exercise service handoff, readiness
+relay and cleanup. [Rust tests](src/lib.rs) · [Native smoke](tests/native_smoke.py)

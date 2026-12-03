@@ -1,9 +1,13 @@
 # rpi-permissions
 
+[简体中文](README.zh-CN.md)
+
 Native-compatible permission policy storage for tool-call workflows. Rules use
 `Tool(pattern)` entries in `.pi/permissions.json` (project-local) or
 `~/.pi/agent/permissions.json` (global fallback). `deny` rules are evaluated
 first; when an allow list exists for a tool, unmatched calls are denied.
+
+To debug a policy decision, call `list` in the target workspace and then pass the exact tool name and argument to `check`. An authorized `grant` or `revoke` writes only the project policy.
 
 Use `permissions` with `check`, `grant`, `revoke`, and `list` actions. The
 package exposes the policy decision; the rpi host must wire its

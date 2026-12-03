@@ -1,5 +1,7 @@
 # rpi-subagents
 
+[简体中文](README.zh-CN.md)
+
 Registers `delegate_task`, a bounded subagent runner. It uses the host's
 `IndependentRun` runtime action (33), streams text via the normal tool-progress
 callback, and returns a final JSON report with `kind: "rpi-delegation"`.
@@ -13,6 +15,8 @@ The percentage estimates elapsed time against the child's timeout, starts at
 1 and advances in steps up to 95, including while no text arrives. It measures
 elapsed execution, not task completion. The final `rpi-delegation` report
 contains `progressPercent: 100` when execution completes successfully.
+
+Include the source paths and a verifiable acceptance check in each `delegate_task` request. Inspect both the report and `turnLimited` before accepting the result.
 
 ## Choosing and specifying a delegation
 
