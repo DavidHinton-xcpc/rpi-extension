@@ -40,6 +40,18 @@ preserves these curated names and descriptions. Run the regression checks with:
 python3 -m unittest discover -s .github/scripts -p test_sync_release_catalog.py -v
 ```
 
-The tests require non-empty bilingual metadata on every catalog entry and verify
-that synchronization preserves it across repeated runs. This schema does not
-change install commands, versions, release URLs or frontend rendering logic.
+The tests check that extensions declaring prebuilt targets have catalog entries
+and that synchronization preserves the bilingual descriptions across repeated runs.
+
+## Official catalog publication
+
+The official directory reads this file from the repository's default branch.
+It automatically lists an entry when both descriptions are present and the
+matching published `<name>-v<version>` Release passes validation. That Release
+must contain `rpi-extension.json` and the archives declared in it. The portal
+checks the package and repository identity, plugin ABI, and archive URLs, sizes
+and digests against GitHub's Release metadata. After discovery runs, confirm the
+published version at `https://rpi.bigfisharc.cn/api/packages/<name>`.
+
+See the [release workflow](../docs/github-releases.md) and the
+[official submission guide](https://rpi.bigfisharc.cn/submit.html).
