@@ -67,13 +67,17 @@ crates.io 发布并创建各包标签，入口是
 | [rpi-websearch](packages/rpi-websearch/README.md) | 用 `websearch` 进行网络搜索 |
 | [rpi-webfetch](packages/rpi-webfetch/README.md) | 用 `webfetch` 抓取网页内容 |
 | [rpi-im-message](packages/rpi-im-message/README.md) | 运行无头飞书/Lark 服务 |
+| [rpi-office](packages/rpi-office/README.zh-CN.md) | 通过 Office 加载项桥接操作 Excel、Word 和 PowerPoint 文档 |
 | [rpi-voice](packages/rpi-voice/README.md) | 用 `/voice` 做语音听写与朗读回复；默认启用离线语音识别 |
 | [rpi-run-stats](packages/rpi-run-stats/README.md) | 在 TUI 中实时显示用量、耗时与成本 |
 | [rpi-langfuse](packages/rpi-langfuse/README.md) | 用 Langfuse 导出 trace 并管理 score 与 prompt |
 | [rpi-provider](packages/rpi-provider/README.md) | 集成云端与本地模型提供方，支持浏览器登录 |
 | [rpi-server](packages/rpi-server/README.md) | 用 `--server`（`--server-ws`）提供 TCP JSONL 或 WebSocket 请求与流式订阅服务 |
 | [rpi-a2a](packages/rpi-a2a/README.md) | 通过原生 rpi 或 Mess 房间处理 A2A 1.0 客户端发来的文本任务 |
+| [rpi-mess](packages/rpi-mess/README.zh-CN.md) | 通过持久化房间、消息和任务队列协调代理 |
 | [rpi-acp](packages/rpi-acp/README.md) | 接入 ACP 客户端，包括 Zed 与 Open WebUI Computer |
+| [rpi-http](packages/rpi-http/README.zh-CN.md) | 用 `rpi --http` 提供共享 HTTP/SSE 服务 |
+| [rpi-web](packages/rpi-web/README.zh-CN.md) | 用 `rpi --webserver` 启动浏览器工作台 |
 | [rpi-ui-adapter](packages/rpi-ui-adapter/README.md) | 通过 `--webui=openwebui` 直接对接 Open WebUI |
 | [rpi-node-core](packages/rpi-node-core/README.md) | 协议中立的节点身份、发现与能力契约 |
 | [rpi-node](packages/rpi-node/README.md) | 用 `rpi --node` 启动本地发现、托管本机节点服务，并在 Rust 中复用节点 API |

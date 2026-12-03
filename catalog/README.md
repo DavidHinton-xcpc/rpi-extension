@@ -23,6 +23,12 @@ keeps its stable Cargo package ID in `name` and includes bilingual card metadata
   field. Language-aware consumers can select the localized fields, with `name`
   and `description` as compatibility fallbacks.
 
+The default workspace installer and bundle select extensions from this catalog.
+When a workspace extension declares a nonempty
+`package.metadata.rpi.prebuilt.supported-targets` list in `Cargo.toml`, add its
+bilingual entry here. GitHub-only release planning also reads the catalog's
+`prebuilt_manifest` fields.
+
 When adding an entry or changing its capabilities, maintain both descriptions.
 Do not advertise planned behavior, sandboxing, offline operation or automatic
 execution unless the package actually provides it.

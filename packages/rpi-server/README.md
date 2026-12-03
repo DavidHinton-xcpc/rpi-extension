@@ -4,6 +4,12 @@
 
 Run native rpi RPC sessions through a JSON-RPC 2.0 listener. The same methods run over TCP with newline-delimited JSON, WebSocket with one JSON message per text frame, or WebSocket over TLS. The native `--server` flag and the `rpc_server` tool both start listeners.
 
+## Installation
+
+```sh
+rpi install rpi-server --github pi-rust/rpi-extension
+```
+
 ## Start a listener
 
 ```sh

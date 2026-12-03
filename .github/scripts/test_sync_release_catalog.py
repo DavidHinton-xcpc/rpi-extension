@@ -1,8 +1,9 @@
-"""Catalog updates must not invent releases for source-only provider packages."""
+"""Check catalog coverage and updates to release metadata."""
 import json
 import os
 import pathlib
 import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -50,6 +51,23 @@ class SyncReleaseCatalogTests(unittest.TestCase):
             self.assertEqual(prebuilt["prebuilt_manifest"], "https://github.com/example/packages/releases/download/prebuilt-only-v0.1.0/rpi-extension.json")
             self.assertEqual(published["install"], "rpi install published --github example/packages")
             self.assertEqual(prebuilt["install"], "rpi install prebuilt-only --github example/packages")
+
+    def test_prebuilt_workspace_extensions_are_listed_in_catalog(self):
+        root = SCRIPT.parents[2]
+        metadata = json.loads(subprocess.check_output([
+            "cargo", "metadata", "--no-deps", "--locked", "--format-version", "1",
+        ], cwd=root))
+        workspace = set(metadata["workspace_members"])
+        expected = {
+            package["name"]
+            for package in metadata["packages"]
+            if package["id"] in workspace
+            and any("cdylib" in target["crate_types"] for target in package["targets"])
+            and (package.get("metadata") or {}).get("rpi", {}).get("prebuilt", {}).get("supported-targets")
+        }
+        entries = json.loads((root / "catalog/packages.json").read_text(encoding="utf-8"))
+        listed = {entry["name"] for entry in entries if entry.get("prebuilt_manifest")}
+        self.assertFalse(expected - listed, f"Missing prebuilt catalog entries: {sorted(expected - listed)}")
 
     def test_all_catalog_cards_have_bilingual_names_and_descriptions(self):
         path = SCRIPT.parents[2] / "catalog/packages.json"

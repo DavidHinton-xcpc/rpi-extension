@@ -78,13 +78,17 @@ contributors must open an issue before submitting a pull request.
 | [rpi-websearch](packages/rpi-websearch/README.md) | Search the web with `websearch` |
 | [rpi-webfetch](packages/rpi-webfetch/README.md) | Fetch web content with `webfetch` |
 | [rpi-im-message](packages/rpi-im-message/README.md) | Run a headless Feishu/Lark service |
+| [rpi-office](packages/rpi-office/README.md) | Operate Excel, Word, and PowerPoint documents through the Office add-in bridge |
 | [rpi-voice](packages/rpi-voice/README.md) | Dictation and spoken replies with `/voice`; offline STT enabled by default |
 | [rpi-run-stats](packages/rpi-run-stats/README.md) | Display live usage, timing and cost in the TUI |
 | [rpi-langfuse](packages/rpi-langfuse/README.md) | Export traces and manage scores and prompts with Langfuse |
 | [rpi-provider](packages/rpi-provider/README.md) | Add hosted and local model providers with browser sign-in |
 | [rpi-server](packages/rpi-server/README.md) | Serve TCP JSONL or WebSocket requests and streaming subscriptions with `--server` (`--server-ws`) |
 | [rpi-a2a](packages/rpi-a2a/README.md) | Serve text tasks to A2A 1.0 clients using native rpi or a Mess room |
+| [rpi-mess](packages/rpi-mess/README.md) | Coordinate agents through persistent rooms, messages, and queued tasks |
 | [rpi-acp](packages/rpi-acp/README.md) | Connect ACP clients, including Zed and Open WebUI Computer |
+| [rpi-http](packages/rpi-http/README.md) | Expose the shared HTTP/SSE service with `rpi --http` |
+| [rpi-web](packages/rpi-web/README.md) | Run the browser workspace with `rpi --webserver` |
 | [rpi-ui-adapter](packages/rpi-ui-adapter/README.md) | Connect Open WebUI directly through `--webui=openwebui` |
 | [rpi-node-core](packages/rpi-node-core/README.md) | Protocol-neutral node identity, discovery and capability contracts |
 | [rpi-node](packages/rpi-node/README.md) | Run local discovery with `rpi --node`, supervise a local node service, and reuse node APIs from Rust |

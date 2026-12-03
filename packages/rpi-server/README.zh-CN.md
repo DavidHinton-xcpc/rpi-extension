@@ -14,6 +14,12 @@ TCP JSONL / WebSocket server for rpi with streaming subscriptions — 基于 **T
 - ✅ **连接管理** — 内置重试、心跳、延迟检测、在线状态追踪
 - ✅ **标准化** — JSON-RPC 2.0 消息格式，跨语言兼容
 
+## 安装
+
+```sh
+rpi install rpi-server --github pi-rust/rpi-extension
+```
+
 ## 使用方式
 
 ### 通过 rpi CLI 启动（推荐）

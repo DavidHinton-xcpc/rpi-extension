@@ -144,6 +144,22 @@
     "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-lens-v0.1.19/rpi-extension.json"
   },
   {
+    "name": "rpi-background-tasks",
+    "nameZh": "rpi-background-tasks",
+    "nameEn": "rpi-background-tasks",
+    "descriptionZh": "启动后台命令，用 jobs 查看状态、读取输出或停止当前会话的作业。",
+    "descriptionEn": "Start background commands and use jobs to inspect status, read output, or stop jobs owned by the current session.",
+    "description": "Start background commands and use jobs to inspect status, read output, or stop jobs owned by the current session.",
+    "version": "0.1.5",
+    "type": "extension",
+    "tool": "background + jobs",
+    "inspiredBy": null,
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-background-tasks --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-background-tasks-v0.1.5/rpi-extension.json"
+  },
+  {
     "name": "rpi-todo",
     "nameZh": "rpi-todo",
     "nameEn": "rpi-todo",
@@ -398,6 +414,22 @@
     "install": "rpi install rpi-voice --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
     "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-voice-v0.3.18/rpi-extension.json"
+  },
+  {
+    "name": "rpi-server",
+    "nameZh": "rpi-server",
+    "nameEn": "rpi-server",
+    "descriptionZh": "通过 TCP、WebSocket 或 TLS WebSocket 管理原生 rpi RPC 会话并订阅实时事件。",
+    "descriptionEn": "Manage native rpi RPC sessions and subscribe to live events over TCP, WebSocket, or TLS WebSocket.",
+    "description": "Manage native rpi RPC sessions and subscribe to live events over TCP, WebSocket, or TLS WebSocket.",
+    "version": "0.3.13",
+    "type": "extension",
+    "tool": "--server + rpc_server + rpc_client",
+    "inspiredBy": null,
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-server --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-server-v0.3.13/rpi-extension.json"
   },
   {
     "name": "rpi-acp",

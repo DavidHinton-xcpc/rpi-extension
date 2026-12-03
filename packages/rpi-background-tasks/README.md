@@ -37,6 +37,12 @@ Job ids are monotonically increasing within the host process and start at `0`.
 The counter is process-wide, so a session that starts its first job after
 another session already did will not see id `0` — ids are unique, not dense.
 
+## Installation
+
+```sh
+rpi install rpi-background-tasks --github pi-rust/rpi-extension
+```
+
 ## Session ownership
 
 A job belongs to the session that started it, for its whole life. The host
