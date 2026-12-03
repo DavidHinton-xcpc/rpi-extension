@@ -364,6 +364,8 @@ const sendButton = (page: Page) =>
   controls(page).getByRole("button", { name: "Send message", exact: true });
 const stopButton = (page: Page) =>
   controls(page).getByRole("button", { name: "Abort", exact: true });
+const stoppingButton = (page: Page) =>
+  controls(page).getByRole("button", { name: "Stopping…", exact: true });
 const userRows = (page: Page) => page.locator(".message.user .message-body");
 async function rendered(page: Page) {
   await page.evaluate(
@@ -680,7 +682,7 @@ test("manual Stop waits for native settlement, then empty Enter continues while 
   host.expectCommand(A, "stop_run", { json: envelope("stop_run", {}) });
   await stopButton(page).click();
   await received(host, A, "stop_run");
-  await expect(stopButton(page)).toBeEnabled();
+  await expect(stoppingButton(page)).toBeDisabled();
   await noContinue(page);
   expect(commandBodies(host, "prompt")).toEqual([]);
   await received(host, A, "events");
@@ -1386,7 +1388,7 @@ test("Send shows a spinning progress ring until the prompt command settles", asy
   await expect(pendingButton(page)).toHaveCount(0);
 });
 
-test("Stop shows a spinning progress ring until the stop command settles", async ({
+test("Stop shows a spinning progress ring until the run settles", async ({
   page,
   host,
 }) => {
@@ -1402,12 +1404,22 @@ test("Stop shows a spinning progress ring until the stop command settles", async
   await stopButton(page).click();
   await ticket.arrived;
   await expect(progress(page)).toHaveCount(1);
-  await expect(stopButton(page)).toHaveAttribute("aria-busy", "true");
+  await expect(stoppingButton(page)).toHaveAttribute("aria-busy", "true");
   await expect(progress(page).locator(".stop-indicator")).toBeVisible();
   ticket.release();
   await ticket.finished;
+  await expect(stoppingButton(page)).toBeDisabled();
+  await expect(progress(page)).toHaveCount(1);
+
+  await received(host, A, "events");
+  host.snapshots[A] = snapshot(A, {
+    lastSeq: 11,
+    latestSettlement: { outcome: "stopped", aborted: true },
+  });
+  host.emit(A, 11, { type: "agent_settled", outcome: "aborted", aborted: true });
   await expect(progress(page)).toHaveCount(0);
-  await expect(stopButton(page)).toHaveAttribute("aria-busy", "false");
+  await expect(stoppingButton(page)).toHaveCount(0);
+  await expect(continueButton(page)).toBeEnabled();
 });
 
 test("Continue shows a spinning progress ring until resume settles", async ({

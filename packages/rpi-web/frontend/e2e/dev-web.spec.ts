@@ -10546,6 +10546,12 @@ test("tool disclosures keep read paths and search queries visible while closed o
                 name: "websearch",
                 arguments: { query: "Codex disclosure keyboard accessibility" },
               },
+              {
+                type: "toolCall",
+                id: "disclosure-skill",
+                name: "read",
+                arguments: { path: "skills/Router-原名/SKILL.md" },
+              },
             ],
           },
           {
@@ -10567,6 +10573,12 @@ test("tool disclosures keep read paths and search queries visible while closed o
               },
             ],
           },
+          {
+            role: "toolResult",
+            toolCallId: "disclosure-skill",
+            toolName: "read",
+            content: [{ type: "text", text: "Skill instructions" }],
+          },
         ],
       },
     }),
@@ -10575,7 +10587,15 @@ test("tool disclosures keep read paths and search queries visible while closed o
     await page.setViewportSize({ width, height: 844 });
     await page.goto("/");
     const cards = page.locator(".tool-card.tool-done");
-    await expect(cards).toHaveCount(2);
+    await expect(cards).toHaveCount(3);
+    const skill = cards.filter({
+      has: page.locator("code.tool-target", {
+        hasText: "skills/Router-原名/SKILL.md",
+      }),
+    });
+    await expect(skill.locator(":scope > summary .tool-action")).toHaveText(
+      "skills:Router-原名",
+    );
     const read = cards.filter({
       has: page.locator("code.tool-target", {
         hasText: "src/disclosure-example.ts",

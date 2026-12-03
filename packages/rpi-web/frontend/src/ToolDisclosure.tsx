@@ -96,7 +96,7 @@ export function ToolDisclosure({
   children: ReactNode;
 }) {
   const { open, setOpen } = expansion;
-  const displayName = skillName ?? toolName;
+  const displayName = skillName ? `skills:${skillName}` : toolName;
   const Icon = skillName ? BookOpen : iconForTool(toolName);
   const label =
     status === "done" && doneLabel
