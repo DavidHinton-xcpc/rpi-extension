@@ -53,11 +53,9 @@ export async function openRuntimePanel(page: Page) {
  * failure banners.
  */
 export async function openRuntimeSettings(page: Page) {
-  const button = page
-    .getByRole("button", { name: "Runtime settings", exact: true })
-    .or(page.getByRole("button", { name: "运行时设置", exact: true }))
-    .first();
-  await button.click();
+  await chooseMenuOption(page, "Choose model", {
+    label: "Runtime settings",
+  });
   await expect(
     page
       .locator("aside.inspector")

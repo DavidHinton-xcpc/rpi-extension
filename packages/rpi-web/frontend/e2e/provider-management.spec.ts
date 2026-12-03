@@ -459,7 +459,11 @@ async function start(page: Page, language: Language = "en") {
 }
 async function openManager(page: Page, language: Language = "en") {
   const modelButton = page.locator(".composer-model");
-  if ((await modelButton.count()) && (await modelButton.isEnabled())) {
+  if (
+    language === "en" &&
+    (await modelButton.count()) &&
+    (await modelButton.isEnabled())
+  ) {
     await openRuntimeSettings(page);
   } else {
     // Hosts without set_model hide the composer model menu; the details

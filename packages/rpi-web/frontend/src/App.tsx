@@ -6906,20 +6906,6 @@ export default function App() {
             )}
             <button
               type="button"
-              className={`icon-button ${panel === "settings" ? "selected" : ""}`}
-              aria-label={t("runtimeSettings")}
-              title={t("runtimeSettings")}
-              aria-pressed={panel === "settings"}
-              onClick={() => {
-                setWorkbenchOpen(false);
-                setTraceHidden(false);
-                setPanel("settings");
-              }}
-            >
-              <SlidersHorizontal size={17} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
               className={`icon-button ${timelineOpen ? "selected" : ""}`}
               disabled={!sessionId}
               aria-label={t("conversationTimeline")}
