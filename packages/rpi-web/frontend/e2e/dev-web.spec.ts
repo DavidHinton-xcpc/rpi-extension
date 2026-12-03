@@ -2824,55 +2824,70 @@ test("send now steers a waiting message into the running task", async ({
     ]);
 });
 
-test("send now flashes a sent check only after delivery", async ({ page }) => {
+test("send now stays visible until the matching steering message appears", async ({
+  page,
+}) => {
   await mockHost(page);
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let delivered = false;
-  let reads = 0;
+  const queued = {
+    entryId: "queue-2",
+    queue: "followUp",
+    status: "queued",
+    text: "pending",
+  };
+  let cancelled = false;
+  let queueReadsAfterCancel = 0;
+  const messages: Array<{ id: number; messageId: string }> = [];
   await page.route(`**/api/v1/sessions/${sessionId}/events**`, (route) =>
     route.fulfill({
       contentType: "text/event-stream",
-      body: 'id: 5\nevent: agent_start\ndata: {"type":"agent_start"}\n\n',
+      body:
+        'retry: 100\nid: 5\nevent: agent_start\ndata: {"type":"agent_start"}\n\n' +
+        messages
+          .map(
+            ({ id, messageId }) =>
+              `id: ${id}\nevent: message_start\ndata: ${JSON.stringify({
+                type: "message_start",
+                messageId,
+                message: { role: "user", content: queued.text },
+              })}\n\n`,
+          )
+          .join(""),
     }),
   );
-  await page.route(
-    `**/api/v1/sessions/${sessionId}/commands`,
-    async (route) => {
-      const body = route.request().postDataJSON();
-      if (body.type === "queue_message") {
-        await gate;
-        return route.fulfill({
-          json: response(
-            { accepted: true, entryId: "steered-now", queue: "steer" },
-            body.type,
-          ),
-        });
-      }
-      if (body.type === "cancel_queued")
-        return route.fulfill({ json: response({ accepted: true }, body.type) });
-      if (body.type === "get_queue") {
-        reads += 1;
-        const items =
-          delivered || reads <= 1
-            ? []
-            : [
-                {
-                  entryId: "queue-2",
-                  queue: "followUp",
-                  status: "queued",
-                  text: "pending",
-                },
-              ];
-        return route.fulfill({
-          json: response({ items, count: items.length }, body.type),
-        });
-      }
-      return route.fallback();
-    },
-  );
+  await page.route(`**/api/v1/sessions/${sessionId}/commands`, (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === "queue_message") {
+      return route.fulfill({
+        json: response(
+          { accepted: true, entryId: "steered-now", queue: "steer" },
+          body.type,
+        ),
+      });
+    }
+    if (body.type === "cancel_queued") {
+      cancelled = true;
+      return route.fulfill({
+        json: response({ accepted: true, outcome: "cancelled" }, body.type),
+      });
+    }
+    if (body.type === "get_queue") {
+      if (cancelled) queueReadsAfterCancel++;
+      const items = cancelled
+        ? [
+            {
+              ...queued,
+              entryId: "steered-now",
+              queue: "steer",
+              status: "consumed",
+            },
+          ]
+        : [queued];
+      return route.fulfill({
+        json: response({ items, count: items.length }, body.type),
+      });
+    }
+    return route.fallback();
+  });
   await page.goto("/");
   await expect(
     page.getByRole("button", { name: "Abort", exact: true }),
@@ -2882,30 +2897,24 @@ test("send now flashes a sent check only after delivery", async ({ page }) => {
     .locator(".inspector .queue-item")
     .getByRole("button", { name: "Send now: pending", exact: true });
   await sendNow.click();
-  // While the queueing request is in flight the entry's button spins.
+  await expect.poll(() => queueReadsAfterCancel).toBeGreaterThan(0);
+  await expect(sendNow).toHaveAttribute("aria-busy", "true");
   await expect(sendNow.locator("svg.spin")).toBeVisible();
-  release();
-  // Accepted but not yet delivered: the spinner persists on this entry's
-  // button (the composer button stays untouched).
+  const transcript = page
+    .locator(".message.user .message-body")
+    .getByText("pending", { exact: true });
+  messages.push({ id: 6, messageId: "same-text-different-entry" });
+  await expect(transcript).toHaveCount(1);
   await expect(sendNow.locator("svg.spin")).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Abort", exact: true }),
-  ).toBeEnabled();
-  await page.waitForTimeout(1700);
-  // The queue read keeps listing the entry, so the wait continues.
-  await expect(sendNow.locator("svg.spin")).toBeVisible();
-  // Deliver: flip the fixture so the queue read stops listing the entry.
-  delivered = true;
-  // The delivery lands: the queue panel heading flashes a green check
-  // ("Sent") while the delivered entry leaves the list.
+
+  messages.push({ id: 7, messageId: "steered-now" });
+  await expect(transcript).toHaveCount(2);
+  await expect(sendNow).toHaveCount(0);
   const sentCheck = page
     .locator(".panel-heading-actions .queue-send-now-sent-check")
     .first();
-  await expect(sentCheck).toBeVisible({ timeout: 8000 });
-  await expect(sentCheck).toHaveClass(/queue-send-now-sent-check/);
-  // The check is a flash: it disappears once the confirmation ends.
-  await expect(sentCheck).toHaveCount(0, { timeout: 4000 });
-  expect(reads).toBeGreaterThan(1);
+  await expect(sentCheck).toBeVisible();
+  await expect(sentCheck).toHaveCount(0);
 });
 
 test("a delivered queued message leaves the list", async ({ page }) => {
@@ -6015,6 +6024,55 @@ test.describe("mobile fork regression", () => {
       );
     }
   }
+
+  test("a user prompt can be copied, edited in the composer, and forked", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const mock = await host(page);
+    await page.goto("/?session=session-1");
+    const prompt = page.locator(".message.user").first();
+    await prompt
+      .getByRole("button", { name: "Copy prompt", exact: true })
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe("Transcript: session-1");
+    const composer = page.locator(".composer textarea");
+    await composer.fill("A draft to keep");
+    const edit = prompt.getByRole("button", {
+      name: "Edit prompt in composer",
+      exact: true,
+    });
+    await edit.click();
+    const confirm = page.getByRole("dialog", {
+      name: "Edit prompt in composer",
+      exact: true,
+    });
+    await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(composer).toHaveValue("A draft to keep");
+    await composer.fill("");
+    await edit.click();
+    await expect(composer).toHaveValue("Transcript: session-1");
+    await expect(composer).toBeFocused();
+    await expect(prompt).toContainText("Transcript: session-1");
+
+    await prompt
+      .getByRole("button", { name: "Fork from this point", exact: true })
+      .click();
+    await titleDialog(page)
+      .getByRole("button", { name: "Submit", exact: true })
+      .click();
+    await expect(page).toHaveURL(/session=fork-new/);
+    expect(mock.requests).toEqual([
+      {
+        method: "POST",
+        source: sessionId,
+        body: { title: "Fork of Mock session", entryId: "message-session-1" },
+      },
+    ]);
+  });
 
   for (const width of [320, 375, 768, 1280]) {
     test(`fork is reachable without horizontal overflow at ${width}px`, async ({

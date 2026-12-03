@@ -1270,11 +1270,6 @@
     animation-duration: 2.4s;
   }
 }
-/* "Send now" delivered confirmation: the entry's button flashes a green
-   check once the run prints the message, then returns to the play icon. */
-.queue-send-now.queue-send-now-sent {
-  color: var(--green);
-}
 .panel-heading-actions .queue-send-now-sent-check {
   color: var(--green);
 }

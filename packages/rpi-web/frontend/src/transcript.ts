@@ -609,10 +609,21 @@ export function resultOf(message: Record<string, unknown>): unknown {
 }
 
 /** Keep user text IDs compatible while projecting native image blocks too. */
-export function rowsFromUser(message: unknown, prefix: string): Row[] {
+export function rowsFromUser(
+  message: unknown,
+  prefix: string,
+  entryId?: string,
+): Row[] {
   const rows: Row[] = [];
   const text = textOf(message);
-  if (text) rows.push({ kind: "text", id: prefix, role: "user", text });
+  if (text)
+    rows.push({
+      kind: "text",
+      id: prefix,
+      role: "user",
+      text,
+      ...(entryId ? { entryId } : {}),
+    });
   imageBlocksOf(message).forEach((image, index) => {
     rows.push({ kind: "image", id: `${prefix}:image${index}`, role: "user", image });
   });
@@ -636,7 +647,13 @@ export function rowsFromMessages(raw: unknown[]): Row[] {
     const before = rows.length;
     try {
     if (role === "user") {
-      rows.push(...rowsFromUser(message, key));
+      rows.push(
+        ...rowsFromUser(
+          message,
+          key,
+          typeof message.entryId === "string" ? message.entryId : undefined,
+        ),
+      );
       return;
     }
 

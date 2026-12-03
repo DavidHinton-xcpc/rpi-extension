@@ -1277,6 +1277,11 @@ code {
 .message:focus-within .message-copy {
   opacity: 1;
 }
+@media (hover: none) {
+  .message.user .message-copy {
+    opacity: 1;
+  }
+}
 @media (hover: hover) {
   .message-copy:hover {
     border-color: var(--line);
