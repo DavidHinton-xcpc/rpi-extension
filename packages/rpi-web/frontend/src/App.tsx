@@ -1003,12 +1003,14 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const sendingRevision = useRef(0);
-  // Which composer action is awaiting acknowledgement: "send" / "continue"
-  // use the same submit path, "stop" uses abort(). Drives the progress ring
-  // so a click is visibly accepted until the host answers.
   const [composerActionPending, setComposerActionPending] = useState<
-    "send" | "continue" | "stop" | null
+    "send" | "continue" | null
   >(null);
+  const stopRequest = useRef<number | null>(null);
+  const [stopPending, setStopPending] = useState<{
+    navigation: number;
+    acknowledged: boolean;
+  } | null>(null);
   const localMessageSeq = useRef(0);
   const activeSessionRef = useRef(sessionId);
   activeSessionRef.current = sessionId;
@@ -2196,6 +2198,21 @@ export default function App() {
   // run. `compacting` is cleared on settlement, close, rejection and session
   // switch, so it stays authoritative for the current operation.
   const activeCompacting = compacting && busy;
+  const stopping = stopPending?.navigation === navigationRevision.current;
+  useEffect(() => {
+    if (!stopPending) return;
+    const { navigation, acknowledged } = stopPending;
+    if (
+      !stopping ||
+      connectionFailed ||
+      status === "closed" ||
+      status === "error" ||
+      (acknowledged && !loadingSession && !busy)
+    ) {
+      if (stopRequest.current === navigation) stopRequest.current = null;
+      setStopPending(null);
+    }
+  }, [busy, connectionFailed, loadingSession, status, stopPending, stopping]);
   // Agents create linked worktrees while a run is in progress and then report
   // the files they wrote there. Refresh the roots once the run settles so those
   // paths become previewable without a page reload; a failed refresh keeps the
@@ -2318,6 +2335,7 @@ export default function App() {
     attachments.length === 0 &&
     ((interrupted && supported.has("resume_pending")) ||
       (failedRun && supported.has("prompt")));
+  const pendingComposerAction = stopping ? "stop" : composerActionPending;
   const localSlash =
     attachments.length === 0 &&
     LOCAL_SLASH_COMMANDS.has(draft.trim().split(/\s+/, 1)[0]);
@@ -2329,12 +2347,21 @@ export default function App() {
   // Only the newest action for the still-active navigation may own the ring.
   // A stale finally (session switch, superseded submit) must not clear it.
   const setActionPending = useCallback(
-    (value: "send" | "continue" | "stop" | null, navigation?: number) => {
+    (value: "send" | "continue" | null, navigation?: number) => {
       if (navigation !== undefined && navigation !== navigationRevision.current)
         return;
       setComposerActionPending(value);
     },
     [],
+  );
+  const composerActionLabel = t(
+    stopping
+      ? "stoppingRun"
+      : composerAbort && !composerRunningSend
+        ? "abort"
+        : composerContinue
+          ? "continue"
+          : "send",
   );
   const connectionLabel = t(
     (status === "awaiting_input"
@@ -4686,7 +4713,11 @@ export default function App() {
 
   async function submit(event?: FormEvent, forceContinue = false) {
     event?.preventDefault();
-    if (uploadScope.current?.pending) return;
+    if (
+      stopRequest.current === navigationRevision.current ||
+      uploadScope.current?.pending
+    )
+      return;
     const continuing = forceContinue || composerContinue;
     const message = continuing ? t("continueTaskPrompt") : draft.trim();
     if (
@@ -4824,6 +4855,7 @@ export default function App() {
       !canWriteSession() ||
       !supported.has("resume_pending") ||
       busy ||
+      stopRequest.current === navigationRevision.current ||
       sendingRef.current
     )
       return;
@@ -5559,20 +5591,26 @@ export default function App() {
     // Stop behaviour being fixed here.
     const preserveQueue = stopPreservesQueue;
     if (!preserveQueue && !hostSupports("abort")) return;
-    // Spin until the host acknowledges the stop, so the click is visibly
-    // accepted even though the run is still winding down.
-    setActionPending("stop", navigation);
+    if (stopRequest.current === navigation) return;
+    stopRequest.current = navigation;
+    setStopPending({ navigation, acknowledged: false });
+    let acknowledged = false;
     try {
       if (preserveQueue) {
-        await commandData<StopRunResult>(targetSession, "stop_run");
+        const result = await commandData<StopRunResult>(
+          targetSession,
+          "stop_run",
+        );
+        acknowledged = result.stopped !== false;
         if (navigation !== navigationRevision.current) return;
         // The host left the queue alone: keep the table rows and do not restore
         // the staged text into the composer. The queue read is authoritative
         // after the command acknowledgement, even if the poll won this race.
-        await refreshQueue(targetSession);
+        void refreshQueue(targetSession);
         return;
       }
       const result = await commandData<AbortResult>(targetSession, "abort");
+      acknowledged = true;
       if (navigation !== navigationRevision.current) return;
       // The native host drains both queues as part of the cancel and hands the
       // messages back (`steer` + `followUp`). Dropping that reply is what made
@@ -5609,7 +5647,17 @@ export default function App() {
       if (targetSession === activeSessionRef.current)
         void refreshQueue(targetSession);
     } finally {
-      setActionPending(null, navigation);
+      if (
+        navigation === navigationRevision.current &&
+        stopRequest.current === navigation
+      ) {
+        // The host can acknowledge cancellation before the run settles.
+        if (acknowledged) setStopPending({ navigation, acknowledged: true });
+        else {
+          stopRequest.current = null;
+          setStopPending(null);
+        }
+      }
     }
   }
 
@@ -8042,26 +8090,11 @@ export default function App() {
                       // makes long-press-for-newline impossible. The button and
                       // the desktop Enter handler both call `submit()` instead.
                       type="button"
-                      className={`send-button${composerActionPending === "stop" || (!composerActionPending && composerStopping) ? " composer-action-stop" : composerActionPending === "continue" || (!composerActionPending && composerContinue) ? " composer-action-continue" : ""}${composerActionPending ? " composer-action-pending" : ""}`}
-                      aria-label={
-                        composerRunningSend
-                          ? t("send")
-                          : composerAbort
-                            ? t("abort")
-                            : composerContinue
-                              ? t("continue")
-                              : t("send")
-                      }
-                      title={
-                        composerRunningSend
-                          ? t("send")
-                          : composerAbort
-                            ? t("abort")
-                            : composerContinue
-                              ? t("continue")
-                              : t("send")
-                      }
+                      className={`send-button${pendingComposerAction === "stop" || (!pendingComposerAction && composerStopping) ? " composer-action-stop" : pendingComposerAction === "continue" || (!pendingComposerAction && composerContinue) ? " composer-action-continue" : ""}${pendingComposerAction ? " composer-action-pending" : ""}`}
+                      aria-label={composerActionLabel}
+                      title={composerActionLabel}
                       disabled={
+                        stopping ||
                         (!localSlash &&
                           (!liveReady ||
                             (runtimeRestorePending && !composerStopping))) ||
@@ -8079,16 +8112,16 @@ export default function App() {
                           ? () => void abort()
                           : () => void submit()
                       }
-                      aria-busy={composerActionPending !== null}
+                      aria-busy={pendingComposerAction !== null}
                     >
-                      {composerActionPending ? (
+                      {pendingComposerAction ? (
                         <span
                           className="composer-action-progress"
                           aria-hidden="true"
                         >
-                          {composerActionPending === "stop" ? (
+                          {pendingComposerAction === "stop" ? (
                             <span className="stop-indicator" />
-                          ) : composerActionPending === "continue" ? (
+                          ) : pendingComposerAction === "continue" ? (
                             <Play size={15} aria-hidden="true" />
                           ) : (
                             <ArrowUp size={15} />

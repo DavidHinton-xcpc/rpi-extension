@@ -947,13 +947,32 @@ test("stopping a run keeps queued messages in the queue", async ({ page }) => {
   // A run is active and the host holds one follow-up for it. Stop cancels the
   // run but must leave the queue pending and visible; it must not restore the
   // staged text into the composer.
-  await page.route(`**/api/v1/sessions/${sessionId}/events**`, async (route) =>
+  let settled = false;
+  await page.route(snapshotRoute, (route) =>
     route.fulfill({
-      contentType: "text/event-stream",
-      body: 'id: 5\nevent: agent_start\ndata: {"type":"agent_start"}\n\n',
+      json: {
+        sessionId,
+        status: settled ? "ready" : "running",
+        lastSeq: settled ? 5 : 4,
+        messages: [],
+        events: [],
+      },
     }),
   );
+  await page.route(`**/api/v1/sessions/${sessionId}/events**`, (route) =>
+    route.fulfill({
+      contentType: "text/event-stream",
+      body: settled
+        ? 'retry: 100\nid: 5\nevent: agent_settled\ndata: {"type":"agent_settled","outcome":"aborted"}\n\n'
+        : "retry: 100\n\n",
+    }),
+  );
+  let releaseStop!: () => void;
+  const stopReply = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
   const commands: string[] = [];
+  let acknowledged = false;
   await page.route(
     `**/api/v1/sessions/${sessionId}/commands`,
     async (route) => {
@@ -964,7 +983,7 @@ test("stopping a run keeps queued messages in the queue", async ({ page }) => {
             entryId: "queue-1",
             queue: "followUp",
             status: "queued",
-            text: "staged while running",
+            text: acknowledged ? "staged after stop" : "staged while running",
           },
         ];
         return route.fulfill({
@@ -973,6 +992,8 @@ test("stopping a run keeps queued messages in the queue", async ({ page }) => {
       }
       if (body.type === "stop_run") {
         commands.push("stop_run");
+        await stopReply;
+        acknowledged = true;
         return route.fulfill({
           json: response({ stopped: true }, body.type),
         });
@@ -989,10 +1010,20 @@ test("stopping a run keeps queued messages in the queue", async ({ page }) => {
   ).toBeEnabled();
   await page.getByRole("button", { name: "Abort", exact: true }).click();
   await expect.poll(() => commands).toEqual(["stop_run"]);
+  const stopping = page.getByRole("button", { name: "Stopping…", exact: true });
+  await expect(stopping).toBeDisabled();
+  await expect(stopping).toHaveAttribute("aria-busy", "true");
+  await expect(stopping.locator(".composer-action-progress")).toBeVisible();
+  releaseStop();
   await expect(input).toHaveValue("");
   await expect(page.locator(".composer-queue-item")).toContainText(
-    "staged while running",
+    "staged after stop",
   );
+  // A successful response can arrive before the run has finished stopping.
+  await expect(stopping).toBeVisible();
+  settled = true;
+  await expect(stopping).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Abort", exact: true })).toHaveCount(0);
 });
 
 test("queue history toggles in the details sheet", async ({ page }) => {
