@@ -2478,6 +2478,11 @@ export default function App() {
   // A settlement refresh is a full `get_state` patch; its generation stamps
   // every partial refresh so an older reply can never overwrite a newer read.
   const lastRuntimeSettlement = useRef(0);
+  // Reads race the event stream, not each other: only the newest issued read
+  // may patch the meter, so a stale in-flight read can never overwrite a
+  // fresher one. Events between `message_end` and the response landing (tool
+  // calls, child activity) are exactly that stream.
+  const contextReadSeq = useRef(0);
 
   /**
    * The context meter lives outside the event stream: native `get_state` is the
@@ -2492,13 +2497,14 @@ export default function App() {
     // A settlement read started after this one reports a newer estimate; its
     // full state patch owns the runtime, so this partial patch must stand down.
     const settlement = lastRuntimeSettlement.current;
+    contextReadSeq.current = seq;
     void api
       .runtimeState(id)
       .then((state) => {
         if (
           activeSessionRef.current !== id ||
           lastRuntimeSettlement.current !== settlement ||
-          (seq > 0 && lastSeq.current > seq) ||
+          contextReadSeq.current !== seq ||
           !state.context
         )
           return;

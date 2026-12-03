@@ -2186,6 +2186,16 @@ test("footer context meter refreshes with the cache-hit stat on message_end", as
       usage: { input: 20, output: 5, totalTokens: 25 },
     },
   };
+  // A real turn keeps running after `message_end`: tool calls and child
+  // activity arrive on the same stream, and their events used to supersede
+  // the in-flight context read (the guard compared against the whole event
+  // cursor), so the meter stayed frozen until a settlement or reload.
+  const toolEvent = {
+    type: "tool_execution_start",
+    toolCallId: "call-1",
+    toolName: "lookup",
+    arguments: { query: "x" },
+  };
   await mockHost(page, {
     contextUsage,
     liveEvents: [
@@ -2195,6 +2205,7 @@ test("footer context meter refreshes with the cache-hit stat on message_end", as
         message: { role: "assistant", content: [] },
       })}\n\n`,
       `id: 6\nevent: message_end\ndata: ${JSON.stringify(assistantMessage)}\n\n`,
+      `id: 7\nevent: tool_execution_start\ndata: ${JSON.stringify(toolEvent)}\n\n`,
     ].join(""),
   });
   await page.goto("/");
