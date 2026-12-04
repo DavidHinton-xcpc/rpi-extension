@@ -23,6 +23,7 @@ import { FilePreview } from "./FilePreview";
 import type { Language } from "./i18n";
 import type { ProjectFileLink } from "./messageLinks";
 import { isMarkdownPath } from "./projectBase";
+import { isRichPreviewPath } from "./projectFileKind";
 
 export function useStoredNumber(
   key: string,
@@ -396,7 +397,13 @@ export function Workbench({
                   onClick={() =>
                     entry.kind === "directory"
                       ? setDirectory(entry.path)
-                      : open({ path: entry.path, mode: "file", staged: false })
+                      : isRichPreviewPath(entry.path)
+                        ? setPreview({ path: entry.path })
+                        : open({
+                            path: entry.path,
+                            mode: "file",
+                            staged: false,
+                          })
                   }
                   title={entry.path}
                 >

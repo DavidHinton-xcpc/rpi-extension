@@ -19,33 +19,23 @@ import { readWorkbook, type WorkbookPreview } from "./spreadsheet";
 import { translate, type Language } from "./i18n";
 import type { ProjectFileLink } from "./messageLinks";
 import { MarkdownBody } from "./MarkdownBody";
-import { isProjectImagePath, ProjectImageContext } from "./projectImages";
-import {
-  isMarkdownPath,
-  ProjectBaseContext,
-  projectDirname,
-} from "./projectBase";
+import { ProjectImageContext } from "./projectImages";
+import { projectFilePreviewKind } from "./projectFileKind";
+import { ProjectBaseContext, projectDirname } from "./projectBase";
 import { readPreviewLink, writePreviewLink } from "./previewLink";
 import { absoluteProjectPath } from "./projectPaths";
 import { ZoomableImage } from "./ZoomableImage";
 import "./file-preview.css";
 
 /**
- * HTML documents get a rendered view in a sandboxed frame. `.htm` is the legacy
- * twin; nothing else is treated as markup, so generated SVG/XML stays source.
+ * Derive the document sub-kind from the shared classifier.
+ * Returns null for non-document paths so the rest of the component can
+ * keep its existing `documentType` branching.
  */
-function isHtmlPath(path: string) {
-  return /\.html?$/i.test(path);
-}
-
-/**
- * Browsers render PDF themselves and `.xlsx` sheets are parsed in the page;
- * legacy binaries and Word/PowerPoint are handed to a desktop app.
- */
-function documentKind(path: string): "pdf" | "sheet" | "office" | null {
-  if (/\.pdf$/i.test(path)) return "pdf";
-  if (/\.xlsx$/i.test(path)) return "sheet";
-  return /\.(?:docx?|xls|pptx?)$/i.test(path) ? "office" : null;
+function documentKindFromPath(path: string): "pdf" | "sheet" | "office" | null {
+  const kind = projectFilePreviewKind(path);
+  if (kind === "pdf" || kind === "sheet" || kind === "office") return kind;
+  return null;
 }
 
 function SheetTable({
@@ -116,10 +106,11 @@ export function FilePreview({
   const [attempt, setAttempt] = useState(0);
   const [content, setContent] = useState<string | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const image = isProjectImagePath(targetPath);
-  const markdown = isMarkdownPath(targetPath);
-  const documentType = image ? null : documentKind(targetPath);
-  const html = !image && !documentType && isHtmlPath(targetPath);
+  const fileKind = projectFilePreviewKind(targetPath);
+  const image = fileKind === "image";
+  const markdown = fileKind === "markdown";
+  const documentType = image ? null : documentKindFromPath(targetPath);
+  const html = !image && !documentType && fileKind === "html";
   const [documentUrl, setDocumentUrl] = useState<string | null>(null);
   const [workbook, setWorkbook] = useState<WorkbookPreview | null>(null);
   const [activeSheet, setActiveSheet] = useState(0);
