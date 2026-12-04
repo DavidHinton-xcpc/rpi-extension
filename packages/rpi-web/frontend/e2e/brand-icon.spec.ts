@@ -124,7 +124,7 @@ for (const width of [1280, 390]) {
       const iconHref = await page
         .locator('link[rel="icon"]')
         .getAttribute("href");
-      expect(iconHref).toBe("/favicon.svg");
+      expect(iconHref).toBe("/favicon.svg?v=2");
       const faviconResponse = await page.request.get(iconHref!);
       expect(faviconResponse.status()).toBe(200);
       expect(faviconResponse.headers()["content-type"]).toContain(
