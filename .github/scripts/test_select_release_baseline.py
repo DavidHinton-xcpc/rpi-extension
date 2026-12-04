@@ -58,7 +58,15 @@ class ReleaseBaselineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no reachable stable"):
             baseline.select_baseline("rpi-web", "0.1.8", self.root)
 
-    def test_current_version_must_be_stable(self):
+    def test_preview_uses_prior_stable_with_same_version_already_tagged(self):
+        self.git("tag", "rpi-web-v0.1.75-preview")
+        self.git("tag", "rpi-web-v0.1.74-preview")
+        self.assertEqual(
+            baseline.select_baseline("rpi-web", "0.1.75-preview", self.root),
+            "rpi-web-v0.1.73",
+        )
+
+    def test_unsupported_prerelease_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "expected a stable"):
             baseline.select_baseline("rpi-web", "0.1.74-rc.1", self.root)
 

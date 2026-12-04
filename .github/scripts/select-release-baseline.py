@@ -1,4 +1,4 @@
-"""Select an existing, reachable stable package tag for release comparison."""
+"""Select a reachable stable release for a stable or Web preview build."""
 import argparse
 import pathlib
 import re
@@ -13,7 +13,8 @@ def stable_version(value):
 
 
 def select_baseline(package, version, repository="."):
-    current = stable_version(version)
+    is_preview = version.endswith("-preview")
+    current = stable_version(version.removesuffix("-preview"))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", package):
         raise ValueError(f"invalid package name: {package!r}")
     prefix = f"{package}-v"
@@ -29,7 +30,7 @@ def select_baseline(package, version, repository="."):
             released = stable_version(tag[len(prefix):])
         except ValueError:
             continue
-        if released <= current:
+        if released < current or (released == current and not is_preview):
             candidates.append((released, tag))
     if not candidates:
         raise ValueError(
