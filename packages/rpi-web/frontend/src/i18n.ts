@@ -175,6 +175,7 @@ const messages = {
     editPrompt: "Edit prompt in composer",
     replacePromptDraft: "Replace the current draft with this prompt?",
     readAloud: "Read aloud",
+    readAloudWhenReady: "Read aloud is available when the reply finishes",
     stopReading: "Stop reading",
     nothingToRead: "Nothing to read aloud in this reply",
     autoplayBlocked:
@@ -615,6 +616,7 @@ const messages = {
     editPrompt: "在输入框编辑提问",
     replacePromptDraft: "用这条提问替换当前草稿？",
     readAloud: "朗读",
+    readAloudWhenReady: "回复生成完毕后可以朗读",
     stopReading: "停止朗读",
     nothingToRead: "这条回复没有可朗读的内容",
     autoplayBlocked: "浏览器阻止了音频自动播放：先点一下页面，再点朗读即可。",

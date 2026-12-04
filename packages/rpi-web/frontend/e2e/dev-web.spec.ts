@@ -4598,7 +4598,18 @@ test("streamed markdown handles incomplete fences and stays formatted in dark mo
   page,
 }, testInfo) => {
   await mockMarkdownTranscript(page);
-  await page.addInitScript(() => localStorage.setItem("rpi-theme", "dark"));
+  await installFakeAudio(page);
+  const spoken: string[] = [];
+  await page.route("**/api/v1/tts", (route) => {
+    spoken.push(route.request().postDataJSON().text);
+    return route.fulfill({ contentType: "audio/mpeg", body: "chunk" });
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-theme", "dark");
+    localStorage.setItem("rpi-auto-read", "1");
+  });
+  let settleRun!: () => void;
+  const settlement = new Promise<void>((resolve) => (settleRun = resolve));
   let streams = 0;
   let releaseComplete!: () => void;
   const readyToComplete = new Promise<void>((resolve) => {
@@ -4613,12 +4624,20 @@ test("streamed markdown handles incomplete fences and stays formatted in dark mo
     `**/api/v1/sessions/${sessionId}/events**`,
     async (route) => {
       streams++;
-      if (streams > 1) await readyToComplete;
+      if (streams >= 3) {
+        await settlement;
+        return route.fulfill({
+          contentType: "text/event-stream",
+          body: 'retry: 60000\nid: 9\nevent: agent_settled\ndata: {"type":"agent_settled","outcome":"completed","summary":"Speech fixture settled"}\n\n',
+        });
+      }
+      if (streams === 2) await readyToComplete;
       return route.fulfill({
         contentType: "text/event-stream",
         body:
           streams === 1
-            ? event(5, "message_start", "") +
+            ? "retry: 30\n\n" +
+              event(5, "message_start", "") +
               event(6, "message_update", partial)
             : event(7, "message_update", complete) +
               event(8, "message_end", complete),
@@ -4630,6 +4649,11 @@ test("streamed markdown handles incomplete fences and stays formatted in dark mo
   await page.goto("/");
   const streamed = page.locator(".message.assistant").last();
   await expect(streamed.locator("pre code")).toHaveText("const partial\n");
+  const read = streamed.getByRole("button", {
+    name: "Read aloud",
+    exact: true,
+  });
+  await expect(read).toBeDisabled();
   releaseComplete();
   await expect(streamed.locator("pre code")).toHaveText(
     'const partial = "完成";\n',
@@ -4639,10 +4663,32 @@ test("streamed markdown handles incomplete fences and stays formatted in dark mo
   await expect(streamed.locator(".hljs-keyword")).toHaveText("const");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   expect(errors).toEqual([]);
+  await expect(read).toBeEnabled();
+  await read.click();
+  await expect.poll(() => spoken.join("")).toContain("第二行。");
+  expect(spoken.join("")).not.toMatch(/[#*`]|const partial/);
   await streamed.scrollIntoViewIfNeeded();
   await page.screenshot({
     path: testInfo.outputPath("markdown-dark-stream.png"),
   });
+  const requestsBeforeSettlement = spoken.slice();
+  const activeAudio = await page.evaluateHandle(() =>
+    (window as unknown as { __audios: HTMLAudioElement[] }).__audios.at(-1)!,
+  );
+  await expect
+    .poll(() => activeAudio.evaluate((audio) => !!audio.onended))
+    .toBe(true);
+  const playingUrl = await activeAudio.evaluate((audio) => audio.src);
+  settleRun();
+  await expect(
+    page.getByText("Speech fixture settled", { exact: true }),
+  ).toBeVisible();
+  expect(
+    await activeAudio.evaluate((audio) => !!audio.onended && audio.src),
+  ).toBe(playingUrl);
+  expect(spoken).toEqual(requestsBeforeSettlement);
+  await endCurrentChunk(page);
+  await expect(read).toBeVisible();
 });
 
 test("the working indicator does not resize the transcript", async ({

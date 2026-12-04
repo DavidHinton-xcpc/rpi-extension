@@ -1,10 +1,9 @@
-// Turning a Markdown reply into speech, and speech into bounded requests.
-//
-// The read-aloud path used to send the raw Markdown of the whole message to the
-// synthesizer: code fences, table pipes and URLs were spoken aloud, and nothing
-// played until the entire reply had been synthesized. These helpers keep only
-// the prose and cut it into sentence-sized requests so playback can start after
-// the first chunk.
+import type { Root, RootContent } from "mdast";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+
+const speechMarkdown = unified().use(remarkParse).use(remarkGfm).freeze();
 
 /** Upper bound for one synthesis request: a few sentences, not a reply. */
 export const MAX_SPEECH_CHARS = 320;
@@ -16,75 +15,74 @@ export const MAX_SPEECH_CHARS = 320;
  */
 export const MIN_SPEECH_CHARS = 24;
 
-/**
- * Strip Markdown so only speakable prose remains.
- *
- * Code (fenced or inline), images, bare URLs, HTML, table pipes and list/heading
- * markers are source text, not something a reader should hear.
- */
+/** Read the prose of the same CommonMark and GFM structures shown in chat. */
 export function speakableText(markdown: string): string {
-  let text = markdown;
-  // Fenced code first: a fence may contain anything, including link syntax.
-  text = text.replace(
-    /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[^\n]*$/gm,
-    "\n",
+  return (
+    speechNode(speechMarkdown.parse(markdown))
+      // Chinese punctuation can leave emphasis as literal text, including a
+      // pair split across an autolink and the text node immediately after it.
+      .replace(/(\*{1,3}|~~|==)(?=\S)([^*\n]*?\S)\1/g, "$2")
+      // The parser may already have consumed the closing stars as emphasis.
+    .replace(/(?<=[。！？；，：])\*{2,3}(?=\p{Script=Han})/gu, "")
+    .replace(/^[ \t]*[*#]+[ \t]*$/gm, "")
+      .replace(/[ \t]+/g, " ")
+      .replace(/ *\n */g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
   );
-  // An unterminated fence runs to the end of the message.
-  text = text.replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*$/m, "\n");
-  text = text.replace(/<!--[\s\S]*?-->/g, "");
-  text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
-  // Double-backtick spans may contain single backticks.
-  text = text.replace(/``[^`\n]+``/g, "");
-  text = text.replace(/`[^`\n]*`/g, "");
-  // Autolinks and bare URLs are read as letters, not as an address.
-  text = text.replace(/<(?:https?|mailto):[^>\s]+>/gi, "");
-  text = text.replace(/https?:\/\/[^\s)>\]]+/gi, "");
-  text = text.replace(/www\.[^\s)>\]]+/gi, "");
-  // Links keep their label; footnote markers and definitions disappear.
-  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
-  text = text.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1");
-  text = text.replace(/\[\^[^\]]*\]/g, "");
-  text = text.replace(/^[ \t]*\[[^\]]+\]:[^\n]*$/gm, "");
-  // Table separator rows go; body rows become comma-separated cells.
-  text = text.replace(
-    /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/gm,
-    "",
-  );
-  text = text.replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, (_, row: string) =>
-    row
-      .split("|")
-      .map((cell) => cell.trim())
-      .filter(Boolean)
-      .join("，"),
-  );
-  // Block structure: headings, quotes, task boxes and list markers.
-  text = text.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "");
-  text = text.replace(/^[ \t]{0,3}>[ \t]?/gm, "");
-  text = text.replace(/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/gm, "");
-  text = text.replace(/^[ \t]*[-*+][ \t]+/gm, "");
-  text = text.replace(/^[ \t]*\d+[.)][ \t]+/gm, "");
-  // Emphasis markers; a paired marker only, so `snake_case` survives.
-  text = text.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "$2");
-  text = text.replace(/(\*|_)(?=\S)([^*_\n]*?\S)\1/g, "$2");
-  text = text.replace(/~~(?=\S)([\s\S]*?\S)~~/g, "$1");
-  text = text.replace(/==(?=\S)([\s\S]*?\S)==/g, "$1");
-  // HTML and the entities Markdown escapes.
-  text = text.replace(/<[^>]+>/g, "");
-  text = text
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&amp;/gi, "&");
-  // Keep paragraph breaks (one blank line) so the chunker can pause there.
-  const lines: string[] = [];
-  for (const raw of text.split("\n")) {
-    const line = raw.replace(/[ \t]+/g, " ").trim();
-    if (line) lines.push(line);
-    else if (lines.length > 0 && lines[lines.length - 1] !== "") lines.push("");
+}
+
+function speechNode(node: Root | RootContent): string {
+  switch (node.type) {
+    case "root":
+    case "blockquote":
+    case "listItem":
+      return node.children.map(speechNode).filter(Boolean).join("\n\n");
+    case "list":
+    case "table":
+      return node.children.map(speechNode).filter(Boolean).join("\n");
+    case "tableRow":
+      return node.children.map(speechNode).filter(Boolean).join("，");
+    case "link": {
+      const label = node.children.map(speechNode).join("");
+      // GFM can include Chinese sentence punctuation and all following prose
+      // in a bare URL, up to the next space. Preserve that spoken sentence.
+      if (/^(?:https?:\/\/|www\.)/i.test(label)) {
+        const boundary = label.search(/[。！？；，]/u);
+        return boundary < 0 ? "" : label.slice(boundary);
+      }
+      return node.url === `mailto:${label}` ? "" : label;
+    }
+    case "paragraph":
+    case "heading":
+    case "tableCell":
+    case "linkReference":
+    case "emphasis":
+    case "strong":
+    case "delete":
+      return node.children.map(speechNode).join("");
+    case "text":
+      return node.value.replace(/^#{1,6}(?=\p{Script=Han})/gmu, "");
+    case "break":
+      return "\n";
+    case "html": {
+      // Raw HTML blocks can contain prose. Skip tags, comments and code-like
+      // elements, then parse the remaining text for Markdown.
+      const prose = node.value
+        .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+        .replace(
+          /<(script|style|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
+          "",
+        )
+        .replace(/<[^>]+>/g, "");
+      return prose && prose !== node.value
+        ? speechNode(speechMarkdown.parse(prose))
+        : "";
+    }
+    default:
+      // Code, images, link/footnote definitions and thematic breaks.
+      return "";
   }
-  return lines.join("\n").trim();
 }
 
 /** Sentence-sized request bodies, in reading order. */

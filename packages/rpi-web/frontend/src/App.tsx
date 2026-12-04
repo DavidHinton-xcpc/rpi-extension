@@ -2098,13 +2098,15 @@ export default function App() {
     const key = `${sessionId}:${row.id}`;
     if (autoReadLast.current === key) return;
     autoReadLast.current = key;
-    void speakMessage(row.id, row.text);
+    // A settlement can re-key rows from a snapshot while manual audio plays.
+    if (!readingRowId) void speakMessage(row.id, row.text);
   }, [
     autoRead,
     displayedRows,
     historical.active,
     sessionId,
     settleTick,
+    readingRowId,
     speakMessage,
   ]);
   const [dialog, setDialog] = useState<UiDialog | null>(null);
@@ -2588,6 +2590,10 @@ export default function App() {
           break;
         }
         case "agent_settled": {
+          if (streamingAssistant.current !== null) {
+            streamingAssistant.current = null;
+            setAssistantStreamRevision((revision) => revision + 1);
+          }
           setRows(stopToolTimers);
           setRunActive(false);
           patchCompacting(false);
@@ -2840,6 +2846,9 @@ export default function App() {
           currentAssistant.current = prefix;
           if (event.type === "message_end") {
             streamingAssistant.current = null;
+            setAssistantStreamRevision((revision) => revision + 1);
+          } else if (streamingAssistant.current !== prefix) {
+            streamingAssistant.current = prefix;
             setAssistantStreamRevision((revision) => revision + 1);
           }
           const rebuilt = rowsFromAssistant(
@@ -9224,9 +9233,14 @@ function MessageRow({
           <button
             type="button"
             className="message-copy message-copy-markdown message-action-icon"
+            disabled={streaming && !reading}
             onClick={() => onSpeak?.(row.id, row.text)}
             aria-label={reading ? t("stopReading") : t("readAloud")}
-            title={reading ? t("stopReading") : t("readAloud")}
+            title={
+              streaming && !reading
+                ? t("readAloudWhenReady")
+                : t(reading ? "stopReading" : "readAloud")
+            }
           >
             {reading ? <VolumeX size={14} /> : <Volume2 size={14} />}
           </button>

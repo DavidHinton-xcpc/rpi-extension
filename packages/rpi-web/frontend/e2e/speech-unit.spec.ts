@@ -57,6 +57,32 @@ test("emphasis, html and entities are read as words", () => {
   expect(spoken).toBe("粗体 和 斜体 与 删除 & snake_case");
 });
 
+test("nested headings, emphasis and dividers leave the final Chinese sentence intact", () => {
+  const markdown = [
+    "> ### **结果** ###",
+    ">",
+    "> * * *",
+    ">",
+    "> ***这句要读完。***",
+    "",
+    "##总结",
+    "正文：**注意：**更多说明见 https://example.com。最后一句。",
+  ].join("\n");
+  expect(speakableText(markdown).replace(/\s+/g, "")).toBe(
+    "结果这句要读完。总结正文：注意：更多说明见。最后一句。",
+  );
+  expect(speakableText("[README.md](README.md) 和 C#，2 * 3。")).toBe(
+    "README.md 和 C#，2 * 3。",
+  );
+});
+
+test("Chinese emphasis survives autolink boundaries without speaking the stars", () => {
+  expect(
+    speakableText("正文：*注意：*下载 https://example.com。**最后一句。**"),
+  ).toBe("正文：注意：下载 。最后一句。");
+  expect(speakableText("算式 2 * 3 和 4 * 5。")).toBe("算式 2 * 3 和 4 * 5。");
+});
+
 test("an unterminated fence is dropped to the end", () => {
   const spoken = speakableText("说明\n\n```bash\nrm -rf /\n");
   expect(spoken).toBe("说明");

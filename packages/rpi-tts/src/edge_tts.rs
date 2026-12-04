@@ -211,32 +211,44 @@ async fn synthesize_stream_async(
 
     debug_connector_once();
 
+    receive_audio(ws, should_stop, on_chunk).await
+}
+
+async fn receive_audio(
+    mut ws: impl futures_util::Stream<Item = tokio_tungstenite::tungstenite::Result<Message>> + Unpin,
+    should_stop: &dyn Fn() -> bool,
+    on_chunk: &mut dyn FnMut(&[u8]),
+) -> Result<(StreamEnd, usize), String> {
     // Stream the audio out. Each binary frame carries a big-endian u16 header
     // length, then that header, then the payload; only `Path:audio` frames carry
     // MP3. The stop check is deliberately inside the loop *and* used to race the
     // socket read below, so a barge-in aborts the network fetch itself instead of
     // waiting for the utterance to finish arriving.
     let mut total = 0usize;
-    let mut ended = StreamEnd::Complete;
-    loop {
+    let ended = loop {
         if should_stop() {
-            ended = StreamEnd::Cancelled;
-            break;
+            break StreamEnd::Cancelled;
         }
 
         let next = tokio::time::timeout(std::time::Duration::from_millis(100), ws.next()).await;
         let msg = match next {
             // Poll interval elapsed with nothing to read: re-check the stop flag.
             Err(_elapsed) => continue,
-            Ok(None) => break,
+            Ok(None | Some(Ok(Message::Close(_)))) => {
+                return Err("Edge TTS connection closed before turn.end".into());
+            }
             Ok(Some(Ok(msg))) => msg,
             Ok(Some(Err(e))) => return Err(format!("WebSocket error: {e}")),
         };
 
         match msg {
             Message::Text(text) => {
-                if text.contains("Path:turn.end") {
-                    break;
+                if text
+                    .lines()
+                    .take_while(|line| !line.is_empty())
+                    .any(|line| line == "Path:turn.end")
+                {
+                    break StreamEnd::Complete;
                 }
             }
             Message::Binary(data) => {
@@ -260,10 +272,9 @@ async fn synthesize_stream_async(
                     }
                 }
             }
-            Message::Close(_) => break,
             _ => {}
         }
-    }
+    };
 
     if total == 0 {
         return Err("No audio data received from Edge TTS".into());
@@ -342,4 +353,41 @@ fn build_ssml(text: &str, voice: &str, rate: &str, pitch: &str, volume: &str) ->
          </voice>\
          </speak>"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::stream;
+
+    #[tokio::test]
+    async fn partial_audio_requires_a_turn_end_before_buffered_playback() {
+        let payload = b"\x00\x0aPath:audioabc";
+        for (last, complete) in [
+            (None, false),
+            (Some(Message::Close(None)), false),
+            (
+                Some(Message::Text(
+                    "Path:audio.metadata\r\n\r\nPath:turn.end".into(),
+                )),
+                false,
+            ),
+            (Some(Message::Text("Path:turn.end\r\n\r\n".into())), true),
+        ] {
+            let frames = std::iter::once(Message::Binary(payload.to_vec()))
+                .chain(last)
+                .map(Ok);
+            let mut bytes = Vec::new();
+            let result = receive_audio(stream::iter(frames), &|| false, &mut |part| {
+                bytes.extend_from_slice(part)
+            })
+            .await;
+            assert_eq!(bytes, b"abc");
+            if complete {
+                assert_eq!(result, Ok((StreamEnd::Complete, 3)));
+            } else {
+                assert!(result.unwrap_err().contains("before turn.end"));
+            }
+        }
+    }
 }
