@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::service::MAX_BULK_METADATA_SESSIONS;
+
 pub const SUPPORTED_COMMANDS: &[&str] = &[
     "get_state",
     "get_messages",
@@ -60,7 +62,14 @@ pub fn capabilities() -> Value {
             "settlementEvent": "agent_settled",
             "agentEndIsTerminal": false
         },
-        "limits": {"maxConcurrentPrompts": 1},
+        "limits": {
+            "maxConcurrentPrompts": 1,
+            // Sessions accepted in one bulk metadata request. The Web client
+            // chunks its sweeps by this value; above it the service rejects
+            // the whole batch, which used to silently disable auto-archiving
+            // whenever more sessions expired than one batch can carry.
+            "bulkMetadataSessionLimit": MAX_BULK_METADATA_SESSIONS,
+        },
         "parityComplete": false
     })
 }
@@ -102,6 +111,19 @@ mod tests {
             .unwrap()
             .iter()
             .any(|item| item == "prompt"));
+    }
+
+    #[test]
+    fn capabilities_expose_the_bulk_metadata_session_limit() {
+        // The Web client chunks its sweep by this value; omitting it sends
+        // whole batches that the service rejects above the ceiling.
+        let value = capabilities();
+        assert_eq!(
+            value["limits"]["bulkMetadataSessionLimit"]
+                .as_u64()
+                .unwrap_or(u64::MAX),
+            MAX_BULK_METADATA_SESSIONS as u64
+        );
     }
 
     #[test]

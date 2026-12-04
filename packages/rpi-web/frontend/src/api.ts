@@ -6,6 +6,25 @@ export interface UpdateEntry {
   reason?: string | null;
 }
 
+/**
+ * Sessions one bulk metadata request may carry. Mirrors
+ * `MAX_BULK_METADATA_SESSIONS` in rpi-extcore/src/service.rs: the service
+ * rejects a batch above the ceiling as a whole, so the client chunks instead
+ * of sending one oversized request that silently fails.
+ */
+export const BULK_METADATA_MAX_SESSIONS = 64;
+
+export interface BulkSessionMetadataResult {
+  updated: string[];
+  updatedSessions: {
+    sessionId: string;
+    pinned: boolean;
+    archived: boolean;
+    tags: string[];
+  }[];
+  skipped: { sessionId: string; code: string; error: string }[];
+}
+
 export interface UpdateInfo {
   currentVersion?: string;
   lastCheckedAt?: number;
@@ -876,23 +895,32 @@ export const api = {
       method: "POST",
       body: JSON.stringify(metadata),
     }),
-  bulkSessionMetadata: (
+  bulkSessionMetadata: async (
     sessionIds: string[],
     metadata: { pinned?: boolean; archived?: boolean; tags?: string[] },
-  ) =>
-    request<{
-      updated: string[];
-      updatedSessions: {
-        sessionId: string;
-        pinned: boolean;
-        archived: boolean;
-        tags: string[];
-      }[];
-      skipped: { sessionId: string; code: string; error: string }[];
-    }>("/sessions/metadata/batch", {
-      method: "POST",
-      body: JSON.stringify({ sessionIds, patch: metadata }),
-    }),
+    maxSessions = BULK_METADATA_MAX_SESSIONS,
+  ): Promise<BulkSessionMetadataResult> => {
+    // The service rejects a batch above its ceiling as a whole; chunking
+    // keeps a large stale set archiving instead of failing silently and
+    // never retrying past the first page load.
+    const updated: BulkSessionMetadataResult["updated"] = [];
+    const updatedSessions: BulkSessionMetadataResult["updatedSessions"] = [];
+    const skipped: BulkSessionMetadataResult["skipped"] = [];
+    for (let start = 0; start < sessionIds.length; start += maxSessions) {
+      const chunk = sessionIds.slice(start, start + maxSessions);
+      const result = await request<BulkSessionMetadataResult>(
+        "/sessions/metadata/batch",
+        {
+          method: "POST",
+          body: JSON.stringify({ sessionIds: chunk, patch: metadata }),
+        },
+      );
+      updated.push(...result.updated);
+      updatedSessions.push(...result.updatedSessions);
+      skipped.push(...result.skipped);
+    }
+    return { updated, updatedSessions, skipped };
+  },
   files: (
     projectId: string,
     path = "",

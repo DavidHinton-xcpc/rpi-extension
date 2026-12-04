@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { BULK_METADATA_MAX_SESSIONS } from "../src/api";
 import {
+  bulkMetadataSessionLimit,
   MAX_SESSION_AUTO_ARCHIVE_DAYS,
   MIN_SESSION_AUTO_ARCHIVE_DAYS,
   normalizeSessionAutoArchiveDays,
@@ -75,4 +77,22 @@ test("the selector keeps a stored window that is not a preset", () => {
     expect(sessionAutoArchiveOptions(preset)).toEqual([
       ...SESSION_AUTO_ARCHIVE_DAYS,
     ]);
+});
+
+test("the bulk metadata limit follows the service ceiling with a safe default", () => {
+  // The sweep chunks by the value the service reports; an older service omits
+  // it and the mirrored default must stay below any current ceiling.
+  expect(BULK_METADATA_MAX_SESSIONS).toBe(64);
+  expect(bulkMetadataSessionLimit({ limits: { bulkMetadataSessionLimit: 32 } })).toBe(32);
+  expect(bulkMetadataSessionLimit({ limits: { bulkMetadataSessionLimit: "64" } })).toBe(64);
+  expect(bulkMetadataSessionLimit({ limits: {} })).toBe(BULK_METADATA_MAX_SESSIONS);
+  expect(bulkMetadataSessionLimit({})).toBe(BULK_METADATA_MAX_SESSIONS);
+  expect(bulkMetadataSessionLimit(null)).toBe(BULK_METADATA_MAX_SESSIONS);
+  expect(bulkMetadataSessionLimit({ limits: { bulkMetadataSessionLimit: 0 } })).toBe(
+    BULK_METADATA_MAX_SESSIONS,
+  );
+  expect(bulkMetadataSessionLimit({ limits: { bulkMetadataSessionLimit: -5 } })).toBe(
+    BULK_METADATA_MAX_SESSIONS,
+  );
+  expect(bulkMetadataSessionLimit({ limits: { bulkMetadataSessionLimit: 3.9 } })).toBe(3);
 });
