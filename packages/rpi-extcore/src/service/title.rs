@@ -119,11 +119,7 @@ impl Service {
         origin: &Weak<HostSession>,
         watch: &mut CompactionWatch,
     ) {
-        if !self
-            .naming_enabled
-            .load(std::sync::atomic::Ordering::Acquire)
-            || self.title_generator.lock().unwrap().is_none()
-            || self.closing.load(std::sync::atomic::Ordering::Acquire)
+        if self.title_generator.is_none() || self.closing.load(std::sync::atomic::Ordering::Acquire)
         {
             return;
         }
@@ -174,15 +170,10 @@ impl Service {
         prompt: &str,
         compaction: Option<CompactionAnchor>,
     ) {
-        let Some(generator) = self.title_generator.lock().unwrap().clone() else {
+        let (Some(generator), Some(owner)) = (self.title_generator.clone(), self.owner.get())
+        else {
             return;
         };
-        let Some(owner) = self.owner.get() else {
-            return;
-        };
-        if !self.naming_enabled.load(Ordering::Acquire) {
-            return;
-        }
         let mut host_closed = host.closed_receiver();
         if self.closing.load(Ordering::Acquire) || *host_closed.borrow() {
             return;
@@ -336,20 +327,10 @@ impl Service {
                     .as_ref()
                     .and_then(|state| state["leafId"].as_str())
                     .filter(|leaf| !leaf.is_empty());
-                let (provider, model) = {
-                    // The settings panel's naming model wins over the session's own
-                    // binding; without an override the naming child follows the
-                    // session model, as before.
-                    let override_model = self.naming_model_override.read().await.clone();
-                    if let Some((provider, model)) = override_model {
-                        (Some(provider), Some(model))
-                    } else {
-                        native_state
-                            .as_ref()
-                            .map(naming::binding_from_state)
-                            .unwrap_or_default()
-                    }
-                };
+                let (provider, model) = native_state
+                    .as_ref()
+                    .map(naming::binding_from_state)
+                    .unwrap_or_default();
                 let context = if is_fork {
                     naming::fork_naming_context(
                         project.root.clone(),
