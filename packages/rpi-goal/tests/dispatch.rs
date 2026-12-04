@@ -22,7 +22,7 @@ fn starting_a_goal_dispatches_one_kickoff_prompt() {
 
     support::command("Ship the release");
     let sends = support::wait_for("SendMessage", 1, TIMEOUT);
-    let prompt = sends[0]["text"].as_str().unwrap();
+    let prompt = sends[0]["message"]["content"].as_str().unwrap();
     assert!(prompt.contains("Ship the release"), "{prompt}");
     assert!(prompt.contains("<goal_objective>"), "{prompt}");
     assert!(prompt.contains("<goal_id>"), "{prompt}");
@@ -30,6 +30,12 @@ fn starting_a_goal_dispatches_one_kickoff_prompt() {
 
     let goal = support::active_goal().unwrap();
     assert_eq!(goal["iteration"], json!(1));
+    assert!(sends[0].get("text").is_none());
+    let message = &sends[0]["message"];
+    assert_eq!(message["customType"], "goal");
+    assert_eq!(message["display"], true);
+    assert_eq!(message["details"]["goalId"], goal["id"]);
+    assert_eq!(message["details"]["iteration"], goal["iteration"]);
     assert!(prompt.contains(goal["id"].as_str().unwrap()));
 }
 
@@ -148,7 +154,7 @@ fn replacing_the_goal_makes_later_prompts_carry_the_new_objective_only() {
     support::sleep(120);
     let sends = support::sends_mentioning("Second objective");
     assert!(!sends.is_empty(), "the replacement must be continued");
-    let latest = sends.last().unwrap()["text"].as_str().unwrap().to_string();
+    let latest = sends.last().unwrap()["message"]["content"].as_str().unwrap();
     let goal = support::active_goal().unwrap();
     assert_ne!(goal["id"].as_str().unwrap(), first);
     assert!(!latest.contains(&first), "the stale goal id must not leak");

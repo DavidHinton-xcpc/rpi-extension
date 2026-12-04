@@ -161,7 +161,7 @@ pub fn sends_mentioning(marker: &str) -> Vec<Value> {
     calls_named("SendMessage")
         .into_iter()
         .filter(|call| {
-            call.get("text")
+            call.pointer("/message/content")
                 .and_then(|text| text.as_str())
                 .map(|text| text.contains(marker))
                 .unwrap_or(false)

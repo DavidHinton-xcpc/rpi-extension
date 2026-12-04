@@ -64,7 +64,7 @@ fn a_rejected_completion_claim_keeps_the_goal_going() {
     // The existing worker dispatches the verifier's next action — exactly once.
     let sends = support::wait_sends_mentioning("Run the test suite", 1, TIMEOUT);
     assert_eq!(sends.len(), 1, "the next action must dispatch exactly once");
-    let prompt = sends[0]["text"].as_str().unwrap();
+    let prompt = sends[0]["message"]["content"].as_str().unwrap();
     assert!(prompt.contains("rejected"), "{prompt}");
     assert!(prompt.contains("tests were never run"), "{prompt}");
     assert!(prompt.contains("<next_action>"), "{prompt}");

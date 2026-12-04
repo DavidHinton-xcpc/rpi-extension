@@ -373,7 +373,15 @@ fn dispatch(goal: &Goal, revision: u64, verdict_prompt: Option<(String, u64)>) {
     session.worker.automatic.store(true, Ordering::SeqCst);
     let result = crate::call_runtime(
         RuntimeActionId::SendMessage,
-        json!({"text": prompt, "triggerTurn": true}),
+        json!({
+            "message": {
+                "customType": state::GOAL_CUSTOM_TYPE,
+                "content": prompt,
+                "display": true,
+                "details": {"goalId": goal.id, "iteration": goal.iteration},
+            },
+            "triggerTurn": true,
+        }),
     );
     session.worker.automatic.store(false, Ordering::SeqCst);
     if session.worker.is_stopping() {

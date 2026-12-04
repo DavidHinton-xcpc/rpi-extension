@@ -32,7 +32,7 @@ fn start_command_returns_before_work_starts_and_status_reports_it() {
     // The worker sends the first work message without further user input.
     let sends = support::wait_for("SendMessage", 1, Duration::from_secs(3));
     assert_eq!(sends.len(), 1, "the first work message was never sent");
-    let prompt = sends[0]["text"].as_str().unwrap();
+    let prompt = sends[0]["message"]["content"].as_str().unwrap();
     assert!(prompt.contains("Ship the release"), "{prompt}");
     assert_eq!(sends[0]["triggerTurn"], true);
 
