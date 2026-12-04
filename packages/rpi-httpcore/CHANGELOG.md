@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.30](https://github.com/pi-rust/rpi-extension/compare/rpi-httpcore-v0.1.29...rpi-httpcore-v0.1.30) - 2026-12-04
+
+### Added
+
+- *(web)* related-files tab — session file tool records in the project panel ([#345](https://github.com/pi-rust/rpi-extension/pull/345))
+- *(web)* smart session naming in Settings, on by default, with a naming-model picker ([#340](https://github.com/pi-rust/rpi-extension/pull/340))
+- *(web)* add platform guidance and verified file presentation ([#330](https://github.com/pi-rust/rpi-extension/pull/330))
+- *(web)* smart session naming at prompt, compact and fork anchors ([#169](https://github.com/pi-rust/rpi-extension/pull/169))
+
+### Fixed
+
+- *(events)* share retained SSE replay payloads ([#174](https://github.com/pi-rust/rpi-extension/pull/174))
+- *(httpcore)* encode attachment names for project downloads ([#305](https://github.com/pi-rust/rpi-extension/pull/305))
+- *(extcore)* preserve whitespace in Git status paths ([#304](https://github.com/pi-rust/rpi-extension/pull/304))
+- *(extcore)* require a child directory for catalog-only projects ([#302](https://github.com/pi-rust/rpi-extension/pull/302))
+- *(extcore)* restore metadata for explicitly configured projects ([#299](https://github.com/pi-rust/rpi-extension/pull/299))
+- *(httpcore)* keep event authorization and revocation live together ([#259](https://github.com/pi-rust/rpi-extension/pull/259))
+- *(httpcore)* separate upload payload and multipart limits ([#247](https://github.com/pi-rust/rpi-extension/pull/247))
+- *(httpcore)* bound request-header reads and close unused sockets on stop ([#246](https://github.com/pi-rust/rpi-extension/pull/246))
+- *(httpcore)* keep shutting down when status output is closed ([#244](https://github.com/pi-rust/rpi-extension/pull/244))
+- *(httpcore)* join connections at the HTTP shutdown deadline ([#242](https://github.com/pi-rust/rpi-extension/pull/242))
+- *(httpcore)* reject invalid admission before listener startup ([#239](https://github.com/pi-rust/rpi-extension/pull/239))
+- *(httpcore)* honor stop while preparing the native backend ([#238](https://github.com/pi-rust/rpi-extension/pull/238))
+- *(httpcore)* retain native cleanup past HTTP drain deadline ([#233](https://github.com/pi-rust/rpi-extension/pull/233))
+
+### Other
+
+- *(web)* remove smart session naming from main ([#355](https://github.com/pi-rust/rpi-extension/pull/355))
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+- *(extcore)* reuse one run timing index across query selectors ([#297](https://github.com/pi-rust/rpi-extension/pull/297))
+- *(httpcore)* describe environment and authorization precedence ([#235](https://github.com/pi-rust/rpi-extension/pull/235))
+
 ## [0.1.29](https://github.com/pi-rust/rpi-extension/compare/rpi-httpcore-v0.1.28...rpi-httpcore-v0.1.29) - 2026-11-30
 
 ### Fixed

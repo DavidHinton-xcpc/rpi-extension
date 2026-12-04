@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.20](https://github.com/pi-rust/rpi-extension/compare/rpi-orchestrator-v0.1.19...rpi-orchestrator-v0.1.20) - 2026-12-04
+
+### Added
+
+- make subagent task byte limits configurable ([#343](https://github.com/pi-rust/rpi-extension/pull/343))
+
+### Other
+
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+
 ## [0.1.19](https://github.com/pi-rust/rpi-extension/compare/rpi-orchestrator-v0.1.18...rpi-orchestrator-v0.1.19) - 2026-11-27
 
 ### Other

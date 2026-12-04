@@ -1,6 +1,6 @@
 [package]
 name = "rpi-node-discovery"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ readme = "README.md"
 
 [dependencies]
 mdns-sd = "0.21.7"
-rpi-node-core = { path = "../rpi-node-core", version = "0.1.1" }
+rpi-node-core = { path = "../rpi-node-core", version = "0.1.2" }
 tokio = { workspace = true, features = ["sync", "time"] }
 
 [lints]

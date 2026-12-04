@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.6](https://github.com/pi-rust/rpi-extension/compare/rpi-ui-adapter-v0.1.5...rpi-ui-adapter-v0.1.6) - 2026-12-04
+
+### Other
+
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+
 ## [0.1.5](https://github.com/pi-rust/rpi-extension/compare/rpi-ui-adapter-v0.1.4...rpi-ui-adapter-v0.1.5) - 2026-11-27
 
 ### Other

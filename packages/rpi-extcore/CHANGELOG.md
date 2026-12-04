@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.22](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.21...rpi-extcore-v0.2.22) - 2026-12-04
+
+### Added
+
+- *(web)* related-files tab — session file tool records in the project panel ([#345](https://github.com/pi-rust/rpi-extension/pull/345))
+- *(web)* smart session naming in Settings, on by default, with a naming-model picker ([#340](https://github.com/pi-rust/rpi-extension/pull/340))
+- *(web)* add platform guidance and verified file presentation ([#330](https://github.com/pi-rust/rpi-extension/pull/330))
+- *(web)* smart session naming at prompt, compact and fork anchors ([#169](https://github.com/pi-rust/rpi-extension/pull/169))
+
+### Fixed
+
+- *(extcore)* keep retirement and settlement writes off async workers ([#348](https://github.com/pi-rust/rpi-extension/pull/348))
+- *(events)* share retained SSE replay payloads ([#174](https://github.com/pi-rust/rpi-extension/pull/174))
+- *(extcore)* preserve registry atomic-write ownership ([#322](https://github.com/pi-rust/rpi-extension/pull/322))
+- *(acp)* reuse the transcript selected for legacy load ([#320](https://github.com/pi-rust/rpi-extension/pull/320))
+- *(extcore)* reject duplicate native transcript header keys ([#315](https://github.com/pi-rust/rpi-extension/pull/315))
+- *(extcore)* bound legacy saved-session discovery ([#314](https://github.com/pi-rust/rpi-extension/pull/314))
+- *(extcore)* preserve whitespace in Git status paths ([#304](https://github.com/pi-rust/rpi-extension/pull/304))
+- *(extcore)* require a child directory for catalog-only projects ([#302](https://github.com/pi-rust/rpi-extension/pull/302))
+- *(extcore)* own and clean up project catalog staging files ([#300](https://github.com/pi-rust/rpi-extension/pull/300))
+- *(extcore)* isolate project catalogs for custom session registries ([#301](https://github.com/pi-rust/rpi-extension/pull/301))
+- *(extcore)* restore metadata for explicitly configured projects ([#299](https://github.com/pi-rust/rpi-extension/pull/299))
+- *(extcore)* validate run timing snapshots and reuse their checkpoints ([#298](https://github.com/pi-rust/rpi-extension/pull/298))
+- *(extcore)* release session admission while scanning run timings ([#293](https://github.com/pi-rust/rpi-extension/pull/293))
+- *(extcore)* wait for timing capacity before session admission ([#292](https://github.com/pi-rust/rpi-extension/pull/292))
+- *(extcore)* allow naming after a native host is replaced ([#289](https://github.com/pi-rust/rpi-extension/pull/289))
+- *(extcore)* keep attached area preferences in memory ([#288](https://github.com/pi-rust/rpi-extension/pull/288))
+- *(extcore)* use the native Host area entry point ([#287](https://github.com/pi-rust/rpi-extension/pull/287))
+- *(extcore)* keep attached area title changes in memory ([#286](https://github.com/pi-rust/rpi-extension/pull/286))
+- *(extcore)* bind automatic naming jobs to the native host lifetime ([#285](https://github.com/pi-rust/rpi-extension/pull/285))
+- *(extcore)* scope compaction naming history to each live watcher ([#284](https://github.com/pi-rust/rpi-extension/pull/284))
+- *(extcore)* pin automatic naming to the compaction entry ([#283](https://github.com/pi-rust/rpi-extension/pull/283))
+- *(extcore)* keep only copied prompts in fork naming context ([#276](https://github.com/pi-rust/rpi-extension/pull/276))
+- *(extcore)* scope naming compactions to the live branch ([#275](https://github.com/pi-rust/rpi-extension/pull/275))
+- *(extcore)* reuse validated compaction transcript locations ([#273](https://github.com/pi-rust/rpi-extension/pull/273))
+- *(extcore)* bound queued session naming work ([#266](https://github.com/pi-rust/rpi-extension/pull/266))
+- *(extcore)* offload compaction directory resolution ([#264](https://github.com/pi-rust/rpi-extension/pull/264))
+- *(extcore)* preserve compaction at the transcript tail boundary ([#263](https://github.com/pi-rust/rpi-extension/pull/263))
+- *(extcore)* name sessions from accepted prompts only ([#262](https://github.com/pi-rust/rpi-extension/pull/262))
+- *(extcore)* cancel and join session naming on shutdown ([#261](https://github.com/pi-rust/rpi-extension/pull/261))
+- *(naming)* carry the naming instruction on stdin, not --system-prompt ([#255](https://github.com/pi-rust/rpi-extension/pull/255))
+- *(httpcore)* separate upload payload and multipart limits ([#247](https://github.com/pi-rust/rpi-extension/pull/247))
+- *(extcore)* preserve Local Host settlement while draining ([#240](https://github.com/pi-rust/rpi-extension/pull/240))
+- *(extcore)* release queued fork and clone capacity on cancellation ([#241](https://github.com/pi-rust/rpi-extension/pull/241))
+- *(extcore)* release idle reaper ownership between ticks ([#236](https://github.com/pi-rust/rpi-extension/pull/236))
+- *(extcore)* cancel session starts before lifecycle admission ([#234](https://github.com/pi-rust/rpi-extension/pull/234))
+
+### Other
+
+- *(web)* remove smart session naming from main ([#355](https://github.com/pi-rust/rpi-extension/pull/355))
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+- *(extcore)* limit registry upsert rollback to one entry ([#321](https://github.com/pi-rust/rpi-extension/pull/321))
+- *(extcore)* move owned saved history into replay ([#318](https://github.com/pi-rust/rpi-extension/pull/318))
+- *(extcore)* reuse transcript filename patterns during timing discovery ([#316](https://github.com/pi-rust/rpi-extension/pull/316))
+- *(extcore)* avoid copying validated native history pages ([#312](https://github.com/pi-rust/rpi-extension/pull/312))
+- *(extcore)* compute project directory sort keys once ([#303](https://github.com/pi-rust/rpi-extension/pull/303))
+- *(extcore)* reuse one run timing index across query selectors ([#297](https://github.com/pi-rust/rpi-extension/pull/297))
+- *(extcore)* align partial timing record buffer growth ([#296](https://github.com/pi-rust/rpi-extension/pull/296))
+- *(extcore)* cap retained run timing scan memory ([#294](https://github.com/pi-rust/rpi-extension/pull/294))
+- *(extcore)* reuse verified native preview support ([#290](https://github.com/pi-rust/rpi-extension/pull/290))
+- *(extcore)* skip compaction probes for user-assigned titles ([#282](https://github.com/pi-rust/rpi-extension/pull/282))
+
 ## [0.2.21](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.20...rpi-extcore-v0.2.21) - 2026-11-30
 
 ### Fixed

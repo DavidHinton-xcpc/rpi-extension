@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.20](https://github.com/pi-rust/rpi-extension/compare/rpi-im-message-v0.1.19...rpi-im-message-v0.1.20) - 2026-12-04
+
+### Other
+
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+
 ## [0.1.19](https://github.com/pi-rust/rpi-extension/compare/rpi-im-message-v0.1.18...rpi-im-message-v0.1.19) - 2026-11-28
 
 ### Added

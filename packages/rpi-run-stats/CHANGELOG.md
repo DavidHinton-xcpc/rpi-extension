@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.10](https://github.com/pi-rust/rpi-extension/compare/rpi-run-stats-v0.1.9...rpi-run-stats-v0.1.10) - 2026-12-04
+
+### Other
+
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+
 ## [0.1.9](https://github.com/pi-rust/rpi-extension/compare/rpi-run-stats-v0.1.8...rpi-run-stats-v0.1.9) - 2026-11-30
 
 ### Other

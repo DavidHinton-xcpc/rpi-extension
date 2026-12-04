@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/pi-rust/rpi-extension/compare/rpi-node-v0.1.4...rpi-node-v0.1.5) - 2026-12-04
+
+### Other
+
+- updated the following local packages: rpi-stdio, rpi-node-core, rpi-node-discovery
+
 ## [0.1.4](https://github.com/pi-rust/rpi-extension/compare/rpi-node-v0.1.3...rpi-node-v0.1.4) - 2026-12-04
 
 ### Added

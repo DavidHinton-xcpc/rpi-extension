@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.25](https://github.com/pi-rust/rpi-extension/compare/rpi-acp-v0.2.24...rpi-acp-v0.2.25) - 2026-12-04
+
+### Fixed
+
+- *(acp)* reuse the transcript selected for legacy load ([#320](https://github.com/pi-rust/rpi-extension/pull/320))
+- *(acp)* stop history replay when output closes ([#319](https://github.com/pi-rust/rpi-extension/pull/319))
+- *(extcore)* bound legacy saved-session discovery ([#314](https://github.com/pi-rust/rpi-extension/pull/314))
+
+### Other
+
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+- *(acp)* document native progress companions for backups ([#317](https://github.com/pi-rust/rpi-extension/pull/317))
+- *(acp)* reap sessions concurrently on connection shutdown ([#313](https://github.com/pi-rust/rpi-extension/pull/313))
+- *(acp)* select the native transcript by session identity ([#311](https://github.com/pi-rust/rpi-extension/pull/311))
+- *(acp)* avoid a saved-session scan when closing an attached session ([#309](https://github.com/pi-rust/rpi-extension/pull/309))
+- *(acp)* order typed session list cancellation deterministically ([#277](https://github.com/pi-rust/rpi-extension/pull/277))
+
 ## [0.2.24](https://github.com/pi-rust/rpi-extension/compare/rpi-acp-v0.2.23...rpi-acp-v0.2.24) - 2026-11-30
 
 ### Fixed

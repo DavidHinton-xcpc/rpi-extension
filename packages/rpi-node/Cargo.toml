@@ -1,6 +1,6 @@
 [package]
 name = "rpi-node"
-version = "0.1.4"
+version = "0.1.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -31,10 +31,10 @@ supported-targets = [
 [dependencies]
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, optional = true }
-rpi-node-core = { path = "../rpi-node-core", version = "0.1.1" }
-rpi-node-discovery = { path = "../rpi-node-discovery", version = "0.1.1" }
+rpi-node-core = { path = "../rpi-node-core", version = "0.1.2" }
+rpi-node-discovery = { path = "../rpi-node-discovery", version = "0.1.2" }
 rpi-plugin-sdk = { workspace = true, features = ["stdio"], optional = true }
-rpi-stdio = { path = "../rpi-stdio", version = "0.1.0", optional = true }
+rpi-stdio = { path = "../rpi-stdio", version = "0.1.1", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"

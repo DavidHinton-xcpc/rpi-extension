@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/pi-rust/rpi-extension/compare/rpi-node-core-v0.1.1...rpi-node-core-v0.1.2) - 2026-12-04
+
+### Other
+
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+
 ## [0.1.1](https://github.com/pi-rust/rpi-extension/compare/rpi-node-core-v0.1.0...rpi-node-core-v0.1.1) - 2026-11-27
 
 ### Other

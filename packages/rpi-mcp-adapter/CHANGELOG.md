@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.16](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-adapter-v0.2.15...rpi-mcp-adapter-v0.2.16) - 2026-12-04
+
+### Other
+
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+- *(mcp)* give parallel stdio fixtures unique paths ([#328](https://github.com/pi-rust/rpi-extension/pull/328))
+
 ## [0.2.15](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-adapter-v0.2.14...rpi-mcp-adapter-v0.2.15) - 2026-11-29
 
 ### Fixed

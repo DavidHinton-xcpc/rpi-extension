@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.16](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.15...rpi-provider-v0.1.16) - 2026-12-04
+
+### Other
+
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+
 ## [0.1.15]
 
 ### Added

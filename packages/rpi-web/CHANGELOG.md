@@ -2,6 +2,67 @@
 
 ## [Unreleased]
 
+## [0.1.113](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.101...rpi-web-v0.1.113) - 2026-12-04
+
+### Added
+
+- *(web)* related-files tab — session file tool records in the project panel ([#345](https://github.com/pi-rust/rpi-extension/pull/345))
+- *(web)* route PDF, spreadsheet, Office and images to rich preview in file panel ([#353](https://github.com/pi-rust/rpi-extension/pull/353))
+- *(web)* smart session naming in Settings, on by default, with a naming-model picker ([#340](https://github.com/pi-rust/rpi-extension/pull/340))
+- *(web)* add platform guidance and verified file presentation ([#330](https://github.com/pi-rust/rpi-extension/pull/330))
+- *(web)* choose which readouts the composer footer shows ([#258](https://github.com/pi-rust/rpi-extension/pull/258))
+- *(web)* drop files on the composer, show upload progress, preview sent images ([#257](https://github.com/pi-rust/rpi-extension/pull/257))
+- *(web)* smart session naming at prompt, compact and fork anchors ([#169](https://github.com/pi-rust/rpi-extension/pull/169))
+- *(web)* convert auto-archive setting to dropdown ([#168](https://github.com/pi-rust/rpi-extension/pull/168))
+
+### Fixed
+
+- *(web)* suppress blue selection blocks on touch taps ([#341](https://github.com/pi-rust/rpi-extension/pull/341))
+- *(web)* label the queued message send-now action ([#357](https://github.com/pi-rust/rpi-extension/pull/357))
+- *(web)* match the browser tab icon to the rpi logo ([#352](https://github.com/pi-rust/rpi-extension/pull/352))
+- *(web)* show stop progress until the run settles ([#344](https://github.com/pi-rust/rpi-extension/pull/344))
+- *(web)* footer context meter survives events that land after message_end ([#346](https://github.com/pi-rust/rpi-extension/pull/346))
+- *(web)* remove toolbar runtime settings shortcut ([#338](https://github.com/pi-rust/rpi-extension/pull/338))
+- *(web)* refresh footer context meter on message_end ([#331](https://github.com/pi-rust/rpi-extension/pull/331))
+- *(web)* bound the embedded trace and dedupe the details sheet ([#329](https://github.com/pi-rust/rpi-extension/pull/329))
+- *(web)* expose Markdown preview in the project files panel ([#334](https://github.com/pi-rust/rpi-extension/pull/334))
+- *(web)* fit version badges to the actual sidebar width ([#326](https://github.com/pi-rust/rpi-extension/pull/326))
+- *(web)* disable send during session preference restore ([#327](https://github.com/pi-rust/rpi-extension/pull/327))
+- *(web)* reject session creation responses without an ID ([#325](https://github.com/pi-rust/rpi-extension/pull/325))
+- *(web)* collapse footer readout toggles behind their settings row ([#323](https://github.com/pi-rust/rpi-extension/pull/323))
+- *(web)* gracefully shut down on SIGTERM ([#295](https://github.com/pi-rust/rpi-extension/pull/295))
+- *(web)* fall back to message usage for the footer context readout ([#291](https://github.com/pi-rust/rpi-extension/pull/291))
+- *(web)* retry interrupted successful JSON reads ([#310](https://github.com/pi-rust/rpi-extension/pull/310))
+- *(web)* preserve exact match priority in file preview lookup ([#308](https://github.com/pi-rust/rpi-extension/pull/308))
+- *(web)* keep JSON body reads cancellable ([#307](https://github.com/pi-rust/rpi-extension/pull/307))
+- *(httpcore)* encode attachment names for project downloads ([#305](https://github.com/pi-rust/rpi-extension/pull/305))
+- *(web)* abort project file lookup with the preview ([#306](https://github.com/pi-rust/rpi-extension/pull/306))
+- *(extcore)* isolate project catalogs for custom session registries ([#301](https://github.com/pi-rust/rpi-extension/pull/301))
+- *(extcore)* keep attached area preferences in memory ([#288](https://github.com/pi-rust/rpi-extension/pull/288))
+- *(extcore)* use the native Host area entry point ([#287](https://github.com/pi-rust/rpi-extension/pull/287))
+- *(web)* offer Code Mode child inspection under its real tool name ([#271](https://github.com/pi-rust/rpi-extension/pull/271))
+- *(web)* route plan-mode results to the plan card ([#270](https://github.com/pi-rust/rpi-extension/pull/270))
+- *(web)* answer permission and confirm dialogs in the native shape ([#269](https://github.com/pi-rust/rpi-extension/pull/269))
+- *(web)* carry PR 198 connection-error scoping into main ([#267](https://github.com/pi-rust/rpi-extension/pull/267))
+- *(web)* align slash command menu rows ([#248](https://github.com/pi-rust/rpi-extension/pull/248))
+- *(web)* bound the remembered connection-error records ([#183](https://github.com/pi-rust/rpi-extension/pull/183))
+
+### Other
+
+- *(web)* bump to 0.1.113-preview ([#362](https://github.com/pi-rust/rpi-extension/pull/362))
+- Hide Goal automatic prompts from Web queues ([#358](https://github.com/pi-rust/rpi-extension/pull/358))
+- Show delegate_task progress in collapsed Web cards ([#349](https://github.com/pi-rust/rpi-extension/pull/349))
+- *(web)* bump to 0.1.112-preview ([#356](https://github.com/pi-rust/rpi-extension/pull/356))
+- *(web)* remove smart session naming from main ([#355](https://github.com/pi-rust/rpi-extension/pull/355))
+- Keep Goal context notices out of the Web message queue ([#354](https://github.com/pi-rust/rpi-extension/pull/354))
+- Fix Web read-aloud truncation and spoken Markdown markers ([#350](https://github.com/pi-rust/rpi-extension/pull/350))
+- Show Web skill tool messages as skills:<name> ([#347](https://github.com/pi-rust/rpi-extension/pull/347))
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+- Add Web prompt actions and keep Send now pending through delivery ([#339](https://github.com/pi-rust/rpi-extension/pull/339))
+- *(web)* load syntax highlighting on demand ([#324](https://github.com/pi-rust/rpi-extension/pull/324))
+- *(release)* rpi-web 0.1.107 stable ([#272](https://github.com/pi-rust/rpi-extension/pull/272))
+- *(web)* use immutable update CLI fixtures ([#245](https://github.com/pi-rust/rpi-extension/pull/245))
+
 ### Added
 
 - related-files tab in the project panel: every file path an explicit read/write/edit tool call touched in the open session, newest first, capped at 200 with an explicit truncation note; project-contained rows open the existing preview (download included), outside-project rows offer copy-path only

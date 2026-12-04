@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7](https://github.com/pi-rust/rpi-extension/compare/rpi-todo-v0.3.6...rpi-todo-v0.3.7) - 2026-12-04
+
+### Other
+
+- refresh bilingual crate READMEs and complete the extension catalog ([#336](https://github.com/pi-rust/rpi-extension/pull/336))
+
 ## [0.3.6](https://github.com/pi-rust/rpi-extension/compare/rpi-todo-v0.3.5...rpi-todo-v0.3.6) - 2026-11-27
 
 ### Other
