@@ -51,17 +51,31 @@
 .delegation-error {
   color: var(--danger);
 }
+.delegation-card .tool-summary-meta {
+  max-inline-size: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.delegation-summary-meta,
 .delegation-progress {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 4px;
 }
-
+.delegation-summary-role {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.delegation-progress {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
 .delegation-progress progress {
-  inline-size: clamp(4rem, 24vw, 12rem);
+  inline-size: clamp(24px, 8vw, 72px);
+  block-size: 6px;
+  accent-color: var(--blue);
 }
-
 .delegation-report {
   font-size: 12px;
   line-height: 1.6;

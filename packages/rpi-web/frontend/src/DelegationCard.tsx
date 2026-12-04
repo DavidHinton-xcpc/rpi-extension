@@ -24,6 +24,8 @@ export function DelegationCard({
 }) {
   const t = (key: MessageKey) => translate(language, key);
   const waiting = row.status === "pending" || row.status === "running";
+  const progress = row.status === "error" ? undefined : info.progressPercent;
+  const progressLabel = t("delegateProgressEstimate");
   const metadata: Array<[MessageKey, string | number | undefined]> = [
     [
       "delegateMaxTurns",
@@ -41,7 +43,23 @@ export function DelegationCard({
       expansion={expansion}
       toolName={row.name}
       target={info.task}
-      meta={info.role || undefined}
+      meta={
+        progress === undefined ? (
+          info.role || undefined
+        ) : (
+          <span className="delegation-summary-meta">
+            {info.role && (
+              <span className="delegation-summary-role" title={info.role}>
+                {info.role}
+              </span>
+            )}
+            <span className="delegation-progress" title={progressLabel}>
+              <progress aria-label={progressLabel} value={progress} max={100} />
+              <span aria-hidden="true">{progress}%</span>
+            </span>
+          </span>
+        )
+      }
       status={row.status}
       doneLabel={t("delegateCallDone")}
       language={language}
@@ -75,17 +93,6 @@ export function DelegationCard({
             </div>
           )}
         </dl>
-        {info.progressPercent !== undefined && row.status !== "error" && (
-          <div className="delegation-progress">
-            <span>{t("delegateProgressEstimate")}</span>
-            <progress
-              aria-label={t("delegateProgressEstimate")}
-              value={info.progressPercent}
-              max={100}
-            />
-            <span>{info.progressPercent}%</span>
-          </div>
-        )}
         {info.turnLimited && (
           <p className="delegation-limit">{t("delegateTurnLimit")}</p>
         )}
