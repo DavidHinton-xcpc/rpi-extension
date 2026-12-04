@@ -23,3 +23,28 @@ const deliverAs: Record<string, string> = {
 export function queueDeliverAs(kind: string): string | null {
   return deliverAs[kind] ?? null;
 }
+
+/**
+ * Goal dispatches through SendMessage, which can enqueue ordinary user text
+ * while a run is active. Hosts without origin metadata expose the prompt
+ * envelope from rpi-goal/src/prompts.rs. Require both its heading and body
+ * markers so ordinary messages that mention Goal still appear in the queue.
+ */
+export function isGoalDispatchPrompt(text: string): boolean {
+  const [heading] = text.split("\n", 1);
+  const goalHeading =
+    heading === "Work on the active goal until it is complete." ||
+    /^Continue the active goal until it is complete\. This is automatic continuation #\d+; the full objective persists across turns\.$/.test(
+      heading,
+    ) ||
+    heading.startsWith(
+      "The completion claim for the active goal was reviewed by an external verifier and rejected.",
+    );
+  return (
+    goalHeading &&
+    text.includes("\n<goal_objective>\n") &&
+    text.includes("\n</goal_objective>\n\n<goal_id>\n") &&
+    text.includes("\n</goal_id>\nThis goal_id is only the stale-turn guard") &&
+    text.includes("\n\nGoal-mode rules:\n")
+  );
+}

@@ -664,12 +664,34 @@ test("Stop falls back to abort when the live host predates stop_run", async ({
   await open(page, host);
   await ready(page, host);
   await expect(stopButton(page)).toBeEnabled();
+  const goalPrompt = [
+    "Continue the active goal until it is complete. This is automatic continuation #2; the full objective persists across turns.",
+    "",
+    "<goal_objective>",
+    "Review the build",
+    "</goal_objective>",
+    "",
+    "<goal_id>",
+    "demo-goal-2",
+    "</goal_id>",
+    "This goal_id is only the stale-turn guard for goal_complete / goal_blocked / goal_wait, not part of the objective.",
+    "",
+    "Goal-mode rules:",
+    "- Preserve the full objective across turns.",
+  ].join("\n");
   host.expectCommand(A, "abort", {
-    json: envelope("abort", { aborted: true, steer: [], followUp: [] }),
+    json: envelope("abort", {
+      aborted: true,
+      steer: [{ text: goalPrompt }, { text: "User steering message" }],
+      followUp: [{ text: "User follow-up" }],
+    }),
   });
   await stopButton(page).click();
   await received(host, A, "abort");
   expect(commandBodies(host, "stop_run")).toEqual([]);
+  await expect(input(page)).toHaveValue(
+    "User steering message\n\nUser follow-up",
+  );
 });
 
 test("manual Stop waits for native settlement, then empty Enter continues while a draft still sends normally", async ({
