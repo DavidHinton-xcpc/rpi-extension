@@ -1,0 +1,146 @@
+/* Regression coverage for touch text selection: taps on rows and tool cards
+   must not paint the browser's blue selection block, while deliberate text
+   selection inside messages and command output still works. */
+import { devices, expect, test, type Page } from "@playwright/test";
+
+const sessionId = "session-1";
+const capabilities = {
+  protocol: "rpi",
+  version: "9.9.9",
+  piCompatibilityTarget: "1.2.0",
+  supportedCommands: ["get_state", "get_messages", "prompt"],
+  supportedActions: [],
+  parityComplete: false,
+};
+const session = {
+  sessionId,
+  projectId: "project-a",
+  title: "Selection regression",
+  status: "ready",
+  createdAt: 1_800_000_000_000,
+  updatedAt: 1_800_000_000_000,
+};
+const response = (data: unknown, command = "mock") => ({
+  type: "response",
+  command,
+  success: true,
+  data,
+});
+
+async function mockHost(page: Page) {
+  await page.route("**/api/v1/**", (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/v1/auth")
+      return route.fulfill({ json: { required: false, authenticated: true } });
+    if (pathname === "/api/v1/capabilities")
+      return route.fulfill({ json: capabilities });
+    if (pathname === "/api/v1/sessions")
+      return route.fulfill({ json: { sessions: [session] } });
+    if (pathname === `/api/v1/sessions/${sessionId}/open`)
+      return route.fulfill({ json: session });
+    if (pathname === `/api/v1/sessions/${sessionId}/snapshot`)
+      return route.fulfill({
+        json: {
+          sessionId,
+          messages: [
+            {
+              role: "user",
+              entryId: "message-1",
+              content: [{ type: "text", text: "Selectable user text" }],
+              timestamp: 1,
+            },
+            {
+              role: "assistant",
+              timestamp: 2,
+              content: [
+                {
+                  type: "toolCall",
+                  id: "call-1",
+                  name: "bash",
+                  arguments: { command: "cd /home/ubuntu/work/rpi-extension" },
+                },
+              ],
+            },
+            {
+              role: "toolResult",
+              toolCallId: "call-1",
+              toolName: "bash",
+              isError: false,
+              content: [{ type: "text", text: "done" }],
+              timestamp: 3,
+            },
+          ],
+          events: [],
+          lastSeq: 3,
+          leafId: "message-2",
+          pendingResume: false,
+        },
+      });
+    if (pathname === `/api/v1/sessions/${sessionId}/events`)
+      return route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: 'event: ready\ndata: {"type":"ready"}\n\n',
+      });
+    if (pathname === `/api/v1/sessions/${sessionId}/commands`) {
+      const body = route.request().postDataJSON() as { type?: string };
+      if (body.type === "get_state")
+        return route.fulfill({
+          json: response({ modelId: "m", provider: "p" }, body.type),
+        });
+      if (body.type === "get_history")
+        return route.fulfill({
+          json: response(
+            { records: [], total: 0, hasMore: false, openOperations: [] },
+            body.type,
+          ),
+        });
+      if (body.type === "get_queue")
+        return route.fulfill({
+          json: response({ items: [], count: 0 }, body.type),
+        });
+      return route.fulfill({ json: response({}, body.type) });
+    }
+    return route.fulfill({ json: response({}) });
+  });
+}
+
+test.use({ ...devices["Pixel 5"] });
+
+test("mobile taps on transcript rows do not create text selections", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.goto(`/?session=${sessionId}`);
+
+  const summary = page.locator(".tool-card > summary").first();
+  await expect(summary).toContainText("bash");
+  await summary.click();
+
+  const state = await page.evaluate(() => {
+    const style = (selector: string) => {
+      const element = document.querySelector(selector);
+      if (!element) return null;
+      const computed = getComputedStyle(element);
+      return {
+        select: computed.userSelect || computed.webkitUserSelect,
+        tapHighlight: computed.webkitTapHighlightColor,
+      };
+    };
+    return {
+      selection: String(window.getSelection() ?? ""),
+      body: style("body"),
+      message: style(".message-body"),
+      command: style(".shell-command-code"),
+      summary: style(".tool-card > summary"),
+    };
+  });
+
+  expect(state.selection).toBe("");
+  expect(state.body?.select).toBe("none");
+  expect(state.summary?.select).toBe("none");
+  expect(state.summary?.tapHighlight).toBe("rgba(0, 0, 0, 0)");
+  // Copyable text remains explicitly selectable.
+  expect(state.message?.select).toBe("text");
+  expect(state.command?.select).toBe("text");
+});

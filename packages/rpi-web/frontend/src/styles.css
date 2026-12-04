@@ -54,8 +54,13 @@
 * {
   box-sizing: border-box;
 }
+html {
+  -webkit-tap-highlight-color: transparent;
+}
 body {
   margin: 0;
+  -webkit-user-select: none;
+  user-select: none;
 }
 button,
 input,
@@ -64,15 +69,19 @@ select {
   font: inherit;
 }
 button,
-a,
-input,
-textarea,
-select {
-  -webkit-tap-highlight-color: transparent;
-}
-button,
 a {
   touch-action: manipulation;
+}
+/* Text stays selectable, but only where the user deliberately selects text.
+   Interactive rows and tool details must not turn a tap or long press into a
+   browser text-selection block on touch devices. */
+.message-body,
+.attachment-path code,
+.shell-card .shell-window .shell-input,
+.shell-card .shell-window .shell-output,
+.tool-card pre {
+  -webkit-user-select: text;
+  user-select: text;
 }
 button {
   display: inline-flex;
@@ -1932,6 +1941,7 @@ details[open] > summary:before {
   padding: 5px var(--tool-summary-inline-padding);
   border-radius: 5px;
   color: var(--muted);
+  -webkit-tap-highlight-color: transparent;
 }
 .tool-card > summary::before {
   content: none;
