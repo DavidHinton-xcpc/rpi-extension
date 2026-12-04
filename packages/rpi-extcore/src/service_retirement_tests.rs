@@ -228,6 +228,39 @@ async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 #[tokio::test]
+async fn a_slow_registry_write_leaves_the_async_worker_available() {
+    let f = Fixture::new().await;
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+    let registry = Arc::clone(&f.service.registry);
+    let id = f.id.clone();
+    let write = tokio::spawn(async move {
+        persist_registry(&registry, move |registry| {
+            started_tx.send(()).unwrap();
+            release_rx
+                .recv_timeout(Duration::from_secs(2))
+                .map_err(|error| error.to_string())?;
+            registry.note_turn_ended(&id, 200)
+        })
+        .await
+    });
+
+    started_rx.await.unwrap();
+    let write_is_active = f.service.registry.try_read().is_err();
+    let released = release_tx.send(()).is_ok();
+    let result = write.await.unwrap();
+    assert!(
+        write_is_active && released,
+        "registry write blocked the async worker"
+    );
+    assert!(result.unwrap());
+    let reopened = Registry::load(f.service.config.registry.clone()).unwrap();
+    assert_eq!(reopened.get(&f.id).unwrap().last_turn_ended_at, Some(200));
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn turn_end_watcher_releases_a_closed_host_after_recording_settlement() {
     let f = Fixture::new().await;
     let (host, events, _peer) = f.connect().await;

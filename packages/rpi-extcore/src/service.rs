@@ -300,6 +300,19 @@ pub struct Service {
     /// One naming job per live session and native host epoch.
     title_in_flight: Arc<std::sync::Mutex<std::collections::HashSet<title::TitleJobKey>>>,
 }
+
+/// Acquire the single writer before using a blocking worker. The worker
+/// keeps the write guard until persistence returns, including on cancellation.
+async fn persist_registry<T: Send + 'static>(
+    registry: &Arc<RwLock<Registry>>,
+    update: impl FnOnce(&mut Registry) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let mut registry = Arc::clone(registry).write_owned().await;
+    tokio::task::spawn_blocking(move || update(&mut registry))
+        .await
+        .map_err(|error| format!("registry writer failed: {error}"))?
+}
+
 impl Service {
     pub fn new(
         config: BackendConfig,
@@ -649,8 +662,12 @@ impl Service {
                 let observation = *observations.borrow_and_update();
                 if let Some(ended_at) = observation.ended_at.filter(|time| Some(*time) != persisted)
                 {
-                    let mut registry = registry.write().await;
-                    match registry.note_turn_ended(&session_id, ended_at) {
+                    let persisted_id = session_id.clone();
+                    match persist_registry(&registry, move |registry| {
+                        registry.note_turn_ended(&persisted_id, ended_at)
+                    })
+                    .await
+                    {
                         Ok(_) => persisted = Some(ended_at),
                         Err(error) => {
                             eprintln!(
@@ -658,7 +675,6 @@ impl Service {
                             );
                         }
                     }
-                    drop(registry);
                     // Manual `/compact` and threshold compaction both append a
                     // compaction entry before settlement, so one probe covers
                     // both anchors and never invents a third trigger.
@@ -802,8 +818,11 @@ impl Service {
                     .map(|ended_at| (watcher.session_id.clone(), ended_at))
             })
             .collect::<Vec<_>>();
-        let mut registry = self.registry.write().await;
-        if let Err(error) = registry.flush_turn_ends(&settlements) {
+        if let Err(error) = persist_registry(&self.registry, move |registry| {
+            registry.flush_turn_ends(&settlements)
+        })
+        .await
+        {
             eprintln!("rpi-extcore: cannot persist turn ends on shutdown: {error}");
         }
     }

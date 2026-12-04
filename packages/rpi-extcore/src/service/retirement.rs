@@ -420,22 +420,20 @@ async fn delete_owned(state: &Service, id: String) -> ServiceReply {
                 .expect("known or live checked")
                 .snapshot()
                 .await;
-            if state
-                .registry
-                .write()
+            let entry = RegistryEntry {
+                session_id: id.clone(),
+                project_id: Some(state.default_project_id.clone()),
+                title: snapshot.title,
+                title_source: None,
+                parent_session_id: None,
+                fork_entry_id: None,
+                relation: None,
+                created_at: snapshot.created_at,
+                updated_at: snapshot.updated_at,
+                last_turn_ended_at: None,
+            };
+            if persist_registry(&state.registry, move |registry| registry.upsert(entry))
                 .await
-                .upsert(RegistryEntry {
-                    session_id: id.clone(),
-                    project_id: Some(state.default_project_id.clone()),
-                    title: snapshot.title,
-                    title_source: None,
-                    parent_session_id: None,
-                    fork_entry_id: None,
-                    relation: None,
-                    created_at: snapshot.created_at,
-                    updated_at: snapshot.updated_at,
-                    last_turn_ended_at: None,
-                })
                 .is_err()
             {
                 return (ReplyKind::Unavailable, json!({"error":"Session deletion intent could not be saved", "code":"session_deletion_storage"})).into_reply();
@@ -464,12 +462,13 @@ async fn delete_owned(state: &Service, id: String) -> ServiceReply {
             Ok(Err(error)) => return error.into_reply(),
             Err(_) => return owner_error().into_reply(),
         };
-        if state
-            .registry
-            .write()
-            .await
-            .begin_deletion(&id, prepared.plan().clone())
-            .is_err()
+        let plan = prepared.plan().clone();
+        let deleting_id = id.clone();
+        if persist_registry(&state.registry, move |registry| {
+            registry.begin_deletion(&deleting_id, plan)
+        })
+        .await
+        .is_err()
         {
             return (ReplyKind::Unavailable, json!({"error":"Session deletion intent could not be saved", "code":"session_deletion_storage"})).into_reply();
         }
@@ -483,7 +482,10 @@ async fn delete_owned(state: &Service, id: String) -> ServiceReply {
         Err(_) => return owner_error().into_reply(),
     }
     // Registry failure retains the exact manifest, so DELETE can safely retry.
-    if state.registry.write().await.remove(&id).is_err() {
+    if persist_registry(&state.registry, move |registry| registry.remove(&id))
+        .await
+        .is_err()
+    {
         return (ReplyKind::Unavailable, json!({"error":"Session deletion completion could not be saved", "code":"session_deletion_storage"})).into_reply();
     }
     ReplyKind::Empty.into_reply()

@@ -298,6 +298,8 @@ installed-extension qualification, Unix native execution or deployment.
   and persists the final value before releasing its subscription at closure.
   Service shutdown flushes observations still awaiting a registry write and
   retries the latest observation per session retained after a write failure.
+  Settlement and permanent-deletion registry writes run on a blocking worker
+  that holds the registry write guard through the durable commit.
 - Run timing requests wait for reader capacity before acquiring session
   lifecycle admission. The blocking read owns its slot through completion.
   Session lifecycle admission covers routing and revalidation around the scan.
