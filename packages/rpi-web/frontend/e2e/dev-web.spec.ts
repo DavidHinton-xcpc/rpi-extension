@@ -663,6 +663,9 @@ test("capabilities gate the history and queue inspector", async ({ page }) => {
       .locator(".inspector .queue-item")
       .getByRole("button", { name: "Send now: pending", exact: true }),
   ).toBeVisible();
+  await expect(
+    page.locator(".inspector .queue-item button.queue-send-now"),
+  ).toHaveText("Send now");
   const cancel = page.waitForRequest(
     (request) =>
       request.url().endsWith(`/sessions/${sessionId}/commands`) &&
@@ -1023,7 +1026,9 @@ test("stopping a run keeps queued messages in the queue", async ({ page }) => {
   await expect(stopping).toBeVisible();
   settled = true;
   await expect(stopping).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Abort", exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Abort", exact: true }),
+  ).toHaveCount(0);
 });
 
 test("queue history toggles in the details sheet", async ({ page }) => {
@@ -13442,6 +13447,13 @@ for (const language of ["en", "zh"] as const) {
       await expect(heading.locator("strong")).toHaveCount(0);
       await expect(panel.locator(".composer-queue-item")).toContainText(
         "pending",
+      );
+      const sendNow = panel.locator("button.queue-send-now");
+      await expect(sendNow).toHaveText(
+        language === "zh" ? "立即发送" : "Send now",
+      );
+      await expect(sendNow).toHaveAccessibleName(
+        `${language === "zh" ? "立即发送" : "Send now"}: pending`,
       );
       const edit = panel.getByRole("button", {
         name: language === "zh" ? "编辑排队消息" : "Edit queued message",

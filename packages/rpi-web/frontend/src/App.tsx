@@ -5153,6 +5153,11 @@ export default function App() {
               ) : (
                 <Play size={13} />
               )}
+              {/* A labelled action, like the queue control in ACP clients: an
+                  icon alone does not say what "Send now" will do. */}
+              <span className="queue-send-now-label">
+                {t(sending ? "queueSending" : "sendNow")}
+              </span>
             </button>
           )}
         <button

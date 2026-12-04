@@ -4269,6 +4269,19 @@ details[open] > summary:before {
   height: 26px;
   padding: 0;
 }
+/* "Send now" reads as text, not a bare triangle: steering a queued message is
+   a named action in ACP clients too. */
+.queue-item-actions .queue-send-now {
+  width: auto;
+  gap: 4px;
+  padding: 0 8px;
+  color: var(--blue-text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.queue-send-now-label {
+  line-height: 1;
+}
 
 .queue-editing-label {
   display: flex;
