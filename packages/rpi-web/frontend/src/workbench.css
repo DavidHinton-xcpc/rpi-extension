@@ -499,3 +499,55 @@
     margin-right: 4px;
   }
 }
+
+/* Related-files rows: name, op badges, and an action slot that is either the
+   preview or a copy-path button. Outside-project rows stay visually quiet so
+   the panel never advertises a download the server would refuse. */
+.workspace-file-row.related-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: none;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.workspace-file-row.related-file-row .related-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.workspace-file-row.related-file-row .related-file-abs {
+  color: var(--muted, #888);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-file-row.related-file-row .related-file-ops {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  flex-shrink: 0;
+}
+.workspace-file-row.related-file-row .related-file-op {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.14);
+  color: var(--muted);
+}
+.workspace-file-row.related-file-row .related-file-count {
+  font-size: 11px;
+  color: var(--muted, #888);
+}
+.workspace-file-row.related-file-row.outside .related-file-name {
+  color: var(--muted, #888);
+}
+.workspace-file-row.related-file-row .icon-button {
+  flex-shrink: 0;
+}

@@ -17,8 +17,10 @@ pub use tool_program_snapshot::{
     child_snapshot, child_snapshot_for_host, ChildSnapshot, ChildSnapshotQuery,
 };
 mod preview;
+mod related_files;
 mod resources;
 pub use preview::session_preview;
+pub use related_files::{RelatedFilesPage, RelatedFilesQuery};
 mod retirement;
 #[cfg(test)]
 #[path = "service_retirement_tests.rs"]
@@ -974,6 +976,13 @@ pub async fn project_document(
     query: FileQuery,
 ) -> Result<workspace::ProjectDocument, (ReplyKind, Value)> {
     workspace::document_at(&project_by_id(state, &id).await?, &query.root, &query.path).await
+}
+pub async fn project_related_files(
+    state: &Service,
+    id: String,
+    query: RelatedFilesQuery,
+) -> ServiceReply {
+    related_files::related_files(state, id, query).await
 }
 pub async fn project_status(state: &Service, id: String) -> workspace::Reply {
     workspace::status(&project_by_id(state, &id).await?).await

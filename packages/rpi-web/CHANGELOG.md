@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- related-files tab in the project panel: every file path an explicit read/write/edit tool call touched in the open session, newest first, capped at 200 with an explicit truncation note; project-contained rows open the existing preview (download included), outside-project rows offer copy-path only
+
 ## [0.1.107](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.101...rpi-web-v0.1.107) - 2026-12-02
 
 ### Fixed

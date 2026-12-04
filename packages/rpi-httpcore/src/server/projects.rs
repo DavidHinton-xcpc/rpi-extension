@@ -13,7 +13,7 @@ use rpi_extcore::{
     resources::ResourceScope,
     service::{
         self, CreateProjectRequest, FileQuery, ProjectFoldersQuery, ProjectMetadataRequest,
-        RenameProjectRequest,
+        RelatedFilesQuery, RenameProjectRequest,
     },
     workspace::UPLOAD_LIMIT,
 };
@@ -262,6 +262,19 @@ pub(super) async fn project_document(
     }
 }
 
+pub(super) async fn project_related_files(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RelatedFilesQuery>,
+) -> axum::response::Response {
+    HttpReply(
+        service::project_related_files(&state.backend, id, query)
+            .await
+            .into_reply(),
+    )
+    .into_response()
+}
+
 pub(super) async fn project_status(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -341,6 +354,10 @@ pub(super) fn routes() -> axum::Router<AppState> {
         .route(
             "/api/v1/projects/{id}/git/diff",
             axum::routing::get(project_diff),
+        )
+        .route(
+            "/api/v1/projects/{id}/related-files",
+            axum::routing::get(project_related_files),
         )
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import {
   ChevronRight,
   ChevronUp,
+  Copy,
   Eye,
   FileCode2,
   Files,
@@ -18,10 +19,11 @@ import {
   type FileEntry,
   type GitStatus,
   type Project,
+  type RelatedFile,
 } from "./api";
 import { FilePreview } from "./FilePreview";
+import { projectFileLink, type ProjectFileLink } from "./messageLinks";
 import type { Language } from "./i18n";
-import type { ProjectFileLink } from "./messageLinks";
 import { isMarkdownPath } from "./projectBase";
 import { isRichPreviewPath } from "./projectFileKind";
 
@@ -134,19 +136,29 @@ export function Workbench({
   language,
   tick,
   onClose,
+  sessionId,
+  onPreview,
 }: {
   project: Project;
   language: Language;
   tick: number;
   onClose: () => void;
+  /** Live session whose tool records feed the related-files tab. */
+  sessionId?: string | null;
+  /** Opens the shared file preview for a project-resolved link. */
+  onPreview?: (file: ProjectFileLink) => void;
 }) {
   const zh = language === "zh";
-  const [tab, setTab] = useState<"files" | "changes">("files");
+  const [tab, setTab] = useState<"files" | "changes" | "related">("files");
   const [directory, setDirectory] = useState("");
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [git, setGit] = useState<GitStatus | null>(null);
   const [gitError, setGitError] = useState("");
   const [listError, setListError] = useState("");
+  const [related, setRelated] = useState<RelatedFile[]>([]);
+  const [relatedLoading, setRelatedLoading] = useState(false);
+  const [relatedError, setRelatedError] = useState("");
+  const [relatedTruncated, setRelatedTruncated] = useState(false);
   const [contentError, setContentError] = useState("");
   const [loading, setLoading] = useState(false);
   const [listLoading, setListLoading] = useState(false);
@@ -178,6 +190,32 @@ export function Workbench({
       cancelled = true;
     };
   }, [project.id, directory, refresh, tick]);
+  useEffect(() => {
+    if (tab !== "related" || !sessionId) return;
+    let cancelled = false;
+    setRelatedLoading(true);
+    setRelatedError("");
+    void api
+      .relatedFiles(project.id, sessionId)
+      .then((data) => {
+        if (!cancelled) {
+          setRelated(data.files);
+          setRelatedTruncated(data.truncated);
+        }
+      })
+      .catch((error: Error) => {
+        if (!cancelled) {
+          setRelated([]);
+          setRelatedError(error.message);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRelatedLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id, sessionId, tab, refresh, tick]);
   useEffect(() => {
     let cancelled = false;
     setGitError("");
@@ -271,6 +309,121 @@ export function Workbench({
       )
     );
   }
+  const opLabel = (op: string) =>
+    op === "read"
+      ? zh
+        ? "读"
+        : "R"
+      : op === "write"
+        ? zh
+          ? "写"
+          : "W"
+        : zh
+          ? "改"
+          : "E";
+  /**
+   * Related files: every path a live session passed to read/write/edit.
+   * Project-contained paths open the shared preview (with download); a path
+   * outside the browsable project stays inert except for its copyable path,
+   * because the server download boundary refuses it. Never fake a download
+   * that can only 404.
+   */
+  const relatedPanel = (
+    <>
+      {!sessionId ? (
+        <p className="workbench-empty">
+          {zh
+            ? "打开一个会话后，这里列出它在读写过的文件"
+            : "Open a session to list the files it read or wrote"}
+        </p>
+      ) : (
+        <>
+          {relatedLoading ? (
+            <p className="workbench-empty">
+              <Loader2 className="spin" size={15} />
+              {zh ? "加载中…" : "Loading…"}
+            </p>
+          ) : relatedError ? (
+            <p className="workbench-error" role="alert">
+              {relatedError}
+            </p>
+          ) : related.length === 0 ? (
+            <p className="workbench-empty">
+              {zh
+                ? "此会话还没有读写文件记录"
+                : "This session has no file reads or writes yet"}
+            </p>
+          ) : (
+            <>
+              {related.map((file) => {
+                const link = projectFileLink(file.path, project);
+                const name = file.path.split("/").pop() || file.path;
+                return (
+                  <div
+                    key={file.path}
+                    className={`workspace-file-row related-file-row ${
+                      link ? "openable" : "outside"
+                    }`}
+                    title={link ? undefined : file.path}
+                    onClick={link ? () => onPreview?.(link) : undefined}
+                  >
+                    <span className="related-file-name">{name}</span>
+                    {!link && (
+                      <span className="related-file-abs">{file.path}</span>
+                    )}
+                    <span className="related-file-ops">
+                      {file.ops.map((op) => (
+                        <span key={op} className="related-file-op">
+                          {opLabel(op)}
+                        </span>
+                      ))}
+                      {file.count > file.ops.length && (
+                        <span className="related-file-count">
+                          ×{file.count}
+                        </span>
+                      )}
+                    </span>
+                    {link ? (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label={zh ? "预览" : "Preview"}
+                        onClick={() => onPreview?.(link)}
+                      >
+                        <FileCode2 size={13} />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="icon-button related-file-copy"
+                        aria-label={
+                          zh
+                            ? "复制路径（项目外暂不可下载）"
+                            : "Copy path (outside the project)"
+                        }
+                        onClick={() =>
+                          void navigator.clipboard?.writeText(file.path)
+                        }
+                      >
+                        <Copy size={13} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {relatedTruncated && (
+                <p className="workbench-empty">
+                  {zh
+                    ? "仅显示最近触碰的 200 个文件"
+                    : "Showing the 200 most recently touched files"}
+                </p>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
   const lines = content.split("\n");
   if (lines.at(-1) === "") lines.pop();
 
@@ -302,6 +455,17 @@ export function Workbench({
             {zh ? "变更" : "Changes"}
             {git && git.files.length > 0 && (
               <span className="count">{git.files.length}</span>
+            )}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "related"}
+            onClick={() => setTab("related")}
+          >
+            <FileCode2 size={14} />
+            {zh ? "相关文件" : "Related"}
+            {related.length > 0 && (
+              <span className="count">{related.length}</span>
             )}
           </button>
         </div>
@@ -338,9 +502,13 @@ export function Workbench({
             ? zh
               ? "文件列表"
               : "File list"
-            : zh
-              ? "变更列表"
-              : "Change list"
+            : tab === "related"
+              ? zh
+                ? "相关文件"
+                : "Related files"
+              : zh
+                ? "变更列表"
+                : "Change list"
         }
       >
         {tab === "files" ? (
@@ -418,6 +586,8 @@ export function Workbench({
               ))
             )}
           </>
+        ) : tab === "related" ? (
+          relatedPanel
         ) : gitError ? (
           <p className="workbench-error" role="alert">
             {gitError}

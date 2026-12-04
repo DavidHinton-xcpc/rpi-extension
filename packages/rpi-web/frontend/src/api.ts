@@ -150,6 +150,13 @@ export interface FileEntry {
   kind: "directory" | "file";
   size: number;
 }
+/** A file a live session touched through an explicit file tool. */
+export interface RelatedFile {
+  /** Raw path as the tool reported it; the UI resolves it against the project. */
+  path: string;
+  ops: string[];
+  count: number;
+}
 export interface UploadedFile {
   name: string;
   path: string;
@@ -940,6 +947,35 @@ export const api = {
       );
     }
     return response.blob();
+  },
+  /**
+   * Every file path passed to a file tool (read/write/edit) in one live
+   * session, newest touch first. Server-derived from the session's own
+   * tool records, so it survives whatever the model wrote in replies.
+   */
+  relatedFiles: async (
+    projectId: string,
+    sessionId: string,
+  ): Promise<{ files: RelatedFile[]; truncated: boolean }> => {
+    const query = new URLSearchParams({ sessionId });
+    const response = await fetch(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/related-files?${query}`,
+      { headers: { "x-rpi-web": "1" }, cache: "no-store" },
+    );
+    if (!response.ok) {
+      const value = (await response.json().catch(() => null)) as {
+        error?: unknown;
+      } | null;
+      throw new ApiError(
+        String(value?.error ?? `HTTP ${response.status}`),
+        response.status,
+        value ? undefined : "route-missing",
+      );
+    }
+    return (await response.json()) as {
+      files: RelatedFile[];
+      truncated: boolean;
+    };
   },
   /** Raw bytes for a document the browser can display or the user can open. */
   document: async (
