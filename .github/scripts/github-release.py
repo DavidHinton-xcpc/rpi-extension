@@ -38,8 +38,11 @@ def select_tags(metadata, catalog, selection, repository):
         if package["repository"].rstrip("/").removesuffix(".git") != f"https://github.com/{repository}":
             raise ValueError(f"Repository metadata mismatch: {name}")
         version = package["version"]
+        # Preview-only bumps point the catalog at an unreleased preview tag and
+        # must not be treated as stable GitHub extension releases. Leave them
+        # to the dedicated Web preview workflow.
         if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-            raise ValueError(f"Expected a stable package version: {name} {version}")
+            continue
         tags.append(f"{name}-v{version}")
     return tags
 
