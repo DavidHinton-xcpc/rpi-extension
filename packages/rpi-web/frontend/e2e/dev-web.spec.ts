@@ -1036,6 +1036,88 @@ test("queue history toggles in the details sheet", async ({ page }) => {
   ).toBeVisible();
 });
 
+test("Goal context entries stay out of composer queue and queue history", async ({
+  page,
+}) => {
+  await mockHost(page);
+  const goalNotice =
+    "⏳ Goal waiting: Review the build. Wakes on external input.";
+  const userFollowUp = "Please include the test results";
+  let contextOnly = false;
+  const queueRoute = `**/api/v1/sessions/${sessionId}/commands`;
+  await page.route(queueRoute, async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type !== "get_queue") return route.fallback();
+    const items = [
+      {
+        entryId: "context-1",
+        queue: "context",
+        status: "queued",
+        text: goalNotice,
+      },
+      ...(body.includeCompleted
+        ? [
+            {
+              entryId: "context-2",
+              queue: "context",
+              status: "consumed",
+              text: "Earlier Goal notice",
+            },
+            {
+              entryId: "follow-up-2",
+              queue: "followUp",
+              status: "cancelled",
+              text: "Earlier user follow-up",
+            },
+          ]
+        : []),
+      ...(!contextOnly
+        ? [
+            {
+              entryId: "follow-up-1",
+              queue: "followUp",
+              status: "queued",
+              text: userFollowUp,
+            },
+          ]
+        : []),
+    ];
+    return route.fulfill({
+      json: response({ items, count: items.length }, "get_queue"),
+    });
+  });
+
+  await page.goto("/");
+  const composerQueue = page.locator(".composer-queue-panel");
+  await expect(composerQueue.locator(".composer-queue-item")).toHaveCount(1);
+  await expect(composerQueue.locator(".composer-queue-item")).toContainText(
+    userFollowUp,
+  );
+  await expect(
+    composerQueue.getByRole("button", { name: "Send now" }),
+  ).toBeVisible();
+  await openRuntimePanel(page);
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Pending", exact: true }),
+  ).toBeVisible();
+  const history = page.locator(".queue-item");
+  await expect(
+    history.filter({ hasText: "Earlier user follow-up" }),
+  ).toBeVisible();
+  await expect(history).toHaveCount(2);
+
+  contextOnly = true;
+  const readQueue = page.waitForResponse(
+    (result) =>
+      result.url().endsWith("/commands") &&
+      result.request().postDataJSON()?.type === "get_queue",
+  );
+  await page.reload();
+  await readQueue;
+  await expect(composerQueue).toHaveCount(0);
+});
+
 test("file previews, staged diffs and project switching use the selected root", async ({
   page,
 }) => {

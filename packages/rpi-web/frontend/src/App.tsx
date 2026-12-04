@@ -4092,7 +4092,11 @@ export default function App() {
           navigation !== navigationRevision.current
         )
           return;
-        const items = value.items ?? [];
+        // Native context entries are deferred transcript writes, such as Goal
+        // notices. Only delivery queues belong in the composer and queue panel.
+        const items = (value.items ?? []).filter(
+          (item) => item.queue !== "context",
+        );
         const displayed =
           readDelivery && !showQueueHistory
             ? items.filter(isEditableQueueItem)
