@@ -358,14 +358,14 @@
     "descriptionZh": "通过 A2A 1.0 JSON-RPC 接收文本任务，在隔离的 rpi 会话中执行并返回结果。",
     "descriptionEn": "Serve text tasks over A2A 1.0 JSON-RPC using isolated rpi sessions.",
     "description": "Serve text tasks over A2A 1.0 JSON-RPC using isolated rpi sessions.",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "type": "extension",
     "tool": "--a2a",
     "inspiredBy": null,
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-a2a --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-a2a-v0.1.0/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-a2a-v0.1.1/rpi-extension.json"
   },
   {
     "name": "rpi-office",
