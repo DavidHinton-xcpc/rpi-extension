@@ -66,7 +66,7 @@ pub(super) async fn run(stop: &mut watch::Receiver<bool>) -> Result<(), WorkerEr
     result.and(shutdown)
 }
 
-async fn read_handoff() -> Result<Option<String>, WorkerError> {
+pub(super) async fn read_handoff() -> Result<Option<String>, WorkerError> {
     let mut input = StdinLines::default();
     loop {
         match input

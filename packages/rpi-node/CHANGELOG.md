@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/pi-rust/rpi-extension/compare/rpi-node-v0.1.3...rpi-node-v0.1.4) - 2026-12-04
+
+### Added
+
+- List nearby nodes with `rpi --node=browse` and carry outgoing WorkrPi connections with `rpi --node=connect`.
+
 ## [0.1.3](https://github.com/pi-rust/rpi-extension/compare/rpi-node-v0.1.2...rpi-node-v0.1.3) - 2026-12-02
 
 ### Added

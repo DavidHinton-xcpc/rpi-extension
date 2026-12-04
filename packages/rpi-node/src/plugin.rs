@@ -17,12 +17,15 @@ use std::thread;
 use std::time::Duration;
 use tokio::{io::AsyncWriteExt, sync::watch};
 
+mod client;
 mod service;
 
 const FLAG: &str = "node";
-const USAGE: &str = "Usage: rpi --node[=discovery|service|help]\n\
+const USAGE: &str = "Usage: rpi --node[=discovery|service|browse|connect|help]\n\
 Default: report discovery readiness on stdout and wait for stdin to close.\n\
-Service: supervise the local executable in RPI_NODE_SERVICE_EXECUTABLE.\n";
+Service: supervise the local executable in RPI_NODE_SERVICE_EXECUTABLE.\n\
+Browse: return LAN node observations as JSONL.\n\
+Connect: provide a private SOCKS5 listener for one outbound node.\n";
 const OTHER_SERVICES: &[&str] = &[
     "acp",
     "http",
@@ -37,6 +40,8 @@ const OTHER_SERVICES: &[&str] = &[
 enum Mode {
     Discovery,
     Service,
+    Browse,
+    Connect,
     Help,
 }
 
@@ -124,6 +129,8 @@ fn start_owner(token: usize) -> i32 {
             Mode::Discovery
         }
         Value::String(mode) if mode == "service" => Mode::Service,
+        Value::String(mode) if mode == "browse" => Mode::Browse,
+        Value::String(mode) if mode == "connect" => Mode::Connect,
         _ => {
             eprintln!("[rpi-node] unknown node mode. Use --node=help for usage.");
             host.finish(2);
@@ -161,6 +168,8 @@ fn run_worker(mode: Mode, mut stop: watch::Receiver<bool>) -> Result<(), WorkerE
         match mode {
             Mode::Help => return write_stdout(USAGE, &mut stop).await,
             Mode::Service => return service::run(&mut stop).await,
+            Mode::Browse => return client::browse(&mut stop).await,
+            Mode::Connect => return client::connect(&mut stop).await,
             Mode::Discovery => {}
         }
         let identity = NodeIdentityStore::new(identity_path()?).load_or_create()?;

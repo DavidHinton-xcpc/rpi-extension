@@ -29,6 +29,12 @@ agent directory. The normal rpi model setup applies.
 Run other service modes such as `--http`, `--mcp`, and `--acp` in separate
 processes because the node claims exclusive stdio.
 
+## Outbound clients
+
+`rpi --node=browse` browses `_rpi-node._tcp.local.` once and emits a `node_browse` JSONL frame with `protocol`, `version` and `observations`. Clients verify the advertised identity before login.
+
+`rpi --node=connect` takes one destination in `RPI_NODE_CONNECT_HOST` and `RPI_NODE_CONNECT_PORT`. Send a random 64-character hexadecimal password and a newline on piped stdin, then keep stdin open. The `node_connect` JSONL frame reports the local IPv4 loopback `port`, `protocol` and `version`. Use SOCKS5 with remote DNS, username `work` and the supplied password. The extension connects only to the specified host and port. Closing stdin releases the listener and its connections. Clients keep the target origin for HTTP cookies, TLS certificate verification and WebSocket upgrades.
+
 ## Supervised local services
 
 Desktop launchers can invoke `rpi --node=service` with an absolute path to a
