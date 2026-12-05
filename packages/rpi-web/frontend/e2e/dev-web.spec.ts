@@ -2752,6 +2752,74 @@ test("mobile session actions keep the ellipsis control compact", async ({
   ).toBeVisible();
 });
 
+test("session actions menu stays usable for a row near the bottom", async ({
+  page,
+}) => {
+  // A session row at the bottom of a short window leaves less room below its
+  // trigger than the menu is tall. The menu used to be clamped to
+  // `window.innerHeight - 150`, which left its lower items outside the window
+  // and unclickable.
+  await page.setViewportSize({ width: 1280, height: 620 });
+  await mockHost(page, { additionalSessions: 12 });
+  await page.goto("/");
+  await page
+    .locator(".project-tree")
+    .evaluate((element) => element.scrollTo(0, element.scrollHeight));
+  // The lowest visible row in the tree (the fixture's oldest session).
+  const row = page.locator(".project-session").last();
+  await row.scrollIntoViewIfNeeded();
+  const label = await row
+    .locator(".session-menu-trigger")
+    .getAttribute("aria-label");
+  expect(label).not.toBeNull();
+  const sidebar = page.locator(".sidebar").first();
+  const sidebarBox = await sidebar.boundingBox();
+  expect(sidebarBox).not.toBeNull();
+  await clickRowAction(page, label!);
+
+  const menu = page.locator(".session-context-menu");
+  await expect(menu).toBeVisible();
+  const menuBox = await menu.boundingBox();
+  expect(menuBox).not.toBeNull();
+  const viewport = page.viewportSize()!;
+  // The whole menu is inside the window even though the row has no room below.
+  expect(menuBox!.y).toBeGreaterThanOrEqual(0);
+  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(viewport.height);
+  expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+  expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(viewport.width);
+  // It reaches past the sidebar over the conversation area instead of being
+  // squeezed into the sidebar's width.
+  expect(menuBox!.x + menuBox!.width).toBeGreaterThan(
+    sidebarBox!.x + sidebarBox!.width,
+  );
+
+  // Every action, including the last one, is reachable.
+  await page
+    .getByRole("menuitem", { name: "Delete permanently", exact: true })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Delete session permanently" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  // A window shorter than the menu caps it and scrolls inside itself instead of
+  // running past the bottom edge.
+  await page.setViewportSize({ width: 1280, height: 360 });
+  await row.scrollIntoViewIfNeeded();
+  await clickRowAction(page, label!);
+  await expect(menu).toBeVisible();
+  const shortBox = await menu.boundingBox();
+  expect(shortBox).not.toBeNull();
+  expect(shortBox!.y).toBeGreaterThanOrEqual(0);
+  expect(shortBox!.y + shortBox!.height).toBeLessThanOrEqual(360);
+  await page
+    .getByRole("menuitem", { name: "Delete permanently", exact: true })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Delete session permanently" }),
+  ).toBeVisible();
+});
+
 test("a message typed during a run queues as a follow-up without a kind selector", async ({
   page,
 }) => {
