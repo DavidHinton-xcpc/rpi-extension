@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.114](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.113...rpi-web-v0.1.114) - 2026-12-05
+
+### Fixed
+
+- *(web)* route ordinary sends through native prompt delivery ([#371](https://github.com/pi-rust/rpi-extension/pull/371))
+
 ## [0.1.113](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.101...rpi-web-v0.1.113) - 2026-12-04
 
 ### Added

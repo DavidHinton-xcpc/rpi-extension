@@ -1,6 +1,6 @@
 [package]
 name = "rpi-mess"
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -32,7 +32,7 @@ fs2 = "0.4"
 futures-util = "0.3"
 reqwest = { workspace = true, features = ["stream"] }
 rpi-a2a-core = { path = "../rpi-a2a-core", version = "0.1.0" }
-rpi-extcore = { path = "../rpi-extcore", version = "0.2.22" }
+rpi-extcore = { path = "../rpi-extcore", version = "0.2.23" }
 rpi-node-core = { path = "../rpi-node-core", version = "0.1.2" }
 rpi-node-discovery = { path = "../rpi-node-discovery", version = "0.1.2" }
 rpi-plugin-sdk.workspace = true

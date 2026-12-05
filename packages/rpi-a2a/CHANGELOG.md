@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/pi-rust/rpi-extension/compare/rpi-a2a-v0.1.1...rpi-a2a-v0.1.2) - 2026-12-05
+
+### Other
+
+- updated the following local packages: rpi-extcore
+
 ## [0.1.1](https://github.com/pi-rust/rpi-extension/releases/tag/rpi-a2a-v0.1.1) - 2026-12-04
 
 ### Added

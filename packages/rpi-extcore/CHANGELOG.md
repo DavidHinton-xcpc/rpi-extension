@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.23](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.22...rpi-extcore-v0.2.23) - 2026-12-05
+
+### Fixed
+
+- *(web)* route ordinary sends through native prompt delivery ([#371](https://github.com/pi-rust/rpi-extension/pull/371))
+
 ## [0.2.22](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.21...rpi-extcore-v0.2.22) - 2026-12-04
 
 ### Added
