@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.115](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.114...rpi-web-v0.1.115) - 2026-12-05
+
+### Fixed
+
+- *(web)* retain composer runtime labels during reconnects ([#363](https://github.com/pi-rust/rpi-extension/pull/363))
+
 ## [0.1.114](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.113...rpi-web-v0.1.114) - 2026-12-05
 
 ### Fixed

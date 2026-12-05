@@ -2977,7 +2977,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-orchestrator"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "rpi-abi-test-support",
  "rpi-plugin-sdk",
@@ -3172,7 +3172,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-web"
-version = "0.1.114"
+version = "0.1.115"
 dependencies = [
  "axum",
  "rpi-httpcore",

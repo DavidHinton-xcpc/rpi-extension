@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.21](https://github.com/pi-rust/rpi-extension/compare/rpi-orchestrator-v0.1.20...rpi-orchestrator-v0.1.21) - 2026-12-05
+
+### Fixed
+
+- *(orchestrator)* clarify plan arrays and report empty child output ([#377](https://github.com/pi-rust/rpi-extension/pull/377))
+
 ## [0.1.20](https://github.com/pi-rust/rpi-extension/compare/rpi-orchestrator-v0.1.19...rpi-orchestrator-v0.1.20) - 2026-12-04
 
 ### Added

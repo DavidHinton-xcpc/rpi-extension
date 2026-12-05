@@ -102,14 +102,14 @@
     "descriptionZh": "使用会话内的有界任务图规划和调度子代理进程，汇总任务执行结果。",
     "descriptionEn": "Plan and dispatch bounded subagent processes through a session-scoped task graph and collect their results.",
     "description": "Plan and dispatch bounded subagent processes through a session-scoped task graph and collect their results.",
-    "version": "0.1.20",
+    "version": "0.1.21",
     "type": "extension",
     "tool": "subagent + plan + dispatch",
     "inspiredBy": "DAG subagent orchestration",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-orchestrator --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-orchestrator-v0.1.20/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-orchestrator-v0.1.21/rpi-extension.json"
   },
   {
     "name": "rpi-btw",
@@ -502,14 +502,14 @@
     "descriptionZh": "在浏览器中管理项目和会话，查看流式对话、工具交互、文件预览与 Git 差异。",
     "descriptionEn": "Manage projects and sessions in a browser with streamed conversations, tool interactions, file previews and Git diffs.",
     "description": "Manage projects and sessions in a browser with streamed conversations, tool interactions, file previews and Git diffs.",
-    "version": "0.1.114",
+    "version": "0.1.115",
     "type": "extension",
     "tool": null,
     "inspiredBy": "Browser project and session workspace",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-web --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-web-v0.1.114/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-web-v0.1.115/rpi-extension.json"
   },
   {
     "name": "rpi-edit-diagnostics",
