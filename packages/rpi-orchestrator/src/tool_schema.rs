@@ -41,7 +41,7 @@ fn parameters(name: &str) -> Value {
             "type":"object", "additionalProperties":true,
             "properties":{
                 "action":{"type":"string", "enum":["set","update","show"], "default":"show"},
-                "nodes":{"type":"array", "minItems":1, "items":node_schema(), "description":"action=set: complete replacement graph; at least one node. There is no runtime node-count cap."},
+                "nodes":{"type":"array", "minItems":1, "items":node_schema(), "description":"action=set: pass an array of node objects directly, e.g. [{\"id\":\"n1\",\"task\":\"Run checks\"}]. Do not encode the array as a string. At least one node is required; there is no runtime node-count cap."},
                 "addNodes":{"type":"array", "items":node_schema(), "description":"action=update: append new ids, before removals and dependency edits. Empty array is allowed."},
                 "removeIds":{"type":"array", "items":nonblank_string(), "description":"action=update: remove ids (trimmed); unknown ids are ignored. Repair remaining dependencies in the same update."},
                 "setDeps":{"type":"array", "items":{"type":"object", "properties":{"id":{"type":"string", "description":"Exact existing node id; unlike creation this field is NOT trimmed."}, "deps":string_list()}, "required":["id","deps"], "additionalProperties":true}, "description":"action=update: replace dependencies for existing ids; empty deps clears them. Dependency ids are trimmed and deduplicated."},

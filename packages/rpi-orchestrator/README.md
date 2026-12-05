@@ -31,6 +31,8 @@ files, constraints, deliverables and acceptance checks in `task`. Both mechanism
 share workspace files; neither creates a worktree or provides a sandbox. Assign
 non-overlapping write ownership for parallel work and verify results yourself.
 A successful exit (including reaching the turn ceiling) is not task acceptance.
+If the child exits successfully with no final assistant text, the tool reports
+the missing text explicitly. Check the resulting files or other deliverables.
 
 ```json
 {"task":"review packages/rpi-lens for bugs","role":"reviewer","maxTurns":6,"timeoutSeconds":120}
@@ -63,8 +65,14 @@ configured UTF-8 byte limit. Standalone `subagent` counts the original task byte
 Ids must be unique; dependencies must name existing nodes and be acyclic.
 `deps` defaults to `[]`; dependency ids are trimmed and deduplicated. Worker
 budgets have the same defaults/bounds as `subagent`; role is only metadata.
-There is no node-count cap. `set` requires a nonempty `nodes` array; `addNodes`
-and `setDeps` may be empty. `setDeps` items require both `id` and `deps`:
+There is no node-count cap. `set` requires a nonempty JSON array in `nodes`.
+Pass the array directly, without quoting or stringifying it.
+
+```json
+{"action":"set","nodes":[{"id":"n1","task":"Run checks"},{"id":"n2","deps":["n1"],"task":"Review check results"}]}
+```
+
+`addNodes` and `setDeps` may be empty. `setDeps` items require both `id` and `deps`:
 
 ```json
 {"action":"update","setDeps":[{"id":"review","deps":["implement"]}]}

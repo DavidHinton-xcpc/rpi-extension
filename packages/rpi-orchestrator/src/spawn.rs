@@ -325,6 +325,9 @@ pub fn run_with_exe(
                     // caller can only guess again.
                     return Err(failure_message(status.code(), provider, model, &text));
                 }
+                if text.trim().is_empty() {
+                    return Ok("[child exited successfully without a final text report]".into());
+                }
                 return Ok(text);
             }
             Ok(None) => continue,
@@ -734,6 +737,26 @@ mod tests {
         let unset = failure_message(None, None, None, "");
         assert!(unset.contains("exited with -1"), "{unset}");
         assert!(unset.contains("selection=-"), "{unset}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_successful_child_without_stdout_reports_the_missing_text() {
+        let output = run_with_exe(
+            Path::new("true"),
+            "task",
+            1,
+            5,
+            None,
+            None,
+            &Control::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "[child exited successfully without a final text report]"
+        );
     }
 
     #[cfg(unix)]
