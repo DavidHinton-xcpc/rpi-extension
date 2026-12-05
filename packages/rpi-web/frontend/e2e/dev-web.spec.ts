@@ -288,6 +288,7 @@ async function mockHost(
         const entry = sessions.find((s) => s.sessionId === id);
         if (!entry) continue;
         Object.assign(entry ?? {}, body.patch);
+        if (body.patch.archived === false) entry.updatedAt = Date.now();
         updated.push(id);
       }
       return route.fulfill({
@@ -337,7 +338,9 @@ async function mockHost(
     }
     if (/\/sessions\/[^/]+\/metadata$/.test(path)) {
       const entry = sessions.find((s) => s.sessionId === path.split("/")[4]);
-      Object.assign(entry ?? {}, request.postDataJSON());
+      const patch = request.postDataJSON() as { archived?: boolean };
+      Object.assign(entry ?? {}, patch);
+      if (patch.archived === false && entry) entry.updatedAt = Date.now();
       return route.fulfill({ json: entry });
     }
     if (/\/sessions\/[^/]+\/rename$/.test(path)) {
@@ -1320,12 +1323,24 @@ test("rename, pin, archive and restore survive reloads", async ({ page }) => {
   await page
     .getByRole("button", { name: "Show projects", exact: true })
     .click();
+  const row = page
+    .locator(".project-session")
+    .filter({ hasText: "Design review" });
   await expect(
     page.getByRole("button", {
       name: "Session actions: Design review",
       exact: true,
     }),
   ).toBeVisible();
+  // Restoring is a fresh interaction for project ordering and its time label,
+  // but must not fabricate a run settlement for the recent list.
+  expect(await row.locator("time").getAttribute("datetime")).not.toBe(
+    new Date(FIXTURE_NOW + 100).toISOString(),
+  );
+  // Recent chats use the last run settlement. The fixture's fixed settlement
+  // time is in the past, so Restore must not make it look freshly completed.
+  const recent = page.locator("#sidebar-recent-sessions");
+  expect(await recent.textContent()).not.toContain("Design review");
 });
 
 test("session context menu does not offer the redundant Fork action", async ({

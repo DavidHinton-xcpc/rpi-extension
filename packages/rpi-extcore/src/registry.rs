@@ -247,12 +247,20 @@ impl Registry {
             return Err("session not found".into());
         }
         let tags = tags.map(normalize_tags).transpose()?;
+        let touch = archived == Some(false);
+        let previous_updated_at = self.get(id).map(|entry| entry.updated_at);
         let (previous, result) = self.update_preferences_in_memory(id, pinned, archived, tags);
+        if touch {
+            self.touch_updated_at(id, unix_ms());
+        }
         if self.attached.contains(id) {
             return Ok(result);
         }
         if let Err(error) = self.save_result() {
             self.restore_preferences(id, previous);
+            if let Some(updated_at) = previous_updated_at {
+                self.set_updated_at(id, updated_at);
+            }
             return Err(error);
         }
         Ok(result)
@@ -271,11 +279,20 @@ impl Registry {
         if ids.iter().any(|id| self.get(id).is_none()) {
             return Err("session not found".into());
         }
+        let touch = archived == Some(false);
+        let previous_updated_at = ids
+            .iter()
+            .map(|id| self.get(id).map(|entry| entry.updated_at))
+            .collect::<Vec<_>>();
+        let now = unix_ms();
         let mut previous = Vec::with_capacity(ids.len());
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
             let (old, value) =
                 self.update_preferences_in_memory(id, pinned, archived, tags.clone());
+            if touch {
+                self.touch_updated_at(id, now);
+            }
             previous.push(old);
             results.push(value);
         }
@@ -285,6 +302,11 @@ impl Registry {
         if let Err(error) = self.save_result() {
             for (id, old) in ids.iter().zip(previous).rev() {
                 self.restore_preferences(id, old);
+            }
+            for (id, updated_at) in ids.iter().zip(previous_updated_at) {
+                if let Some(updated_at) = updated_at {
+                    self.set_updated_at(id, updated_at);
+                }
             }
             return Err(error);
         }
@@ -376,6 +398,18 @@ impl Registry {
             self.pending_turn_ends.remove(session_id);
         }
         Ok(removed)
+    }
+
+    fn set_updated_at(&mut self, id: &str, updated_at: u64) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.session_id == id) {
+            entry.updated_at = updated_at;
+        }
+    }
+
+    fn touch_updated_at(&mut self, id: &str, now: u64) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.session_id == id) {
+            entry.updated_at = entry.updated_at.max(now);
+        }
     }
 
     /// Record the end of a completed run. The caller supplies the settlement
@@ -871,6 +905,79 @@ mod tests {
         let reopened = Registry::load(path).unwrap();
         assert_eq!(reopened.get("a").unwrap().last_turn_ended_at, Some(11));
         assert_eq!(reopened.get("b").unwrap().last_turn_ended_at, Some(21));
+    }
+
+    #[test]
+    fn restoring_a_session_refreshes_interaction_time_only() {
+        let dir = std::env::temp_dir().join(format!("rpi-web-restore-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("sessions.json");
+        let mut registry = Registry::load(path.clone()).unwrap();
+        registry
+            .upsert(RegistryEntry {
+                session_id: "restored".into(),
+                project_id: None,
+                title: None,
+                title_source: None,
+                parent_session_id: None,
+                fork_entry_id: None,
+                relation: None,
+                created_at: 1,
+                updated_at: 1,
+                last_turn_ended_at: Some(9),
+            })
+            .unwrap();
+        registry
+            .update_preferences("restored", None, Some(true), None)
+            .unwrap();
+        assert_eq!(registry.get("restored").unwrap().updated_at, 1);
+
+        registry
+            .update_preferences("restored", None, Some(false), None)
+            .unwrap();
+        let entry = registry.get("restored").unwrap();
+        assert!(entry.updated_at >= unix_ms().saturating_sub(1_000));
+        assert_eq!(entry.last_turn_ended_at, Some(9));
+        assert_eq!(
+            Registry::load(path)
+                .unwrap()
+                .get("restored")
+                .unwrap()
+                .updated_at,
+            entry.updated_at
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bulk_restore_refreshes_each_interaction_time() {
+        let dir = std::env::temp_dir().join(format!("rpi-web-restore-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("sessions.json");
+        let mut registry = Registry::load(path.clone()).unwrap();
+        for id in ["one", "two"] {
+            registry
+                .upsert(RegistryEntry {
+                    session_id: id.into(),
+                    project_id: None,
+                    title: None,
+                    title_source: None,
+                    parent_session_id: None,
+                    fork_entry_id: None,
+                    relation: None,
+                    created_at: 1,
+                    updated_at: 1,
+                    last_turn_ended_at: None,
+                })
+                .unwrap();
+        }
+        registry
+            .update_preferences_bulk(&["one".into(), "two".into()], None, Some(false), None)
+            .unwrap();
+        let reloaded = Registry::load(path).unwrap();
+        for id in ["one", "two"] {
+            let updated_at = reloaded.get(id).unwrap().updated_at;
+            assert!(updated_at >= unix_ms().saturating_sub(1_000));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
