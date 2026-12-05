@@ -95,6 +95,7 @@ import {
 } from "./sessionAutoArchive";
 import { ResourcePanel } from "./ResourcePanel";
 import { useTheme } from "./useTheme";
+import { useComposerRuntimeLabels } from "./useComposerRuntimeLabels";
 import { useHistoricalMessages } from "./useHistoricalMessages";
 import { AskCard } from "./AskCard";
 import { askInfo, isAskTool } from "./ask";
@@ -1642,6 +1643,12 @@ export default function App() {
   const [forkPending, setForkPending] = useState(false);
   const forkInFlight = useRef(false);
   const [models, setModels] = useState<ModelDescriptor[]>([]);
+  const [runtimeSessionId, setRuntimeSessionId] = useState("");
+  const composerRuntimeLabels = useComposerRuntimeLabels(
+    sessionId,
+    runtimeSessionId === sessionId ? runtime : null,
+    models,
+  );
   const activeModel = useMemo(
     () =>
       runtime?.modelId
@@ -3434,6 +3441,7 @@ export default function App() {
     earlierPage.current = null;
     setRows(sessionId ? (rowsBySession.current.get(sessionId) ?? []) : []);
     setRuntime(null);
+    setRuntimeSessionId(sessionId);
     setHistory(null);
     setQueueItems([]);
     setAuthProviders([]);
@@ -8000,6 +8008,7 @@ export default function App() {
                         <ModelPicker
                           language={language}
                           runtime={runtime}
+                          modelName={composerRuntimeLabels.modelName}
                           models={models}
                           supported={supported}
                           pending={modelPending}
@@ -8015,6 +8024,7 @@ export default function App() {
                         <ThinkingPicker
                           language={language}
                           runtime={runtime}
+                          displayLevel={composerRuntimeLabels.thinkingLevel}
                           levels={levels}
                           supported={supported}
                           pending={thinkingPending}
@@ -8578,6 +8588,7 @@ function Dropdown({
 function ModelPicker({
   language,
   runtime,
+  modelName,
   models,
   supported,
   pending,
@@ -8588,6 +8599,7 @@ function ModelPicker({
 }: {
   language: Language;
   runtime: RuntimeState | null;
+  modelName?: string;
   models: ModelDescriptor[];
   supported: Set<string>;
   pending: boolean;
@@ -8600,7 +8612,6 @@ function ModelPicker({
   const currentKey = runtime?.modelId
     ? modelKey({ id: runtime.modelId, provider: runtime.provider })
     : "";
-  const current = models.find((entry) => modelKey(entry) === currentKey);
   return (
     <Dropdown
       label={t("chooseModel")}
@@ -8609,7 +8620,7 @@ function ModelPicker({
       trigger={
         <>
           {icon}
-          <span>{current?.name ?? runtime?.modelId ?? t("model")}</span>
+          <span>{modelName ?? t("model")}</span>
           <ChevronDown size={11} />
         </>
       }
@@ -8664,6 +8675,7 @@ function ModelPicker({
 function ThinkingPicker({
   language,
   runtime,
+  displayLevel,
   levels,
   supported,
   pending,
@@ -8673,6 +8685,7 @@ function ThinkingPicker({
 }: {
   language: Language;
   runtime: RuntimeState | null;
+  displayLevel?: string | null;
   levels: string[];
   supported: Set<string>;
   pending: boolean;
@@ -8682,6 +8695,7 @@ function ThinkingPicker({
 }) {
   const t = (key: MessageKey) => translate(language, key);
   const current = normalizeLevel(runtime?.thinkingLevel);
+  const labelLevel = normalizeLevel(displayLevel);
   return (
     <Dropdown
       label={t("chooseThinking")}
@@ -8693,7 +8707,7 @@ function ThinkingPicker({
         <>
           {icon}
           <span>
-            {current ? valueLabel(language, current) : t("thinkingLevel")}
+            {labelLevel ? valueLabel(language, labelLevel) : t("thinkingLevel")}
           </span>
           <ChevronDown size={11} />
         </>

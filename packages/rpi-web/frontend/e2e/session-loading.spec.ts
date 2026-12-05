@@ -805,6 +805,53 @@ test("held live SSE makes the session busy before metadata and stale idle state 
   await expect(rows(page)).toHaveText(`History ${A}`);
 });
 
+test("a running session keeps its composer labels across reload and SSE resync", async ({
+  page,
+  host,
+}) => {
+  host.snapshots[A] = snapshot(A, { status: "running" });
+  await start(page, host);
+  await hydrated(page, host);
+  const thinking = page.getByRole("button", { name: "Choose thinking level" });
+  await expect(thinking).toBeEnabled();
+  await expect(thinking).toHaveText("high");
+
+  const metadata = host.hold(A, "get_state", 2);
+  host.states[A] = state(A, { modelId: "new-model", thinkingLevel: "off" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await metadata.arrived.promise;
+  await expect(abort(page)).toBeEnabled();
+  await expect(model(page)).toHaveText(`Catalog ${A}`);
+  await expect(thinking).toHaveText("high");
+  await expect(model(page)).toBeDisabled();
+  await expect(thinking).toBeDisabled();
+
+  metadata.release();
+  await received(host, A, catalogs[1], 2);
+  await expect(model(page)).toHaveText("new-model");
+  await expect(thinking).toHaveText("off");
+
+  const resyncMetadata = host.hold(A, "get_state", 3);
+  host.emit(A, [{ seq: 11, event: { type: "resync_required" } }], 2);
+  await resyncMetadata.arrived.promise;
+  await expect(abort(page)).toBeEnabled();
+  await expect(model(page)).toHaveText("new-model");
+  await expect(thinking).toHaveText("off");
+  resyncMetadata.release();
+  await received(host, A, catalogs[1], 3);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "Toggle sidebar" }).click();
+  const otherMetadata = host.hold(B, "get_state");
+  await select(page, B);
+  await otherMetadata.arrived.promise;
+  await expect(model(page)).toHaveText("Model");
+  await expect(thinking).toHaveText("Thinking level");
+  otherMetadata.release();
+  await hydrated(page, host, B);
+});
+
 test("live SSE dialog survives late idle metadata", async ({ page, host }) => {
   const metadata = host.hold(A, "get_state");
   await start(page, host);
