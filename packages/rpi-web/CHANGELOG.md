@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- *(web)* render plan-mode and orchestrator plans as structured cards instead of raw result text
+
 ## [0.1.115](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.114...rpi-web-v0.1.115) - 2026-12-05
 
 ### Fixed

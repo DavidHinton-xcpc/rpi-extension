@@ -9225,7 +9225,9 @@ function PlanCard({
   plan: PlanInfo;
   language: Language;
 }) {
-  const t = (key: MessageKey) => translate(language, key);
+  const t = (key: MessageKey, values?: Record<string, string | number>) =>
+    translate(language, key, values);
+  const dag = plan.nodes.length > 0;
   return (
     <ToolDisclosure
       expansion={expansion}
@@ -9233,13 +9235,22 @@ function PlanCard({
       className="plan-card"
       status={row.status}
       language={language}
-      meta={plan.active ? t("planActive") : t("planDone")}
+      meta={
+        dag
+          ? t("planNodesDone", {
+              done: plan.done,
+              total: plan.nodes.length,
+            })
+          : plan.active
+            ? t("planActive")
+            : t("planDone")
+      }
       timing={
         row.timing && <ToolElapsed timing={row.timing} language={language} />
       }
     >
       <div className="tool-detail plan-detail">
-        {plan.outline.length > 0 && (
+        {plan.outline.length > 0 && !dag && (
           <ol className="plan-outline">
             {plan.outline.map((step, index) => (
               <li key={`${index}-${step.slice(0, 16)}`}>
@@ -9249,7 +9260,56 @@ function PlanCard({
             ))}
           </ol>
         )}
-        <MarkdownBody text={plan.plan} language={language} />
+        {dag && (
+          <ol className="plan-dag">
+            {plan.nodes.map((node) => (
+              <li
+                key={node.id}
+                className={`plan-dag-node plan-dag-${node.status}`}
+              >
+                <span
+                  className="plan-dag-status"
+                  title={valueLabel(language, node.status)}
+                >
+                  {node.status === "running" ? (
+                    <Loader2 size={12} className="spin" aria-hidden="true" />
+                  ) : node.status === "done" ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : node.status === "failed" ? (
+                    <AlertTriangle size={12} aria-hidden="true" />
+                  ) : (
+                    <span className="plan-dag-mark" aria-hidden="true" />
+                  )}
+                  <span className="sr-only">
+                    {valueLabel(language, node.status)}
+                  </span>
+                </span>
+                <span className="plan-dag-body">
+                  <code className="plan-dag-id">{node.id}</code>
+                  {node.task && (
+                    <span className="plan-dag-task" title={node.task}>
+                      {node.task}
+                    </span>
+                  )}
+                  {node.deps.length > 0 && (
+                    <span className="plan-dag-deps">
+                      <span className="sr-only">{t("planNodeDeps")}</span>
+                      {node.deps.map((dep) => (
+                        <code key={dep} className="plan-dag-dep">
+                          {dep}
+                        </code>
+                      ))}
+                    </span>
+                  )}
+                  {node.status === "failed" && node.result && (
+                    <span className="plan-dag-result">{node.result}</span>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+        {!dag && <MarkdownBody text={plan.plan} language={language} />}
       </div>
     </ToolDisclosure>
   );

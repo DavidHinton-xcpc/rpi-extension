@@ -864,6 +864,11 @@ diffs or structured plans/tasks. Failures open automatically but can be
 collapsed. Live result/timing updates preserve the reader's choice, including
 when a result changes a generic call into a structured checklist. Expanding
 stops bottom-follow so long output does not move the reader away from its header.
+The plan card reads the structured result its tools publish: plan-mode's Markdown
+design renders as an outline plus the plan body, and the orchestrator's
+`details.nodes` renders as a read-only dependency list — per-node status mark,
+node id, task and dependency chips, with `done/total` in the header. Restored and
+live rows behave the same, and neither collapses back to the tool's raw text.
 
 User upload lists display file cards with readable names and types rather than
 storage UUIDs. Expand a card to inspect or copy its original workspace path.

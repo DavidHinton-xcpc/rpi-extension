@@ -2297,6 +2297,100 @@ details[open] > summary:before {
   font-variant-numeric: tabular-nums;
   transform: translateY(-1px);
 }
+/* An orchestrator DAG keeps the same read-only checklist shape as a plan outline;
+   the status mark replaces the ordinal because node order is a dependency order. */
+.plan-dag {
+  margin: 0;
+  padding: 10px 12px;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.plan-dag-node {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.plan-dag-status {
+  flex: 0 0 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  transform: translateY(-1px);
+}
+.plan-dag-running .plan-dag-status {
+  color: var(--blue-text);
+}
+.plan-dag-done .plan-dag-status {
+  color: var(--green);
+}
+.plan-dag-failed .plan-dag-status {
+  color: var(--danger);
+}
+.plan-dag-skipped .plan-dag-status {
+  opacity: 0.55;
+}
+.plan-dag-mark {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+}
+.plan-dag-body {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.plan-dag-id {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+.plan-dag-task {
+  min-width: 0;
+  flex: 1 1 12ch;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.plan-dag-done .plan-dag-id,
+.plan-dag-done .plan-dag-task,
+.plan-dag-skipped .plan-dag-id,
+.plan-dag-skipped .plan-dag-task {
+  color: var(--muted);
+}
+.plan-dag-deps {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.plan-dag-dep {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--soft);
+  font-size: 10.5px;
+}
+.plan-dag-result {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  font-size: 11.5px;
+}
 .todo-history {
   margin-top: 12px;
   min-width: 0;

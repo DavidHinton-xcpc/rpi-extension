@@ -299,15 +299,29 @@ export function shellOutput(result: unknown): string {
   return cleaned.trim().length > 0 ? cleaned : "";
 }
 
+/** One node of an orchestrator execution DAG (`details.nodes`). */
+export interface PlanNode {
+  id: string;
+  task: string;
+  deps: string[];
+  status: string;
+  result?: string;
+}
+
 export interface PlanInfo {
   plan: string;
   outline: string[];
   active: boolean;
+  /** Structured execution DAG; empty when the result is only prose. */
+  nodes: PlanNode[];
+  /** Nodes already `done`, derived from `nodes`. */
+  done: number;
 }
 
 /**
- * Tools that publish a structured `details.kind === "plan"` result: plan-mode's
- * read-only design workflow and the orchestrator's execution DAG.
+ * Tools that publish a structured plan result: plan-mode's read-only design
+ * workflow (`details.kind === "plan"`) and the orchestrator's execution DAG
+ * (`details.nodes`).
  *
  * The name set also covers a host that returns only the prose content for
  * these calls; the tool name still routes them to the plan card.
@@ -325,6 +339,51 @@ export function isPlanTool(name: string): boolean {
       .toLowerCase()
       .replace(/^functions\./, ""),
   );
+}
+
+const PLAN_NODE_STATUSES = new Set([
+  "pending",
+  "running",
+  "done",
+  "failed",
+  "skipped",
+]);
+
+/**
+ * The orchestrator publishes its graph as `details.nodes`; anything unexpected
+ * is dropped rather than rendered, so a malformed result degrades to the prose
+ * fallback instead of an empty DAG panel.
+ */
+function planNodes(value: unknown): PlanNode[] {
+  if (!Array.isArray(value)) return [];
+  const nodes: PlanNode[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const id = typeof record.id === "string" ? record.id.trim() : "";
+    if (!id) continue;
+    const status =
+      typeof record.status === "string"
+        ? record.status.trim().toLowerCase()
+        : "";
+    const deps = Array.isArray(record.deps)
+      ? record.deps
+          .map((dep) => (typeof dep === "string" ? dep.trim() : ""))
+          .filter(Boolean)
+      : [];
+    const result =
+      typeof record.result === "string" && record.result.trim()
+        ? record.result.trim()
+        : undefined;
+    nodes.push({
+      id,
+      task: typeof record.task === "string" ? record.task.trim() : "",
+      deps,
+      status: PLAN_NODE_STATUSES.has(status) ? status : "pending",
+      result,
+    });
+  }
+  return nodes;
 }
 
 function outlineFromMarkdown(plan: string): string[] {
@@ -346,6 +405,7 @@ export function planInfo(args: unknown, result: unknown): PlanInfo | null {
   let plan = "";
   let outline: string[] = [];
   let active = false;
+  let nodes: PlanNode[] = [];
   const read = (value: unknown) =>
     value && typeof value === "object"
       ? (value as Record<string, unknown>)
@@ -362,6 +422,13 @@ export function planInfo(args: unknown, result: unknown): PlanInfo | null {
         );
       active = record.active === true;
     }
+    nodes = planNodes(record.nodes);
+    // A DAG counts as active while any node can still make progress, which is
+    // true of a freshly authored plan and of a wave that left work behind.
+    if (nodes.length > 0)
+      active = nodes.some(
+        (node) => node.status === "pending" || node.status === "running",
+      );
   }
   if (!plan && res && Array.isArray(res.content)) {
     plan = blocksToText(res.content);
@@ -371,9 +438,15 @@ export function planInfo(args: unknown, result: unknown): PlanInfo | null {
     const argObj = read(args);
     if (argObj && typeof argObj.plan === "string") plan = argObj.plan;
   }
-  if (!plan.trim()) return null;
+  if (!plan.trim() && nodes.length === 0) return null;
   if (outline.length === 0) outline = outlineFromMarkdown(plan);
-  return { plan, outline, active };
+  return {
+    plan,
+    outline,
+    active,
+    nodes,
+    done: nodes.filter((node) => node.status === "done").length,
+  };
 }
 
 export interface TodoItem {
@@ -595,12 +668,17 @@ export function rowsFromAssistant(
   return rows;
 }
 
-/** Most tools need only text; ask history also needs its native answer metadata. */
+/**
+ * Most tools need only text; ask history needs its native answer metadata and a
+ * plan card needs the structured `details` its result publishes. Without the
+ * latter a restored or refreshed plan renders the tool's raw text as prose.
+ */
 export function resultOf(message: Record<string, unknown>): unknown {
   if (
-    isAskTool(String(message.toolName ?? "")) &&
     message.details &&
-    typeof message.details === "object"
+    typeof message.details === "object" &&
+    (isAskTool(String(message.toolName ?? "")) ||
+      isPlanTool(String(message.toolName ?? "")))
   )
     return { content: message.content, details: message.details };
   const texts = textBlocks(message);
