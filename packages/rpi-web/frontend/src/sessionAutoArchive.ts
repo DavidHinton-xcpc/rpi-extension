@@ -1,5 +1,6 @@
 // Browser-local preference for automatic session archival. Native session
 // metadata stays the source of truth; this module only stores the UI choice.
+import { BULK_METADATA_MAX_SESSIONS } from "./api";
 export interface SessionAutoArchivePreference {
   enabled: boolean;
   days: number;
@@ -131,4 +132,18 @@ export function staleSessionIds(
       );
     })
     .map((session) => session.sessionId);
+}
+
+/**
+ * Bulk metadata batches the running service accepts, resolved from its
+ * capabilities so a server-side ceiling change cannot silently strand the
+ * sweep. Older services omit the field; the mirrored default chunks
+ * conservatively below any current ceiling.
+ */
+export function bulkMetadataSessionLimit(
+  capabilities: { limits?: { bulkMetadataSessionLimit?: unknown } } | null | undefined,
+): number {
+  const raw = capabilities?.limits?.bulkMetadataSessionLimit;
+  const value = typeof raw === "number" ? raw : Number(raw);
+  return Number.isFinite(value) && value >= 1 ? Math.floor(value) : BULK_METADATA_MAX_SESSIONS;
 }

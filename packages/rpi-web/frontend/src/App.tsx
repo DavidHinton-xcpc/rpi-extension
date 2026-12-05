@@ -89,6 +89,7 @@ import {
   normalizeSessionAutoArchiveDays,
   sessionAutoArchiveOptions,
   readSessionAutoArchivePreference,
+  bulkMetadataSessionLimit,
   staleSessionIds,
   writeSessionAutoArchivePreference,
   type SessionAutoArchivePreference,
@@ -3324,9 +3325,15 @@ export default function App() {
             caps.supportedActions?.includes("session_bulk_metadata")
           ) {
             try {
-              const result = await api.bulkSessionMetadata(stale, {
-                archived: true,
-              });
+              const result = await api.bulkSessionMetadata(
+                stale,
+                {
+                  archived: true,
+                },
+                // Chunk by the ceiling the service reports; the service
+                // rejects whole batches above it.
+                bulkMetadataSessionLimit(caps),
+              );
               if (cancelled) return;
               if (result.updated.length) {
                 const refreshed = await refreshSessions();
