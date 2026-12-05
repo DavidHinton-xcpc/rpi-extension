@@ -1,7 +1,9 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -846,6 +848,97 @@ function recentActive(session: SessionSummary) {
   );
 }
 
+/**
+ * Where a row menu hangs from, in viewport coordinates: its bottom edge to open
+ * below, its top edge to flip above, and its right edge for the left position so
+ * the menu opens beside the row instead of being squeezed into the sidebar.
+ */
+type MenuAnchor = { top: number; bottom: number; left: number };
+
+const MENU_GAP = 4;
+const MENU_PADDING = 8;
+
+/** Distance from the window's top edge to a menu of `height`. */
+function menuTop(anchor: MenuAnchor, height: number, viewportHeight: number) {
+  const below = anchor.bottom + MENU_GAP;
+  const above = anchor.top - MENU_GAP - height;
+  if (below + height <= viewportHeight - MENU_PADDING) return below;
+  if (above >= MENU_PADDING) return above;
+  // Neither side has room, so clamp the top into the window and let the menu
+  // scroll internally rather than render items past the edge.
+  return Math.max(
+    MENU_PADDING,
+    Math.min(below, viewportHeight - MENU_PADDING - height),
+  );
+}
+
+/** Distance from the window's left edge to a menu of `width`. */
+function menuLeft(anchor: MenuAnchor, width: number, viewportWidth: number) {
+  return Math.max(
+    MENU_PADDING,
+    Math.min(anchor.left, viewportWidth - MENU_PADDING - width),
+  );
+}
+
+/**
+ * A menu is measured before it is shown; until then it must not paint at the
+ * provisional top-left corner.
+ */
+const hiddenMenuStyle: CSSProperties = { visibility: "hidden" };
+
+/**
+ * Place the open row menu fully inside the viewport.
+ *
+ * A guessed offset cannot work: a session row near the bottom of the sidebar
+ * leaves less room below its trigger than the menu is tall, and the previous
+ * `window.innerHeight - 150` clamp pushed the last items past the window edge,
+ * where they could not be clicked. Measuring the menu after mount lets it flip
+ * above the row instead, so its baseline follows the row rather than the
+ * viewport. A menu taller than the window is capped and scrolls inside itself,
+ * so no action becomes unreachable.
+ */
+function useMenu(open: boolean, anchor: MenuAnchor | null) {
+  const revision = useViewportRevision(open);
+  const desktop = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    const element = open ? desktop.current : null;
+    if (!anchor || !element) {
+      setStyle(null);
+      return;
+    }
+    // `scrollHeight` reports the whole content even while `max-height` clips it,
+    // so a window that grows back also lets the menu grow back instead of being
+    // measured at its previous, smaller cap.
+    const borders = element.offsetHeight - element.clientHeight;
+    const contentHeight = element.scrollHeight + borders;
+    const width = element.offsetWidth;
+    const maxHeight = Math.max(0, window.innerHeight - MENU_PADDING * 2);
+    const height = Math.min(contentHeight, maxHeight);
+    setStyle({
+      top: menuTop(anchor, height, window.innerHeight),
+      left: menuLeft(anchor, width, window.innerWidth),
+      maxHeight,
+    });
+  }, [anchor, open, revision]);
+  return { ref: desktop, style: style ?? hiddenMenuStyle };
+}
+
+/**
+ * Keep an open menu's position current while the window is resized; otherwise a
+ * shrink after opening would leave the menu outside the new viewport.
+ */
+function useViewportRevision(active: boolean) {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const bump = () => setRevision((value) => value + 1);
+    window.addEventListener("resize", bump);
+    return () => window.removeEventListener("resize", bump);
+  }, [active]);
+  return revision;
+}
+
 function useAutoHideScrollbar() {
   const host = useRef<HTMLDivElement>(null);
   const thumb = useRef<HTMLDivElement>(null);
@@ -991,7 +1084,7 @@ export function ProjectSidebar({
       return new Set();
     }
   });
-  const [menu, setMenu] = useState("");
+  const [openMenu, setMenu] = useState<string>("");
   const [pending, setPending] = useState("");
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -1000,7 +1093,10 @@ export function ProjectSidebar({
   // The inline recent list is a shortcut; collapsing it gives the project tree
   // its height back without losing cross-project recency.
   const [recentOpen, setRecentOpen] = useState(true);
-  const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
+  const [menuPosition, setMenuPosition] = useState<MenuAnchor | null>(null);
+  // One menu is open at a time, so one ref covers both the session and project
+  // menus.
+  const menuPopup = useMenu(Boolean(openMenu), menuPosition);
   const recentScroll = useAutoHideScrollbar();
   useEffect(() => {
     try {
@@ -1013,7 +1109,7 @@ export function ProjectSidebar({
     }
   }, [collapsed]);
   useEffect(() => {
-    if (!menu) return;
+    if (!openMenu) return;
     const close = (event: PointerEvent) => {
       if (
         !(event.target as Element).closest(
@@ -1036,7 +1132,7 @@ export function ProjectSidebar({
         .querySelector(".project-tree")
         ?.removeEventListener("scroll", scroll);
     };
-  }, [menu]);
+  }, [openMenu]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -1142,8 +1238,9 @@ export function ProjectSidebar({
           if (recent || (!canManage && !canClone)) return;
           event.preventDefault();
           setMenuPosition({
-            top: Math.min(event.clientY, window.innerHeight - 150),
-            left: Math.max(8, Math.min(event.clientX, window.innerWidth - 180)),
+            top: event.clientY,
+            bottom: event.clientY,
+            left: event.clientX + MENU_GAP,
           });
           setMenu(session.sessionId);
         }}
@@ -1265,30 +1362,32 @@ export function ProjectSidebar({
             <button
               className="icon-button session-menu-trigger"
               aria-label={`${zh ? "会话操作" : "Session actions"}: ${title}`}
-              aria-expanded={menu === session.sessionId}
+              aria-expanded={openMenu === session.sessionId}
               aria-haspopup="menu"
               onClick={(event) => {
                 const box = event.currentTarget.getBoundingClientRect();
                 setMenuPosition({
-                  top: Math.min(box.bottom + 4, window.innerHeight - 150),
-                  left: Math.max(
-                    8,
-                    Math.min(box.right - 165, window.innerWidth - 180),
-                  ),
+                  top: box.top,
+                  bottom: box.bottom,
+                  left: box.right + MENU_GAP,
                 });
-                setMenu(menu === session.sessionId ? "" : session.sessionId);
+                setMenu(
+                  openMenu === session.sessionId ? "" : session.sessionId,
+                );
               }}
               disabled={pending === session.sessionId}
             >
               <MoreHorizontal size={15} />
             </button>
-            {menu === session.sessionId &&
+            {openMenu === session.sessionId &&
+              menuPosition &&
               createPortal(
                 <div
+                  ref={menuPopup.ref}
                   className="session-context-menu"
                   role="menu"
                   aria-label={title}
-                  style={menuPosition}
+                  style={menuPopup.style}
                 >
                   {canClone && (
                     <button
@@ -1640,22 +1739,17 @@ export function ProjectSidebar({
                     <button
                       className="icon-button project-menu-trigger"
                       aria-label={`${zh ? "项目操作" : "Project actions"}: ${project.name}`}
-                      aria-expanded={menu === `project:${project.id}`}
+                      aria-expanded={openMenu === `project:${project.id}`}
                       aria-haspopup="menu"
                       onClick={(event) => {
                         const box = event.currentTarget.getBoundingClientRect();
                         setMenuPosition({
-                          top: Math.min(
-                            box.bottom + 4,
-                            window.innerHeight - 100,
-                          ),
-                          left: Math.max(
-                            8,
-                            Math.min(box.right - 165, window.innerWidth - 180),
-                          ),
+                          top: box.top,
+                          bottom: box.bottom,
+                          left: box.right + MENU_GAP,
                         });
                         setMenu(
-                          menu === `project:${project.id}`
+                          openMenu === `project:${project.id}`
                             ? ""
                             : `project:${project.id}`,
                         );
@@ -1663,13 +1757,15 @@ export function ProjectSidebar({
                     >
                       <MoreHorizontal size={15} />
                     </button>
-                    {menu === `project:${project.id}` &&
+                    {openMenu === `project:${project.id}` &&
+                      menuPosition &&
                       createPortal(
                         <div
+                          ref={menuPopup.ref}
                           className="session-context-menu"
                           role="menu"
                           aria-label={project.name}
-                          style={menuPosition}
+                          style={menuPopup.style}
                         >
                           <button
                             role="menuitem"

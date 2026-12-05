@@ -634,7 +634,11 @@
   border: 1px solid var(--line);
   background: var(--surface);
   box-shadow: 0 8px 24px #0002;
-  overflow: hidden;
+  /* A viewport-short menu becomes scrollable instead of rendering items past
+     the bottom edge, where they cannot be clicked. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .session-context-menu button {
   display: flex;
