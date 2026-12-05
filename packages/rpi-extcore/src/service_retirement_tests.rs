@@ -647,10 +647,17 @@ async fn archive_idle_closes_preserves_history_and_restore_never_spawns() {
         open_session(&f.service, f.id.clone()).await.1["code"],
         "session_archived"
     );
+    let before_restore = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     let restored = session_metadata(&f.service, f.id.clone(), metadata(Some(false))).await;
     assert_eq!(restored.0, ReplyKind::Success);
     assert_eq!(restored.1["archived"], false);
     assert!(f.service.sessions.read().await.is_empty());
+    let entry = f.service.registry.read().await.get(&f.id).unwrap().clone();
+    assert!(entry.updated_at >= before_restore);
+    assert_eq!(entry.last_turn_ended_at, None);
     f.finish().await;
 }
 
