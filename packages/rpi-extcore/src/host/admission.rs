@@ -16,6 +16,7 @@ pub(super) struct ExecutionAdmission {
     native_unsettled: bool,
     native_run: Option<String>,
     correlated: bool,
+    prompt_streaming: bool,
     executions: HashMap<String, Option<String>>,
     recovery_required: bool,
 }
@@ -63,7 +64,14 @@ impl ExecutionTicket {
             .ok_or("execution requires a string request ID")?
             .to_owned();
         let mut admission = state.lock().expect("execution admission");
+        let streaming_prompt = value["type"] == "prompt" && value["streamingBehavior"].is_string();
+        if streaming_prompt && !admission.prompt_streaming {
+            return Err("native host does not support prompt streamingBehavior".into());
+        }
         if admission.unsettled() {
+            if streaming_prompt && !admission.recovery_required {
+                return Ok(None);
+            }
             return Err("execution admission remains unsettled".into());
         }
         let token = uuid::Uuid::new_v4().to_string();
@@ -124,6 +132,7 @@ impl ExecutionAdmission {
     pub(super) fn from_ready(ready: &Value) -> Self {
         Self {
             correlated: ready["semantics"]["executionLifecycle"] == "correlated-v1",
+            prompt_streaming: ready["semantics"]["promptStreamingBehavior"] == "v1",
             ..Default::default()
         }
     }
@@ -214,6 +223,28 @@ impl ExecutionAdmission {
         }
     }
     fn observe_response(&mut self, value: &Value) {
+        // An opted-in prompt sent while the previous operation was settling
+        // may reach native admission after that operation has finished.
+        if self.prompt_streaming
+            && self.current.is_none()
+            && value["command"] == "prompt"
+            && value["success"] == true
+            && value["data"]["disposition"] == "started"
+        {
+            if let Some(id) = value["id"].as_str() {
+                self.current = Some(Intent {
+                    kind: "prompt".into(),
+                    execution: self.executions.iter().find_map(|(execution, owner)| {
+                        (owner.as_deref() == Some(id)).then(|| execution.clone())
+                    }),
+                    id: id.into(),
+                    token: String::new(),
+                    published: true,
+                    accepted: false,
+                    run: None,
+                });
+            }
+        }
         let Some(intent) = self
             .current
             .as_mut()
@@ -226,7 +257,11 @@ impl ExecutionAdmission {
             && value["success"] == true
             && value["data"]["resumed"] == false
             && value["data"]["accepted"] != true;
-        if !intent.accepted && (value["success"] == false || skipped_resume) {
+        let queued_prompt = self.prompt_streaming
+            && value["command"] == "prompt"
+            && value["success"] == true
+            && value["data"]["disposition"] == "queued";
+        if !intent.accepted && (value["success"] == false || skipped_resume || queued_prompt) {
             self.current = None;
         } else if value["success"] == true && value["data"]["accepted"] == true {
             intent.accepted = true;

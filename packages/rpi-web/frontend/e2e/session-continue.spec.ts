@@ -576,6 +576,39 @@ test("live successful settlement clears an older failure instead of exposing Con
   await noAutomaticMutation(page, host);
 });
 
+test("a busy composer sends follow-up intent through prompt when native supports it", async ({
+  page,
+  host,
+}) => {
+  host.snapshots[A] = snapshot(A, {
+    status: "running",
+    promptStreamingBehavior: "v1",
+  });
+  await open(page, host);
+  await ready(page, host);
+  await expect(stopButton(page)).toBeVisible();
+  const prompt = host.expectCommand(A, "prompt", {
+    json: envelope("prompt", {
+      accepted: true,
+      disposition: "queued",
+      entryId: "late-entry",
+      queue: "followUp",
+    }),
+  });
+  await input(page).fill("message during a run");
+  await input(page).press("Enter");
+  await prompt.finished;
+  expect(commandBodies(host, "prompt")).toEqual([
+    {
+      type: "prompt",
+      message: "message during a run",
+      streamingBehavior: "followUp",
+    },
+  ]);
+  expect(commandBodies(host, "queue_message")).toEqual([]);
+  await expect(userRows(page)).toHaveText(original);
+});
+
 test("capabilities distinguish unsupported pending work from a failed run with prompt fallback", async ({
   page,
   host,

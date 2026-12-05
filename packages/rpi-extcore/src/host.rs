@@ -1352,6 +1352,7 @@ impl HostSession {
                     let _ = raw_events.send(value.clone());
                     if value["success"] == true
                         && value["data"]["accepted"] == true
+                        && value["data"]["disposition"] != "queued"
                         && matches!(
                             value["command"].as_str(),
                             Some("prompt" | "compact" | "resume_pending")

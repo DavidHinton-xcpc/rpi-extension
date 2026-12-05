@@ -770,6 +770,7 @@ export default function App() {
   // the child's own `supportedCommands`, which is the only authoritative answer
   // for a command the adapter merely forwards (`stop_run`). `null` means the
   // live host has not reported yet, so callers fall back to the static list.
+  const [supportsStreamingPrompt, setSupportsStreamingPrompt] = useState(false);
   const [hostCommands, setHostCommands] = useState<Set<string> | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
@@ -3470,6 +3471,7 @@ export default function App() {
     setRunActive(false);
     setLoadingSession(Boolean(sessionId));
     setNativeMessageQueries(false);
+    setSupportsStreamingPrompt(false);
     setHostCommands(null);
     setInterrupted(false);
     setFailedRun(false);
@@ -3544,6 +3546,7 @@ export default function App() {
           snapshot.supportedCommands?.includes(command),
         ),
       );
+      setSupportsStreamingPrompt(snapshot.promptStreamingBehavior === "v1");
       setHostCommands(
         snapshot.supportedCommands ? new Set(snapshot.supportedCommands) : null,
       );
@@ -4743,7 +4746,10 @@ export default function App() {
     const submission = ++sendingRevision.current;
     const wasBusy = busy;
     const editingQueueId = queueEditId;
-    const shouldQueue = wasBusy || Boolean(editingQueueId);
+    const useStreamingPrompt = supportsStreamingPrompt && !editingQueueId;
+    const shouldQueue =
+      Boolean(editingQueueId) || (!useStreamingPrompt && wasBusy);
+    const optimisticRun = !useStreamingPrompt && !shouldQueue;
     const clearAttachments = () => {
       attachments.forEach((file) => {
         if (file.previewUrl) {
@@ -4765,17 +4771,33 @@ export default function App() {
     setInterrupted(false);
     setFailedRun(false);
     const key = `local-${++localMessageSeq.current}`;
-    if (!shouldQueue)
+    if (optimisticRun)
       setRows((previous) => [
         ...previous,
         { kind: "text", id: key, role: "user", text: submissionMessage },
       ]);
-    if (!shouldQueue) {
+    if (optimisticRun) {
       setStatus("running");
       setRunActive(true);
     }
     try {
-      if (shouldQueue) {
+      if (useStreamingPrompt) {
+        const receipt = await commandData<{
+          disposition: "started" | "queued";
+        }>(targetSession, "prompt", {
+          message: submissionMessage,
+          streamingBehavior: "followUp",
+        });
+        if (
+          navigation === navigationRevision.current &&
+          receipt.disposition === "queued"
+        ) {
+          // A follow-up can be consumed before its HTTP receipt arrives.
+          // Read the live queue to avoid resurrecting an already consumed item.
+          void refreshDiagnostics(targetSession);
+        }
+        clearAttachments();
+      } else if (shouldQueue) {
         if (!supported.has("queue_message")) throw new Error(t("runBusy"));
         if (editingQueueId) {
           await api.cancelQueued(targetSession, editingQueueId);
@@ -4810,15 +4832,14 @@ export default function App() {
       if (!continuing && !draftBySession.current.get(targetSession))
         updateDraft(message, targetSession);
       if (navigation === navigationRevision.current) {
-        if (cursor === lastSeq.current && !wasBusy && !editingQueueId) {
+        if (
+          cursor === lastSeq.current &&
+          (useStreamingPrompt || optimisticRun)
+        ) {
           setInterrupted(priorInterrupted);
           setFailedRun(priorFailed);
         }
-        if (
-          !wasBusy &&
-          !editingQueueId &&
-          (!continuing || cursor === lastSeq.current)
-        ) {
+        if (optimisticRun && (!continuing || cursor === lastSeq.current)) {
           setStatus((current) =>
             current === "reconnecting" ? current : "ready",
           );

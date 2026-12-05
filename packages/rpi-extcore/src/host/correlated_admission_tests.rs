@@ -164,3 +164,40 @@ fn conflicting_or_unbounded_execution_owners_fail_closed() {
     }
     assert!(admission.recovery_required && admission.unsettled());
 }
+
+#[test]
+fn streaming_prompt_receipts_distinguish_a_queue_from_a_started_run() {
+    let state = Arc::new(StdMutex::new(ExecutionAdmission::from_ready(&json!({
+        "semantics":{"executionLifecycle":"correlated-v1","promptStreamingBehavior":"v1"}
+    }))));
+    let first = json!({"type":"prompt","id":"first","streamingBehavior":"followUp"});
+    let ticket = ExecutionTicket::register(&state, &first).unwrap().unwrap();
+    assert!(ticket.published());
+    let accepted = |id: &str, disposition: &str| {
+        json!({
+            "type":"response", "command":"prompt", "id":id, "success":true,
+            "data":{"accepted":true,"disposition":disposition}
+        })
+    };
+    state.lock().unwrap().observe(&accepted("first", "started"));
+    state
+        .lock()
+        .unwrap()
+        .observe(&start("current", json!("first")));
+    let next = json!({"type":"prompt","id":"next","streamingBehavior":"followUp"});
+    assert!(ExecutionTicket::register(&state, &next).unwrap().is_none());
+    state.lock().unwrap().observe(&accepted("next", "queued"));
+    assert!(state.lock().unwrap().unsettled());
+
+    let late = json!({"type":"prompt","id":"late","streamingBehavior":"followUp"});
+    assert!(ExecutionTicket::register(&state, &late).unwrap().is_none());
+    let mut state = state.lock().unwrap();
+    state.observe(&settle(json!("current"), json!("first")));
+    assert!(!state.unsettled());
+    // Native reserves the execution before acknowledging a started prompt.
+    state.observe(&start("successor", json!("late")));
+    state.observe(&accepted("late", "started"));
+    assert!(state.unsettled());
+    state.observe(&settle(json!("successor"), json!("late")));
+    assert!(!state.unsettled());
+}

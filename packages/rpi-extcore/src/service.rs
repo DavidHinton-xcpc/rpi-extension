@@ -1975,7 +1975,9 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
         .filter(|_| {
             command.kind == "prompt"
                 && result.as_ref().is_ok_and(|response| {
-                    response["success"] == true && response["data"]["accepted"] == true
+                    response["success"] == true
+                        && response["data"]["accepted"] == true
+                        && response["data"]["disposition"] != "queued"
                 })
         });
     let anchor = if let Some(message) = accepted_prompt {
@@ -2176,6 +2178,10 @@ fn snapshot_payload(
     let mut snapshot: serde_json::Map<String, Value> = [
         ("sessionId", id.into()),
         ("supportedCommands", commands),
+        (
+            "promptStreamingBehavior",
+            host_snapshot.ready["semantics"]["promptStreamingBehavior"].clone(),
+        ),
         ("status", host_snapshot.status.into()),
         ("latestSettlement", latest_settlement.unwrap_or_default()),
         (
