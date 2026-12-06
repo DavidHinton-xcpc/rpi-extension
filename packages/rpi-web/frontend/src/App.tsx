@@ -196,6 +196,7 @@ import {
   prependRows,
   upsertTool,
   withoutPrefix,
+  trimToEntry,
   eventsAfterSnapshot,
   toolTiming,
   isShellTool,
@@ -322,6 +323,23 @@ function latestUserText(rows: Row[]) {
   }
 }
 
+/**
+ * The branch point to rewind to before re-sending an edited prompt.
+ *
+ * A user entry's parent is the entry immediately before it on the branch, so
+ * rewinding there discards the prompt and everything the run produced from it.
+ * `null` means the prompt is the branch root. The host-reported `parentId` is the
+ * only exact source: position in the loaded window is not the same thing (the
+ * parent can be an entry the transcript does not render at all), and guessing
+ * wrong would cut a different branch. `undefined` therefore means "unknown",
+ * and callers must refuse the edit instead of falling back to a neighbour.
+ */
+function editRewindTarget(
+  row: Extract<Row, { kind: "text" }>,
+): string | null | undefined {
+  return row.parentId;
+}
+
 type QueuedSend = {
   sessionId: string;
   item: QueueItem;
@@ -408,6 +426,7 @@ const UPDATE_POLL_BUDGET = 900;
 const FAST_SNAPSHOT_OPTIONS = {
   limit: 40,
   includeHistory: false,
+  includeParentIds: true,
 } as const;
 
 /**
@@ -423,6 +442,7 @@ async function snapshotOf(
   options: {
     limit?: number;
     includeHistory?: boolean;
+    includeParentIds?: boolean;
     signal?: AbortSignal;
   } = FAST_SNAPSHOT_OPTIONS,
 ) {
@@ -1227,6 +1247,17 @@ export default function App() {
   const composerComposing = useRef(false);
   const composerShiftEnter = useRef(false);
   const [queueEditId, setQueueEditId] = useState<string | null>(null);
+  // A prompt being re-edited from the transcript. `entryId` is the native user
+  // entry, `rewindTo` its branch point (`null` = branch root), `previousDraft`
+  // what the composer held before the edit so cancelling restores it. Cleared
+  // as soon as the edit is cancelled, re-sent, or the session changes.
+  const [promptEdit, setPromptEdit] = useState<{
+    sessionId: string;
+    entryId: string;
+    rewindTo: string | null;
+    text: string;
+    previousDraft: string;
+  } | null>(null);
   const [draft, setDraft] = useState("");
   function updateDraft(
     value: string,
@@ -1587,6 +1618,19 @@ export default function App() {
     sessionId: string;
     ids: ReadonlySet<string>;
   } | null>(null);
+  /**
+   * Only the newest prompt is re-editable, like the chat UIs this mirrors: a
+   * rewind to an older prompt would silently discard every later turn, which is
+   * what the separate Rewind action is for. Its branch point has to be known
+   * too — offering an edit that can only fail is worse than not offering it.
+   */
+  const editablePromptEntryId = useMemo(() => {
+    if (historical.active) return "";
+    const latest = latestUserText(rows);
+    return latest?.entryId && latest.parentId !== undefined
+      ? latest.entryId
+      : "";
+  }, [rows, historical.active]);
   const todoGroups = useMemo(
     () =>
       groupTodoUpdates(
@@ -2380,6 +2424,10 @@ export default function App() {
     );
   }
   const composerAbort = busy && canStopRun && liveReady;
+  // The prompt being re-edited belongs to this session and this navigation
+  // generation; a switch or a rewind drops the badge with the draft.
+  const editingPrompt =
+    promptEdit && promptEdit.sessionId === sessionId ? promptEdit : null;
   // While a run is active the main button is Stop for an empty composer and
   // Send for a draft: touch keyboards use Enter for a newline, so the icon is
   // the only way to queue a follow-up from the same field.
@@ -3514,6 +3562,7 @@ export default function App() {
     setAuthMessage(null);
     setQueueDraft("");
     setQueueEditId(null);
+    setPromptEdit(null);
     setModels([]);
     setModelPending(false);
     setLeafId("");
@@ -4787,10 +4836,18 @@ export default function App() {
       sendingRef.current
     )
       return;
+    // A prompt being re-edited is always a prompt: its text must not be routed
+    // to the browser-side slash handler, which would skip the rewind.
+    const editingPromptNow =
+      promptEdit && promptEdit.sessionId === sessionId ? promptEdit : null;
     // Slash commands stay interactive while the session is still hydrating
     // (their feedback must be visible during a held snapshot); real prompts
     // wait for hydration so the restored model/thinking precedes them.
-    if (message.startsWith("/") && attachments.length === 0) {
+    if (
+      !editingPromptNow &&
+      message.startsWith("/") &&
+      attachments.length === 0
+    ) {
       // Route only known commands to the browser-side slash handler; an
       // unknown first word (for example a "/path/to/file" question) is not a
       // command and is sent as a normal prompt, like the terminal UI does.
@@ -4819,9 +4876,20 @@ export default function App() {
     const wasBusy = busy;
     const editingQueueId = queueEditId;
     const useStreamingPrompt = supportsStreamingPrompt && !editingQueueId;
+    // Editing a prompt rewrites the branch, so the run has to be idle: queuing
+    // the edit would append a second copy instead of replacing the turn.
+    const pendingEdit =
+      promptEdit && promptEdit.sessionId === targetSession ? promptEdit : null;
+    if (pendingEdit && (wasBusy || Boolean(editingQueueId))) {
+      setError(t("editPromptBusy"));
+      return;
+    }
     const shouldQueue =
       Boolean(editingQueueId) || (!useStreamingPrompt && wasBusy);
-    const optimisticRun = !useStreamingPrompt && !shouldQueue;
+    const optimisticRun = !useStreamingPrompt && !shouldQueue && !pendingEdit;
+    // Set once the host accepted the rewind: a later failure must still reload
+    // the transcript, because the branch is no longer the one on screen.
+    let rewound = false;
     const clearAttachments = () => {
       attachments.forEach((file) => {
         if (file.previewUrl) {
@@ -4843,16 +4911,34 @@ export default function App() {
     setInterrupted(false);
     setFailedRun(false);
     const key = `local-${++localMessageSeq.current}`;
-    if (optimisticRun)
+    // An edited prompt is added after its rewind: the optimistic row must land
+    // on the rewritten branch, not above the answer it replaces.
+    const addOptimistic = () =>
       setRows((previous) => [
         ...previous,
         { kind: "text", id: key, role: "user", text: submissionMessage },
       ]);
-    if (optimisticRun) {
+    if (optimisticRun) addOptimistic();
+    if (!shouldQueue) {
       setStatus("running");
       setRunActive(true);
     }
     try {
+      if (pendingEdit) {
+        await rewindForEdit(targetSession, pendingEdit.rewindTo);
+        if (navigation !== navigationRevision.current) return;
+        rewound = true;
+        // The host dropped the edited prompt and everything it produced; drop
+        // the same tail locally so the new turn does not render on top of the
+        // old answer. The next run-boundary snapshot reconciles the rest.
+        setRows((previous) => trimToEntry(previous, pendingEdit.entryId));
+        // A pinned reading window belongs to the branch that was just left.
+        historical.close();
+        followingRef.current = true;
+        setFollowing(true);
+        setPromptEdit(null);
+        addOptimistic();
+      }
       if (useStreamingPrompt) {
         const receipt = await commandData<{
           disposition: "started" | "queued";
@@ -4904,6 +4990,10 @@ export default function App() {
       if (!continuing && !draftBySession.current.get(targetSession))
         updateDraft(message, targetSession);
       if (navigation === navigationRevision.current) {
+        // The rewind succeeded but the prompt did not: the host branch already
+        // changed, so reconcile the transcript with it instead of leaving the
+        // locally trimmed rows as the only record of the rewrite.
+        if (rewound) setConnectionRevision((value) => value + 1);
         if (
           cursor === lastSeq.current &&
           (useStreamingPrompt || optimisticRun)
@@ -5501,7 +5591,20 @@ export default function App() {
     }
   }
 
-  async function editUserPrompt(text: string) {
+  async function editUserPrompt(row: Extract<Row, { kind: "text" }>) {
+    if (!row.entryId) return;
+    const rewindTo = editRewindTarget(row);
+    // Unknown branch point: editing would append a second copy of the prompt
+    // instead of replacing the turn, so refuse instead of guessing.
+    if (rewindTo === undefined) {
+      setError(t("editPromptUnavailable"));
+      return;
+    }
+    if (!actions.has("history_mutation") || !hostSupports("navigate")) {
+      setError(t("editPromptUnavailable"));
+      return;
+    }
+    const text = row.text;
     const navigation = navigationRevision.current;
     const existing = draftBySession.current.get(sessionId);
     if (existing?.trim() && existing !== text) {
@@ -5517,12 +5620,32 @@ export default function App() {
       )
         return;
     }
+    if (navigation !== navigationRevision.current) return;
+    setPromptEdit({
+      sessionId,
+      entryId: row.entryId,
+      rewindTo,
+      text,
+      // The confirmed draft (or the empty composer) to restore on cancel.
+      previousDraft: existing ?? "",
+    });
     updateDraft(text);
     requestAnimationFrame(() => {
       if (navigation !== navigationRevision.current) return;
       const composer = composerInputRef.current;
       composer?.focus();
       composer?.setSelectionRange(text.length, text.length);
+    });
+  }
+
+  function cancelPromptEdit() {
+    const previous = promptEdit?.previousDraft ?? "";
+    setPromptEdit(null);
+    updateDraft(previous);
+    requestAnimationFrame(() => {
+      const composer = composerInputRef.current;
+      composer?.focus();
+      composer?.setSelectionRange(previous.length, previous.length);
     });
   }
 
@@ -5633,6 +5756,42 @@ export default function App() {
       setError(errorText(cause));
     } finally {
       if (navigation === navigationRevision.current) setMutationPending(false);
+    }
+  }
+
+  /**
+   * Move the branch back to the edited prompt's parent so the re-sent text
+   * replaces that turn instead of appending a second copy. No confirmation:
+   * the edit itself is the user's intent, and a failed rewind aborts the send.
+   *
+   * Unlike the standalone rewind this deliberately keeps the current
+   * connection: the caller sends the new prompt right after, and the run's
+   * boundary snapshot is what reconciles the transcript with the host.
+   */
+  async function rewindForEdit(targetSession: string, rewindTo: string | null) {
+    setMutationPending(true);
+    try {
+      const result = await api.navigate(targetSession, rewindTo ?? undefined);
+      if (result.outcome === "failed") {
+        const error = result.error;
+        throw new Error(
+          typeof error === "string"
+            ? error
+            : typeof error === "object" && error
+              ? String(
+                  (error as { message?: unknown }).message ??
+                    "navigation failed",
+                )
+              : "navigation failed",
+        );
+      }
+      // `declined`/`aborted` leave the branch where it was, so the re-send must
+      // not happen. A missing outcome is an older host that only acknowledged
+      // the command; the run's snapshot reconciles the transcript either way.
+      if (result.outcome === "declined" || result.outcome === "aborted")
+        throw new Error(t("editPromptBusy"));
+    } finally {
+      setMutationPending(false);
     }
   }
 
@@ -7718,10 +7877,15 @@ export default function App() {
                                 }
                                 forkPending={forkPending}
                                 onEdit={
-                                  liveReady
-                                    ? (text) => void editUserPrompt(text)
+                                  liveReady &&
+                                  actions.has("history_mutation") &&
+                                  hostSupports("navigate") &&
+                                  row.entryId !== undefined &&
+                                  row.entryId === editablePromptEntryId
+                                    ? (edited) => void editUserPrompt(edited)
                                     : undefined
                                 }
+                                editPending={busy || mutationPending}
                                 onRewind={
                                   visiblePreview ||
                                   !actions.has("history_mutation")
@@ -8121,6 +8285,16 @@ export default function App() {
                         title={t("cancelQueueEdit")}
                       >
                         {t("editQueued")} <X size={11} />
+                      </button>
+                    )}
+                    {editingPrompt && (
+                      <button
+                        type="button"
+                        className="composer-queue-editing composer-prompt-editing"
+                        onClick={cancelPromptEdit}
+                        title={t("cancelEditPrompt")}
+                      >
+                        {t("editingPrompt")} <X size={11} />
                       </button>
                     )}
                   </div>
@@ -8883,6 +9057,7 @@ const RowView = memo(function RowView({
   readingRowId,
   onFork,
   onEdit,
+  editPending,
   forkPending,
   onRewind,
   rewindPending,
@@ -8895,7 +9070,8 @@ const RowView = memo(function RowView({
   onSpeak?: (rowId: string, text: string) => void;
   readingRowId?: string | null;
   onFork?: (entryId: string) => void;
-  onEdit?: (text: string) => void;
+  onEdit?: (row: Extract<Row, { kind: "text" }>) => void;
+  editPending?: boolean;
   forkPending?: boolean;
   onRewind?: (entryId: string) => void;
   rewindPending?: boolean;
@@ -8974,6 +9150,7 @@ const RowView = memo(function RowView({
       reading={readingRowId === row.id}
       onFork={onFork}
       onEdit={onEdit}
+      editPending={editPending}
       forkPending={forkPending}
       onRewind={onRewind}
       rewindPending={rewindPending}
@@ -9187,6 +9364,7 @@ function MessageRow({
   reading,
   onFork,
   onEdit,
+  editPending = false,
   forkPending,
   onRewind,
   rewindPending,
@@ -9198,7 +9376,9 @@ function MessageRow({
   onSpeak?: (rowId: string, text: string) => void;
   reading?: boolean;
   onFork?: (entryId: string) => void;
-  onEdit?: (text: string) => void;
+  onEdit?: (row: Extract<Row, { kind: "text" }>) => void;
+  /** The host cannot rewind right now (a run is active or a mutation is pending). */
+  editPending?: boolean;
   forkPending?: boolean;
   onRewind?: (entryId: string) => void;
   rewindPending?: boolean;
@@ -9256,12 +9436,21 @@ function MessageRow({
         {row.role === "user" && onEdit && (
           <button
             type="button"
-            className="message-copy message-copy-markdown message-action-icon"
-            onClick={() => onEdit(row.text)}
+            className="message-copy message-copy-markdown message-action-icon message-edit"
+            // Editing rewinds the branch to this prompt's parent and re-sends
+            // it, so it needs a native entry and a known branch point.
+            disabled={
+              !row.entryId || row.parentId === undefined || editPending
+            }
+            onClick={() => onEdit(row)}
             aria-label={t("editPrompt")}
-            title={t("editPrompt")}
+            title={
+              row.parentId === undefined
+                ? t("editPromptUnavailable")
+                : t("editPrompt")
+            }
           >
-            {copiedMarkdown ? <Check size={14} /> : <Copy size={14} />}
+            <SquarePen size={14} />
           </button>
         )}
         {(row.role === "assistant" || onFork) && (

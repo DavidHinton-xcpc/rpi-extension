@@ -570,6 +570,19 @@ Expand the diagnostics sections to see resources, queue and operation counts.
 Use the actions on eligible message rows to rewind or fork where the host
 supports the corresponding operation.
 
+The **Edit and resend / 编辑并重新发送** action appears on the newest prompt
+only. It puts that prompt back in the composer and, on send, first rewinds the
+branch to the prompt's parent entry — so the answer it produced disappears and
+the edited prompt is answered afresh, like the chat UIs this mirrors. Editing
+requires `history_mutation` and `navigate`, needs an idle host (a run in progress
+has no branch point to move to), and rewinds to the host-reported `parentId` of
+the user entry. Position in the loaded window is deliberately *not* used as a
+fallback: the real parent can be a model/state entry the transcript never
+renders, so a host that predates `parentId` keeps Copy/Rewind/Fork but does not
+offer the edit. The composer shows an **Editing prompt / 正在编辑提问** badge
+whose cancel restores the draft that was there before the edit. A failed rewind
+sends nothing, and the text stays in the composer.
+
 ### Read aloud
 
 Every assistant reply has a **Read aloud / 朗读** action. It speaks the prose,
@@ -785,8 +798,9 @@ Set `RPI_WEB_ALLOWED_HOSTS` to a comma-separated list of accepted Host headers;
 when the password is unset, local development remains unauthenticated.
 
 This bridge now exposes operations/history, queue, and stats surfaces, plus
-provider authentication controls, fork/clone, and append-only branch navigation.
-It deliberately leaves history deletion/editing and full parity unfinished.
+provider authentication controls, fork/clone, and branch navigation with
+prompt re-editing.
+It deliberately leaves history deletion and full parity unfinished.
 `capabilities.parityComplete` stays `false`, and the UI only renders what
 `GET /api/v1/capabilities` advertises:
 
@@ -903,9 +917,11 @@ Reconnects honor `Last-Event-ID`. If the replay window was evicted, the host
 sequence restarted, or a consumer fell behind, `resync_required` tells the browser
 to reload the native snapshot before subscribing again. SSE sends keepalives.
 
-The browser does not edit or delete historical records. Navigation only changes
-which existing branch entry is the active leaf; the durable operation records and
-settlements remain available for inspection.
+The browser never rewrites or deletes stored records. Both rewind and prompt
+re-editing only change which existing branch entry is the active leaf; the
+abandoned prompt and its answer stay on disk, and the durable operation records
+and settlements remain available for inspection. The re-sent prompt is a new
+entry appended on the rewound branch.
 
 ## Smoke test
 

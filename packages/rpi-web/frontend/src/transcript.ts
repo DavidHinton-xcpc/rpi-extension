@@ -30,7 +30,9 @@ function snapshotMessageKey(message: unknown): string | null {
       );
     return value;
   };
-  const { entryId: _entryId, ...native } = record;
+  // `entryId`/`parentId` are transport-only: the live event projection does
+  // not carry them, so they must not change snapshot/event identity.
+  const { entryId: _entryId, parentId: _parentId, ...native } = record;
   return JSON.stringify(stable(native));
 }
 
@@ -560,7 +562,15 @@ export function isMarkdownText(text: string): boolean {
 
 export type ToolStatus = "pending" | "running" | "done" | "error";
 
-export type Row = RowContent & { entryId?: string };
+export type Row = RowContent & {
+  entryId?: string;
+  /**
+   * Native parent entry of `entryId` (null for a root entry). Undefined means
+   * the source could not report it (live SSE rows, older hosts), so callers
+   * must not infer a rewind target from position alone.
+   */
+  parentId?: string | null;
+};
 
 type RowContent =
   | { kind: "boundary"; id: string }
@@ -723,6 +733,12 @@ export function rowsFromMessages(raw: unknown[]): Row[] {
     const key =
       typeof message.entryId === "string" ? message.entryId : `s${index}`;
     const before = rows.length;
+    const parentId =
+      typeof message.parentId === "string"
+        ? message.parentId
+        : message.parentId === null
+          ? null
+          : undefined;
     try {
     if (role === "user") {
       rows.push(
@@ -800,6 +816,9 @@ export function rowsFromMessages(raw: unknown[]): Row[] {
       // after its last row, never after every text/tool/image block.
       if (typeof message.entryId === "string") {
         for (let n = before; n < rows.length; n++) rows[n].entryId = message.entryId;
+      }
+      if (parentId !== undefined) {
+        for (let n = before; n < rows.length; n++) rows[n].parentId = parentId;
       }
     }
   });
@@ -895,4 +914,18 @@ export function upsertTool(
 /** Drop every row produced by one streaming assistant message. */
 export function withoutPrefix(rows: Row[], prefix: string): Row[] {
   return rows.filter((row) => !row.id.startsWith(`${prefix}:`));
+}
+
+/**
+ * Cut the transcript back to just before one user entry.
+ *
+ * Used when a prompt is re-edited: the host rewinds the branch to that entry's
+ * parent, so every row from the edited prompt onwards belongs to a branch the
+ * conversation no longer follows. Matching is by native entry identity only; a
+ * row without one (a local notice, an optimistic send) is kept, and the next
+ * run-boundary snapshot is authoritative for the rest.
+ */
+export function trimToEntry(rows: Row[], entryId: string): Row[] {
+  const cut = rows.findIndex((row) => row.entryId === entryId);
+  return cut < 0 ? rows : rows.slice(0, cut);
 }

@@ -6475,11 +6475,15 @@ test.describe("mobile fork regression", () => {
             {
               role: "user",
               entryId: `message-${id}`,
+              // Branch root: real hosts report the parent of every entry, and
+              // re-editing this prompt needs it (null means "rewind to root").
+              parentId: null,
               content: `Transcript: ${id}`,
             },
             {
               role: "assistant",
               entryId: `assistant-${id}`,
+              parentId: `message-${id}`,
               content: [{ type: "text", text: `Answer: ${id}` }],
             },
           ],
@@ -6556,7 +6560,7 @@ test.describe("mobile fork regression", () => {
     }
   }
 
-  test("a user prompt can be copied, edited in the composer, and forked", async ({
+  test("a user prompt can be copied, re-edited, and forked", async ({
     page,
     context,
   }) => {
@@ -6572,13 +6576,15 @@ test.describe("mobile fork regression", () => {
       .toBe("Transcript: session-1");
     const composer = page.locator(".composer textarea");
     await composer.fill("A draft to keep");
+    // The edit action is its own icon, never the copy glyph.
+    await expect(prompt.locator("button svg.lucide-square-pen")).toHaveCount(1);
     const edit = prompt.getByRole("button", {
-      name: "Edit prompt in composer",
+      name: "Edit and resend this prompt",
       exact: true,
     });
     await edit.click();
     const confirm = page.getByRole("dialog", {
-      name: "Edit prompt in composer",
+      name: "Edit and resend this prompt",
       exact: true,
     });
     await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -6588,6 +6594,12 @@ test.describe("mobile fork regression", () => {
     await expect(composer).toHaveValue("Transcript: session-1");
     await expect(composer).toBeFocused();
     await expect(prompt).toContainText("Transcript: session-1");
+    // Editing is a pending rewrite: the composer says so, and cancelling puts
+    // the previous draft back without touching the transcript.
+    await expect(page.locator(".composer-prompt-editing")).toHaveCount(1);
+    await page.locator(".composer-prompt-editing").click();
+    await expect(page.locator(".composer-prompt-editing")).toHaveCount(0);
+    await expect(composer).toHaveValue("");
 
     await prompt
       .getByRole("button", { name: "Fork from this point", exact: true })
@@ -6603,6 +6615,166 @@ test.describe("mobile fork regression", () => {
         body: { title: "Fork of Mock session", entryId: "message-session-1" },
       },
     ]);
+  });
+
+  test("re-sending an edited prompt rewinds to its parent before prompting", async ({
+    page,
+  }) => {
+    await mockHost(page);
+    // Two turns: the newest prompt's parent is the first assistant answer, so
+    // the rewind must target that entry rather than the branch root.
+    await page.route(snapshotRoute, (route) => {
+      expect(
+        new URL(route.request().url()).searchParams.get("includeParentIds"),
+      ).toBe("true");
+      return route.fulfill({
+        json: {
+          sessionId,
+          lastSeq: 4,
+          events: [],
+          messages: [
+            {
+              role: "user",
+              entryId: "u1",
+              parentId: null,
+              content: "First ask",
+            },
+            {
+              role: "assistant",
+              entryId: "a1",
+              parentId: "u1",
+              content: [{ type: "text", text: "First answer" }],
+            },
+            {
+              role: "user",
+              entryId: "u2",
+              parentId: "a1",
+              content: "Second ask",
+            },
+            {
+              role: "assistant",
+              entryId: "a2",
+              parentId: "u2",
+              content: [{ type: "text", text: "Second answer" }],
+            },
+          ],
+        },
+      });
+    });
+    const commands: Array<Record<string, unknown>> = [];
+    await page.route(`**/api/v1/sessions/${sessionId}/commands`, (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      if (body.type === "navigate" || body.type === "prompt") {
+        commands.push(body);
+        return route.fulfill({
+          json: response(
+            body.type === "navigate"
+              ? { outcome: "completed", leafId: "a1" }
+              : { accepted: true },
+            String(body.type),
+          ),
+        });
+      }
+      return route.fallback();
+    });
+    await page.goto("/?session=session-1");
+    const newest = page.locator(".message.user").last();
+    await expect(newest).toContainText("Second ask");
+    // Only the newest prompt is re-editable.
+    await expect(
+      page.getByRole("button", {
+        name: "Edit and resend this prompt",
+        exact: true,
+      }),
+    ).toHaveCount(1);
+    await page
+      .getByRole("button", { name: "Edit and resend this prompt", exact: true })
+      .click();
+    await expect(page.locator(".composer textarea")).toHaveValue("Second ask");
+    await page.locator(".composer textarea").fill("Second ask, rewritten");
+    await page.locator(".composer textarea").press("Enter");
+    await expect
+      .poll(() => commands.map((entry) => entry.type))
+      .toEqual(["navigate", "prompt"]);
+    expect(commands[0].targetId).toBe("a1");
+    expect(commands[1].message).toBe("Second ask, rewritten");
+    // The replaced turn is gone locally before the run-boundary snapshot.
+    await expect(page.locator(".message.user")).toHaveCount(2);
+    await expect(page.locator(".message.user").last()).toContainText(
+      "Second ask, rewritten",
+    );
+    await expect(page.locator(".message.assistant")).toHaveCount(1);
+  });
+
+  test("a host that does not report parents does not offer prompt editing", async ({
+    page,
+  }) => {
+    await mockHost(page);
+    // Older hosts omit `parentId`. Position in the loaded window is not the
+    // same thing as the branch parent (the real parent can be a model/state
+    // entry the transcript never renders), so the action must not guess.
+    await page.route(snapshotRoute, (route) =>
+      route.fulfill({
+        json: {
+          sessionId,
+          lastSeq: 4,
+          events: [],
+          messages: [
+            { role: "user", entryId: "u1", content: "Old ask" },
+            {
+              role: "assistant",
+              entryId: "a1",
+              content: [{ type: "text", text: "Old answer" }],
+            },
+            { role: "user", entryId: "u2", content: "Recent ask" },
+          ],
+        },
+      }),
+    );
+    await page.goto("/?session=session-1");
+    await expect(page.locator(".message.user").last()).toContainText(
+      "Recent ask",
+    );
+    // Copy and rewind still work; only the re-edit needs the branch point.
+    await expect(
+      page.getByRole("button", { name: "Copy prompt", exact: true }).last(),
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole("button", {
+        name: "Edit and resend this prompt",
+        exact: true,
+      }),
+    ).toHaveCount(0);
+  });
+
+  test("editing is hidden when the host cannot navigate its branch", async ({
+    page,
+  }) => {
+    await mockHost(page);
+    await page.route(snapshotRoute, (route) =>
+      route.fulfill({
+        json: {
+          sessionId,
+          lastSeq: 4,
+          events: [],
+          supportedCommands: [],
+          messages: [{ role: "user", entryId: "u1", content: "One ask" }],
+        },
+      }),
+    );
+    await page.goto("/?session=session-1");
+    await expect(page.locator(".message.user")).toContainText("One ask");
+    // `navigate` is absent from the live host, so an edit would either append a
+    // duplicate prompt or fail after the composer was already overwritten.
+    await expect(
+      page.getByRole("button", {
+        name: "Edit and resend this prompt",
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Copy prompt", exact: true }),
+    ).toHaveCount(1);
   });
 
   for (const width of [320, 375, 768, 1280]) {

@@ -7,9 +7,15 @@
 - *(web)* live `ask_user` and permission dialogs dock above the composer instead of covering the window, so the transcript and sidebar stay usable while an answer is pending
 - *(web)* Runtime settings → **New-session defaults** now has explicit **Default model** and **Default thinking level** selectors (per project, per browser origin), so new sessions start on a chosen model instead of only inheriting the last-used one; setting a default never changes the current session, and **Restore native defaults** returns to native configuration
 - *(web)* a failed remembered-default notice offers **Use native default** / **Use default level** to reset the default and clear the notice in one step
+- *(web)* re-edit the newest prompt and re-send it: the branch is rewound to
+  that prompt's parent entry first, so the old answer is replaced instead of
+  duplicated (needs `history_mutation` + `navigate` and a host-reported
+  `parentId`)
 
 ### Fixed
 
+- *(web)* the prompt edit action no longer reuses the copy icon and no longer
+  only fills the composer without rewriting the turn
 - *(web)* render plan-mode and orchestrator plans as structured cards instead of raw result text
 - *(web)* a question with many options no longer grows past the viewport and hides its own submit and skip actions
 

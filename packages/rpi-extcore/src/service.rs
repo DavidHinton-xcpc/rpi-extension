@@ -2015,6 +2015,9 @@ pub struct SnapshotOptions {
     /// The web client fetches this shortly after the conversation is visible.
     #[serde(rename = "includeHistory")]
     pub include_history: Option<bool>,
+    /// Attach branch parents for clients that use edit-and-resend.
+    #[serde(default, rename = "includeParentIds")]
+    pub include_parent_ids: bool,
 }
 
 /// A read-only transcript snapshot plus the events that landed while it was
@@ -2039,11 +2042,15 @@ pub async fn snapshot_with_options(
     // These are independent read-only requests. Dispatch both after the same
     // sequence boundary so snapshot latency is bounded by the slower request,
     // rather than the sum of both native RPC round trips.
-    let messages_request = session.send(json!({
+    let mut messages_request = json!({
         "type": "get_messages",
         "id": uuid::Uuid::new_v4().to_string(),
         "limit": options.limit.unwrap_or(80).clamp(1, 400),
-    }));
+    });
+    if options.include_parent_ids && session.ready()["semantics"]["transcriptParentIds"] == true {
+        messages_request["includeParentIds"] = json!(true);
+    }
+    let messages_request = session.send(messages_request);
     // History is useful for the diagnostics panel, but it is not required to
     // paint the conversation. Allow latency-sensitive clients to defer it while
     // keeping the legacy default for other callers.
@@ -2614,7 +2621,11 @@ mod tests {
         })
         .unwrap();
         let (writer, peer) = tokio::io::duplex(4096);
-        let (session, replies) = HostSession::test_connection(writer, 16);
+        let (session, replies) = HostSession::test_connection_with_ready(
+            writer,
+            16,
+            json!({"semantics":{"transcriptParentIds":true}}),
+        );
         service
             .sessions
             .write()
@@ -2626,8 +2637,20 @@ mod tests {
                 let request: Value = serde_json::from_str(&line).unwrap();
                 let data = if request["type"] == "get_messages" {
                     let limit = request["limit"].as_u64().unwrap_or(400);
+                    let messages: Vec<_> = (1000 - limit..1000)
+                        .map(|id| {
+                            let mut row =
+                                json!({"entryId":id.to_string(),"role":"user","content":"history"});
+                            if request["includeParentIds"] == true {
+                                row["parentId"] = json!((id - 1).to_string());
+                            } else {
+                                assert!(request.get("includeParentIds").is_none());
+                            }
+                            row
+                        })
+                        .collect();
                     json!({
-                        "messages": (1000-limit..1000).map(|id| json!({"entryId":id.to_string(),"role":"user","content":"history"})).collect::<Vec<_>>(),
+                        "messages": messages,
                         "total": 1000, "firstId": (1000-limit).to_string(), "hasMore": true
                     })
                 } else {
@@ -2638,13 +2661,19 @@ mod tests {
                     .unwrap();
             }
         });
-        for (limit, expected) in [(None, 80), (Some(10), 10), (Some(0), 1), (Some(999), 400)] {
+        for (limit, expected, include_parent_ids) in [
+            (None, 80, false),
+            (Some(10), 10, true),
+            (Some(0), 1, false),
+            (Some(999), 400, false),
+        ] {
             let result = snapshot_with_options(
                 &service,
                 "history".into(),
                 SnapshotOptions {
                     limit,
                     include_history: None,
+                    include_parent_ids,
                 },
             )
             .await;
@@ -2653,6 +2682,12 @@ mod tests {
             assert_eq!(result.value["firstId"], (1000 - expected).to_string());
             assert_eq!(result.value["hasMore"], true);
             assert_eq!(result.value["total"], 1000);
+            let first_parent = result.value["messages"][0].get("parentId");
+            if include_parent_ids {
+                assert_eq!(first_parent, Some(&json!((999 - expected).to_string())));
+            } else {
+                assert!(first_parent.is_none());
+            }
         }
         fixture.abort();
         service.shutdown().await;

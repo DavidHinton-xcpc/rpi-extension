@@ -172,7 +172,13 @@ const messages = {
     collapseCommand: "Collapse command",
     copyMarkdown: "Copy as Markdown",
     copyPrompt: "Copy prompt",
-    editPrompt: "Edit prompt in composer",
+    editPrompt: "Edit and resend this prompt",
+    editPromptUnavailable:
+      "This prompt cannot be re-edited: the host did not report its branch point, so there is no safe entry to rewind to.",
+    editPromptBusy:
+      "Wait for the current task to finish before re-sending an edit.",
+    editingPrompt: "Editing prompt",
+    cancelEditPrompt: "Cancel editing this prompt",
     replacePromptDraft: "Replace the current draft with this prompt?",
     readAloud: "Read aloud",
     readAloudWhenReady: "Read aloud is available when the reply finishes",
@@ -620,7 +626,12 @@ const messages = {
     collapseCommand: "收起命令",
     copyMarkdown: "复制为 Markdown",
     copyPrompt: "复制提问",
-    editPrompt: "在输入框编辑提问",
+    editPrompt: "编辑并重新发送这条提问",
+    editPromptUnavailable:
+      "这条提问无法重新编辑：宿主没有给出它的分支位置，无法安全回退。",
+    editPromptBusy: "请等待当前任务结束后再重新发送编辑后的提问。",
+    editingPrompt: "正在编辑提问",
+    cancelEditPrompt: "取消编辑这条提问",
     replacePromptDraft: "用这条提问替换当前草稿？",
     readAloud: "朗读",
     readAloudWhenReady: "回复生成完毕后可以朗读",
