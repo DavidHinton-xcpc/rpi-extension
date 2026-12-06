@@ -149,3 +149,28 @@ export async function clickRowAction(
   await expect(button).toHaveCSS("pointer-events", "auto");
   await button.click();
 }
+
+/**
+ * Click a chat-search row's actions button. The trigger is revealed by the row
+ * hover (`pointer-events: none` while invisible, mirroring the sidebar rows),
+ * so the pointer is placed on the row first; clicking the invisible control
+ * directly would be intercepted by the row.
+ */
+export async function clickSearchRowAction(
+  page: Page,
+  name: string | RegExp,
+  options: { exact?: boolean } = { exact: true },
+) {
+  // Scope to the search window: the project tree lists the same chats and its
+  // trigger carries the same accessible name.
+  const button = page.locator(".slim-chat-search").getByRole("button", {
+    name,
+    exact: options.exact,
+  });
+  await expect(button).toHaveCount(1);
+  const box = await button.locator("xpath=..").boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + 8, box!.y + box!.height / 2);
+  await expect(button).toHaveCSS("pointer-events", "auto");
+  await button.click();
+}

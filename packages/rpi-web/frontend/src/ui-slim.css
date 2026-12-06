@@ -157,11 +157,23 @@
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
-.slim-chat-search-option {
+/* One result row: the openable option plus its hover-revealed actions menu.
+   The row owns the selected background and the radius so the two children read
+   as one target. */
+.slim-chat-search-row {
   display: flex;
   align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+}
+.slim-chat-search-row.selected {
+  background: var(--hover);
+}
+.slim-chat-search-option {
+  display: flex;
+  flex: 1;
+  align-items: center;
   gap: 7px;
-  width: 100%;
   min-width: 0;
   padding: 7px 8px;
   border: 0;
@@ -171,9 +183,6 @@
   font-size: 11px;
   text-align: left;
   cursor: pointer;
-}
-.slim-chat-search-option.selected {
-  background: var(--hover);
 }
 .slim-chat-search-copy {
   display: grid;
@@ -207,6 +216,35 @@
 .slim-chat-search-option > svg {
   flex: 0 0 auto;
   color: var(--muted);
+}
+/* The row actions mirror the project tree: invisible until the row is hovered
+   or the button holds focus, and never clickable while invisible. The chat
+   search is a floating window, so on a phone (no hover) it stays visible. */
+.slim-chat-search-menu-trigger {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  opacity: 0;
+  pointer-events: none;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .slim-chat-search-row:hover .slim-chat-search-menu-trigger {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.slim-chat-search-row:has(:focus-visible) .slim-chat-search-menu-trigger,
+.slim-chat-search-menu-trigger[aria-expanded="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (max-width: 767px) {
+  .slim-chat-search-menu-trigger {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .slim-chat-search-empty {
   margin: 0;

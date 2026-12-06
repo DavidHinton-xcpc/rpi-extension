@@ -2,6 +2,7 @@ import {
   chooseLanguage,
   chooseMenuOption,
   clickRowAction,
+  clickSearchRowAction,
   openRuntimePanel,
   openRuntimeSettings,
   refreshChats,
@@ -1103,7 +1104,8 @@ test("Goal notices and automatic turns stay out of composer queue and queue hist
               queue: "steer",
               status: "consumed",
               text:
-                "Work on the active goal until it is complete." + goalPromptBody,
+                "Work on the active goal until it is complete." +
+                goalPromptBody,
             },
             {
               entryId: "goal-verdict",
@@ -1480,6 +1482,172 @@ test("rename, pin, archive and restore survive reloads", async ({ page }) => {
   // time is in the past, so Restore must not make it look freshly completed.
   const recent = page.locator("#sidebar-recent-sessions");
   expect(await recent.textContent()).not.toContain("Design review");
+});
+
+test("chat search opens the same session menu the project tree shows", async ({
+  page,
+}) => {
+  await mockHost(page);
+  const patches: Array<{ archived?: boolean; pinned?: boolean }> = [];
+  await page.route("**/api/v1/sessions/session-1/metadata", (route) => {
+    patches.push(route.request().postDataJSON());
+    return route.fallback();
+  });
+  await page.goto("/");
+  // Collect what the tree offers, then require the search row to offer exactly
+  // the same items: the two surfaces share one menu definition.
+  await clickRowAction(page, "Session actions: Mock session");
+  const treeItems = await page
+    .locator(".session-context-menu")
+    .getByRole("menuitem")
+    .allTextContents();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".session-context-menu")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Search chats", exact: true }).click();
+  const search = page.locator(".slim-chat-search");
+  await clickSearchRowAction(page, "Session actions: Mock session");
+  const menu = page.locator(".session-context-menu");
+  await expect(menu).toBeVisible();
+  expect(await menu.getByRole("menuitem").allTextContents()).toEqual(treeItems);
+  // The menu belongs to the search window, not to a hidden tree row, and it is
+  // fully inside the viewport so every item is clickable.
+  const box = (await menu.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  await menu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+  await expect.poll(() => patches).toEqual([{ pinned: true }]);
+  // Acting on a chat closes its popover but keeps the search and its query.
+  await expect(menu).toHaveCount(0);
+  await expect(search).toBeVisible();
+});
+
+test("chat search offers an archived chat only restore and permanent deletion", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.route("**/api/v1/sessions", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({
+          json: {
+            sessions: [
+              session,
+              {
+                ...session,
+                sessionId: "archived-chat",
+                title: "Archived chat",
+                archived: true,
+                pinned: true,
+                tags: ["legacy"],
+              },
+            ],
+          },
+        })
+      : route.fallback(),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Search chats", exact: true }).click();
+  const search = page.locator(".slim-chat-search");
+  await search.getByRole("textbox").fill("Archived chat");
+  await clickSearchRowAction(page, "Session actions: Archived chat");
+  const menu = page.locator(".session-context-menu");
+  await expect(menu).toBeVisible();
+  // Rename, tags, pin, multi-select and clone are all rejected or meaningless
+  // for an archived chat, so they must not be offered.
+  expect(await menu.getByRole("menuitem").allTextContents()).toEqual([
+    "Restore chat",
+    "Delete permanently",
+  ]);
+  for (const absent of [
+    "Rename",
+    "Edit tags",
+    "Pin",
+    "Unpin",
+    "Multi-select",
+    "Clone",
+    "Archive",
+  ])
+    await expect(
+      menu.getByRole("menuitem", { name: absent, exact: true }),
+    ).toHaveCount(0);
+  // Enter still opens the selected chat, and Escape closes the menu before the
+  // search window.
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(search).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveCount(0);
+});
+
+test("phone chat search keeps its row actions reachable", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockHost(page);
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Toggle sidebar", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Search chats", exact: true }).click();
+  const search = page.locator(".slim-chat-search");
+  // No hover on a phone: the trigger is always visible, so a tap can open it.
+  const trigger = search.getByRole("button", {
+    name: "Session actions: Mock session",
+    exact: true,
+  });
+  await expect(trigger).toHaveCSS("opacity", "1");
+  await trigger.click();
+  const menu = page.locator(".session-context-menu");
+  await expect(
+    menu.getByRole("menuitem", { name: "Rename", exact: true }),
+  ).toBeVisible();
+  const box = (await menu.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+});
+
+test("archived rows in the project tree use the same reduced menu", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.route("**/api/v1/sessions", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({
+          json: {
+            sessions: [
+              session,
+              {
+                ...session,
+                sessionId: "archived-chat",
+                title: "Archived chat",
+                archived: true,
+                pinned: true,
+              },
+            ],
+          },
+        })
+      : route.fallback(),
+  );
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Show archived chats", exact: true })
+    .click();
+  await clickRowAction(page, "Session actions: Archived chat");
+  const menu = page.locator(".session-context-menu");
+  await expect(menu).toBeVisible();
+  expect(await menu.getByRole("menuitem").allTextContents()).toEqual([
+    "Restore chat",
+    "Delete permanently",
+  ]);
 });
 
 test("session context menu does not offer the redundant Fork action", async ({

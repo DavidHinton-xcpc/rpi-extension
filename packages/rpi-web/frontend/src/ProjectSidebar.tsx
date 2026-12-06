@@ -1,9 +1,7 @@
 import {
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -11,7 +9,6 @@ import {
   Archive,
   ArchiveRestore,
   Check,
-  CheckSquare,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -24,17 +21,23 @@ import {
   MoreHorizontal,
   Clock3,
   Pin,
-  PinOff,
   Plus,
   Search,
   SquarePen,
-  Tag,
   X,
 } from "lucide-react";
 import { api, type Project, type SessionSummary } from "./api";
 import { translate, type Language } from "./i18n";
 import { SessionAnswerBadge, SessionIssueBadge } from "./SessionIssueBadge";
 import { SessionSearch } from "./SessionSearch";
+import {
+  MENU_GAP,
+  SessionMenuItems,
+  sessionMenuAvailable,
+  useMenu,
+  type MenuAnchor,
+  type SessionMenuActions,
+} from "./SessionMenu";
 import { createPortal } from "react-dom";
 type FolderNode = {
   name: string;
@@ -848,97 +851,6 @@ function recentActive(session: SessionSummary) {
   );
 }
 
-/**
- * Where a row menu hangs from, in viewport coordinates: its bottom edge to open
- * below, its top edge to flip above, and its right edge for the left position so
- * the menu opens beside the row instead of being squeezed into the sidebar.
- */
-type MenuAnchor = { top: number; bottom: number; left: number };
-
-const MENU_GAP = 4;
-const MENU_PADDING = 8;
-
-/** Distance from the window's top edge to a menu of `height`. */
-function menuTop(anchor: MenuAnchor, height: number, viewportHeight: number) {
-  const below = anchor.bottom + MENU_GAP;
-  const above = anchor.top - MENU_GAP - height;
-  if (below + height <= viewportHeight - MENU_PADDING) return below;
-  if (above >= MENU_PADDING) return above;
-  // Neither side has room, so clamp the top into the window and let the menu
-  // scroll internally rather than render items past the edge.
-  return Math.max(
-    MENU_PADDING,
-    Math.min(below, viewportHeight - MENU_PADDING - height),
-  );
-}
-
-/** Distance from the window's left edge to a menu of `width`. */
-function menuLeft(anchor: MenuAnchor, width: number, viewportWidth: number) {
-  return Math.max(
-    MENU_PADDING,
-    Math.min(anchor.left, viewportWidth - MENU_PADDING - width),
-  );
-}
-
-/**
- * A menu is measured before it is shown; until then it must not paint at the
- * provisional top-left corner.
- */
-const hiddenMenuStyle: CSSProperties = { visibility: "hidden" };
-
-/**
- * Place the open row menu fully inside the viewport.
- *
- * A guessed offset cannot work: a session row near the bottom of the sidebar
- * leaves less room below its trigger than the menu is tall, and the previous
- * `window.innerHeight - 150` clamp pushed the last items past the window edge,
- * where they could not be clicked. Measuring the menu after mount lets it flip
- * above the row instead, so its baseline follows the row rather than the
- * viewport. A menu taller than the window is capped and scrolls inside itself,
- * so no action becomes unreachable.
- */
-function useMenu(open: boolean, anchor: MenuAnchor | null) {
-  const revision = useViewportRevision(open);
-  const desktop = useRef<HTMLDivElement>(null);
-  const [style, setStyle] = useState<CSSProperties | null>(null);
-  useLayoutEffect(() => {
-    const element = open ? desktop.current : null;
-    if (!anchor || !element) {
-      setStyle(null);
-      return;
-    }
-    // `scrollHeight` reports the whole content even while `max-height` clips it,
-    // so a window that grows back also lets the menu grow back instead of being
-    // measured at its previous, smaller cap.
-    const borders = element.offsetHeight - element.clientHeight;
-    const contentHeight = element.scrollHeight + borders;
-    const width = element.offsetWidth;
-    const maxHeight = Math.max(0, window.innerHeight - MENU_PADDING * 2);
-    const height = Math.min(contentHeight, maxHeight);
-    setStyle({
-      top: menuTop(anchor, height, window.innerHeight),
-      left: menuLeft(anchor, width, window.innerWidth),
-      maxHeight,
-    });
-  }, [anchor, open, revision]);
-  return { ref: desktop, style: style ?? hiddenMenuStyle };
-}
-
-/**
- * Keep an open menu's position current while the window is resized; otherwise a
- * shrink after opening would leave the menu outside the new viewport.
- */
-function useViewportRevision(active: boolean) {
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const bump = () => setRevision((value) => value + 1);
-    window.addEventListener("resize", bump);
-    return () => window.removeEventListener("resize", bump);
-  }, [active]);
-  return revision;
-}
-
 function useAutoHideScrollbar() {
   const host = useRef<HTMLDivElement>(null);
   const thumb = useRef<HTMLDivElement>(null);
@@ -1164,6 +1076,20 @@ export function ProjectSidebar({
       setPending("");
     }
   }
+  // What a menu item means on this surface. The same object is handed to the
+  // chat search, so a row's actions behave identically in both lists.
+  const menuActions: SessionMenuActions = {
+    onClone: (session) => onClone(session),
+    onMultiSelect: (session) => {
+      setSelectMode(true);
+      setSelected(new Set([session.sessionId]));
+    },
+    onRename: (session) => onRename(session),
+    onEditTags: (session) => onEditTags(session),
+    onPin: (session, pinned) => void metadata(session, { pinned }),
+    onArchive: (session, archived) => void metadata(session, { archived }),
+    onDelete: (session) => onDelete(session),
+  };
   const selectableSessions = sessions.filter(
     (session) => !session.archived && !session.deleting,
   );
@@ -1235,7 +1161,11 @@ export function ProjectSidebar({
         }
         key={session.sessionId}
         onContextMenu={(event) => {
-          if (recent || (!canManage && !canClone)) return;
+          // The context menu and the `…` trigger must offer the same items, so
+          // both use the shared availability rule: a clone-only user has no
+          // menu on an archived row.
+          if (recent || !sessionMenuAvailable(session, canManage, canClone))
+            return;
           event.preventDefault();
           setMenuPosition({
             top: event.clientY,
@@ -1357,146 +1287,53 @@ export function ProjectSidebar({
             )}
           </time>
         </button>
-        {!recent && (canManage || canClone) && !selectMode && (
-          <div className="session-menu">
-            <button
-              className="icon-button session-menu-trigger"
-              aria-label={`${zh ? "会话操作" : "Session actions"}: ${title}`}
-              aria-expanded={openMenu === session.sessionId}
-              aria-haspopup="menu"
-              onClick={(event) => {
-                const box = event.currentTarget.getBoundingClientRect();
-                setMenuPosition({
-                  top: box.top,
-                  bottom: box.bottom,
-                  left: box.right + MENU_GAP,
-                });
-                setMenu(
-                  openMenu === session.sessionId ? "" : session.sessionId,
-                );
-              }}
-              disabled={pending === session.sessionId}
-            >
-              <MoreHorizontal size={15} />
-            </button>
-            {openMenu === session.sessionId &&
-              menuPosition &&
-              createPortal(
-                <div
-                  ref={menuPopup.ref}
-                  className="session-context-menu"
-                  role="menu"
-                  aria-label={title}
-                  style={menuPopup.style}
-                >
-                  {canClone && (
-                    <button
-                      role="menuitem"
-                      onClick={() => {
-                        setMenu("");
-                        onClone(session);
-                      }}
-                    >
-                      <Copy size={14} />
-                      {translate(language, "clone")}
-                    </button>
-                  )}
-                  {canManage && (
-                    <>
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          setMenu("");
-                          setSelectMode(true);
-                          setSelected(new Set([session.sessionId]));
-                        }}
-                      >
-                        <CheckSquare size={14} />
-                        {translate(language, "multiSelect")}
-                      </button>
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          setMenu("");
-                          onRename(session);
-                        }}
-                      >
-                        <SquarePen size={14} />
-                        {zh ? "重命名" : "Rename"}
-                      </button>
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          setMenu("");
-                          onEditTags(session);
-                        }}
-                      >
-                        <Tag size={14} />
-                        {translate(language, "editTags")}
-                      </button>
-                      <button
-                        role="menuitem"
-                        onClick={() =>
-                          void metadata(session, { pinned: !session.pinned })
-                        }
-                      >
-                        {session.pinned ? (
-                          <PinOff size={14} />
-                        ) : (
-                          <Pin size={14} />
-                        )}
-                        {session.pinned
-                          ? zh
-                            ? "取消置顶"
-                            : "Unpin"
-                          : zh
-                            ? "置顶"
-                            : "Pin"}
-                      </button>
-                      <button
-                        role="menuitem"
-                        onClick={() =>
-                          void metadata(session, {
-                            archived: !session.archived,
-                          })
-                        }
-                      >
-                        {session.archived ? (
-                          <ArchiveRestore size={14} />
-                        ) : (
-                          <Archive size={14} />
-                        )}
-                        {session.archived
-                          ? zh
-                            ? "恢复会话"
-                            : "Restore chat"
-                          : zh
-                            ? "归档"
-                            : "Archive"}
-                      </button>
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          setMenu("");
-                          onDelete(session);
-                        }}
-                      >
-                        <X size={14} />
-                        {session.deleting
-                          ? zh
-                            ? "重试永久删除"
-                            : "Retry permanent deletion"
-                          : zh
-                            ? "永久删除"
-                            : "Delete permanently"}
-                      </button>
-                    </>
-                  )}
-                </div>,
-                document.body,
-              )}
-          </div>
-        )}
+        {!recent &&
+          sessionMenuAvailable(session, canManage, canClone) &&
+          !selectMode && (
+            <div className="session-menu">
+              <button
+                className="icon-button session-menu-trigger"
+                aria-label={`${translate(language, "sessionActions")}: ${title}`}
+                aria-expanded={openMenu === session.sessionId}
+                aria-haspopup="menu"
+                onClick={(event) => {
+                  const box = event.currentTarget.getBoundingClientRect();
+                  setMenuPosition({
+                    top: box.top,
+                    bottom: box.bottom,
+                    left: box.right + MENU_GAP,
+                  });
+                  setMenu(
+                    openMenu === session.sessionId ? "" : session.sessionId,
+                  );
+                }}
+                disabled={pending === session.sessionId}
+              >
+                <MoreHorizontal size={15} />
+              </button>
+              {openMenu === session.sessionId &&
+                menuPosition &&
+                createPortal(
+                  <div
+                    ref={menuPopup.ref}
+                    className="session-context-menu"
+                    role="menu"
+                    aria-label={title}
+                    style={menuPopup.style}
+                  >
+                    <SessionMenuItems
+                      session={session}
+                      language={language}
+                      canManage={canManage}
+                      canClone={canClone}
+                      onClose={() => setMenu("")}
+                      actions={menuActions}
+                    />
+                  </div>,
+                  document.body,
+                )}
+            </div>
+          )}
       </div>
     );
   }
@@ -1886,6 +1723,9 @@ export function ProjectSidebar({
           sessions={sessions}
           projects={projects}
           activeSessionId={sessionId}
+          canManage={canManage}
+          canClone={canClone}
+          actions={menuActions}
           onSelect={jumpToSession}
           onClose={() => setSearchOpen(false)}
         />
