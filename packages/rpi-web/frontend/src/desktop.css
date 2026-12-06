@@ -1795,8 +1795,17 @@
 }
 
 @media (min-width: 768px) and (max-width: 1199px) {
+  /* Keep the thinking-level picker: hiding it removed the only way to change a
+     session's level between 768px and 1199px, where desktop and phone rules
+     both stop applying. Narrow the labels instead. */
   .composer-options .composer-thinking {
-    display: none;
+    max-width: 96px;
+  }
+  .composer-options .composer-thinking > span {
+    max-width: 56px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .composer-model span {
     max-width: 105px;

@@ -6219,6 +6219,59 @@ test("mobile composer keeps thinking level picker visible", async ({
   ).toBeHidden();
 });
 
+for (const width of [768, 1024, 1199]) {
+  test(`composer keeps the thinking level picker usable at ${width}px`, async ({
+    page,
+  }) => {
+    // Regression: 768–1199px used to hide `.composer-thinking` outright, so the
+    // only level picker disappeared on a laptop-sized window while the model
+    // picker stayed. Both must remain reachable at every width.
+    await page.setViewportSize({ width, height: 844 });
+    await mockHost(page);
+    await page.route("**/api/v1/capabilities", (route) =>
+      route.fulfill({
+        json: {
+          ...capabilities,
+          supportedCommands: [
+            ...capabilities.supportedCommands,
+            "get_available_thinking_levels",
+            "set_thinking_level",
+          ],
+        },
+      }),
+    );
+    await page.route("**/api/v1/sessions/*/commands", (route) => {
+      const body = route.request().postDataJSON();
+      if (body.type === "get_available_thinking_levels")
+        return route.fulfill({
+          json: response({ levels: ["low", "high"] }, body.type),
+        });
+      return route.fallback();
+    });
+    await page.goto("/");
+    const thinking = page.locator(".composer-thinking");
+    await expect(thinking).toBeVisible();
+    // A visible control that overflows its own footer is still unusable.
+    const footer = page.locator(".composer-footer");
+    const box = await thinking.boundingBox();
+    const footerBox = await footer.boundingBox();
+    expect(box).not.toBeNull();
+    expect(footerBox).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(footerBox!.x);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(
+      footerBox!.x + footerBox!.width + 1,
+    );
+    await thinking.click();
+    await expect(
+      page.getByRole("listbox", { name: "Choose thinking level", exact: true }),
+    ).toBeVisible();
+    await page.locator(".dropdown-popover .dropdown-item").first().click();
+    await expect(
+      page.getByRole("listbox", { name: "Choose thinking level", exact: true }),
+    ).toBeHidden();
+  });
+}
+
 test("snapshot replay keeps a closed dialog and completed recovery state closed", async ({
   page,
 }) => {
