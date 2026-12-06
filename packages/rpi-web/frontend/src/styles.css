@@ -4730,41 +4730,96 @@ details[open] > summary:before {
   padding: 3px 4px;
   font-size: 10px;
 }
-.dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  background: rgba(20, 20, 26, 0.18);
-  pointer-events: none;
+/* A pending native question docks above the composer instead of floating over
+   the window. Reading the transcript it refers to, switching sessions or
+   opening settings stays possible while it waits, and the answer card keeps a
+   bounded height with its own scroll so a long option list never hides the
+   actions below the viewport. */
+.dialog-dock {
+  /* Same column as the composer: the answer box lines up with the input so the
+     two states read as one place. The paddings mirror `.composer-area`'s
+     winning values (desktop 20px, phones 13px); this is deliberately not the
+     `.composer-area` class, which mobile immersive mode hides. */
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 900px;
+  align-self: center;
+  padding: 0 20px;
 }
 .dialog-card {
-  width: min(100%, 520px);
+  width: 100%;
+  max-height: min(34dvh, 300px);
   display: grid;
-  gap: 12px;
-  padding: 20px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 13px 15px 11px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 20px 70px rgba(0, 0, 0, 0.25);
-  pointer-events: auto;
+  box-shadow: var(--shadow);
+  overflow: hidden;
 }
-.dialog-heading,
-.dialog-actions {
+/* Block flow, not a grid: a grid row with `overflow:auto` is allowed to shrink
+   below its content, which used to squash the context block to one clipped
+   line. Block children keep their natural height and the body scrolls. */
+.dialog-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.dialog-body > * + * {
+  margin-top: 8px;
+}
+/* Block flow needs explicit widths here: an inline label would otherwise sit
+   beside the answer box instead of above it. */
+.dialog-body label {
+  display: block;
+}
+.dialog-body textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+}
+.dialog-header-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.dialog-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* `.dialog-heading`/`.dialog-actions` are shared with the workspace dialogs,
+   which pad them for a window-sized surface. The dock resets that padding so
+   the card keeps its own compact box. */
+.dialog-dock .dialog-heading,
+.dialog-dock .dialog-actions {
+  padding: 0;
 }
 .dialog-card h2 {
   margin: 0;
   font-size: 17px;
   font-weight: 600;
 }
+/* The dock is deliberately compact: it sits in the reading column, so its
+   buttons stay the composer's size rather than a full-window dialog's. */
+.dialog-dock .dialog-actions button {
+  padding: 6px 12px;
+  font-size: 12px;
+}
 .dialog-context {
+  margin: 0;
   max-height: 180px;
   overflow: auto;
   white-space: pre-wrap;
@@ -4796,6 +4851,18 @@ details[open] > summary:before {
 .dialog-extra-actions button {
   flex: 1;
   justify-content: center;
+}
+.dialog-footer {
+  display: grid;
+  gap: 6px;
+}
+@media (max-width: 767px) {
+  .dialog-dock {
+    padding: 0 13px;
+  }
+  .dialog-card {
+    max-height: min(44dvh, 340px);
+  }
 }
 
 .tool-elapsed {

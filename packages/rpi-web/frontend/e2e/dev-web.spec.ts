@@ -6089,7 +6089,7 @@ test("snapshot replay keeps a closed dialog and completed recovery state closed"
   await expect(page.locator(".transcript-note")).toContainText(
     "Recovered completion",
   );
-  await expect(page.locator(".dialog-backdrop")).toHaveCount(0);
+  await expect(page.locator(".dialog-dock")).toHaveCount(0);
   await expect(page.locator(".notice-banner")).toHaveCount(0);
 });
 
@@ -8649,7 +8649,7 @@ for (const source of ["snapshot", "live"]) {
       page.getByRole("heading", { name: "Question second" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Answer second" }).click();
-    await expect(page.locator(".dialog-backdrop")).toHaveCount(0);
+    await expect(page.locator(".dialog-dock")).toHaveCount(0);
     expect([...answered]).toEqual(["first", "second"]);
   });
 }

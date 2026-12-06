@@ -15,7 +15,11 @@ const dialogRequest = {
   },
 };
 
-async function mockAskHost(page: Page) {
+async function mockAskHost(
+  page: Page,
+  dialog: unknown = dialogRequest,
+  extraSessions: Array<Record<string, unknown>> = [],
+) {
   const commands: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -62,6 +66,7 @@ async function mockAskHost(page: Page) {
             forkEntryId: null,
             latestSettlement: null,
           },
+          ...extraSessions,
         ],
       });
     if (/^\/api\/v1\/sessions\/[^/]+\/snapshot$/.test(path))
@@ -72,7 +77,7 @@ async function mockAskHost(page: Page) {
         truncated: false,
         events: [],
         lastSeq: 5,
-        pendingDialog: dialogRequest,
+        pendingDialog: dialog,
         status: "awaiting_input",
       });
     if (/^\/api\/v1\/sessions\/[^/]+\/events$/.test(path))
@@ -114,14 +119,17 @@ test("ask dialog is non-modal and supports manual and skipped answers", async ({
   const commands = await mockAskHost(page);
   await page.goto(`/?session=${sessionId}`);
 
-  const backdrop = page.locator(".dialog-backdrop");
+  const dock = page.locator(".dialog-dock");
   const card = page.getByRole("dialog", {
     name: "Which option should the assistant use?",
   });
   await expect(card).toBeVisible();
   await expect(card).toHaveAttribute("aria-modal", "false");
-  await expect(backdrop).toHaveCSS("pointer-events", "none");
-  await expect(backdrop).not.toHaveCSS("backdrop-filter", /blur/);
+  // The question is an inline panel, not a covering overlay: no backdrop and
+  // no fixed-position box over the window.
+  await expect(page.locator(".dialog-backdrop")).toHaveCount(0);
+  await expect(dock).not.toHaveCSS("position", "fixed");
+  await expect(card).not.toHaveCSS("position", "fixed");
   // The page underneath remains reachable: a settings dialog can be opened
   // through the settings button while the answer card is visible.
   await page.getByRole("button", { name: "Settings Ctrl ," }).click();
@@ -163,4 +171,102 @@ test("ask dialog can be dismissed without answering", async ({ page }) => {
       requestId: "ask-1",
       cancelled: true,
     });
+});
+
+// A long option list used to make the overlay taller than the viewport, so the
+// card's own actions could not be reached at all. The dock keeps a bounded
+// scroll area instead: the footer stays visible and the list scrolls.
+const manyOptions = {
+  type: "ui_dialog_request",
+  requestId: "ask-long",
+  ui: {
+    purpose: "question",
+    kind: "selector",
+    header: "Weekend",
+    question: "What would you most like to do with a free Saturday?",
+    options: Array.from({ length: 20 }, (_, index) => ({
+      title: `Option ${index + 1}`,
+      value: `v${index}`,
+      description: `Description for option ${index + 1}, long enough to add height.`,
+    })),
+  },
+};
+
+test("a long question keeps its actions on screen and scrolls internally", async ({
+  page,
+}) => {
+  const commands = await mockAskHost(page, manyOptions);
+  await page.goto(`/?session=${sessionId}`);
+  const card = page.getByRole("dialog", { name: manyOptions.ui.question });
+  await expect(card).toBeVisible();
+
+  const viewport = page.viewportSize()!;
+  const box = (await card.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+
+  const body = card.locator(".dialog-body");
+  const scroll = await body.evaluate((element) => ({
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+    overflowY: getComputedStyle(element).overflowY,
+  }));
+  expect(scroll.overflowY).toBe("auto");
+  expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+
+  // The options past the fold used to be unreachable; the panel scrolls to
+  // them, and the chosen title still travels back in the native shape.
+  const last = card.getByRole("button", { name: /Option 20/ });
+  await body.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(last).toBeInViewport();
+  await last.click();
+  await expect
+    .poll(() => commands)
+    .toContainEqual({
+      type: "ui_dialog_response",
+      requestId: "ask-long",
+      answer: { values: ["Option 20"] },
+    });
+});
+
+test("the transcript and the sidebar stay usable while a question waits", async ({
+  page,
+}) => {
+  const other = {
+    sessionId: "session-other",
+    projectId: "project-a",
+    title: "Other session",
+    tags: [],
+    status: "ready",
+    createdAt: 1_800_000_000_000,
+    updatedAt: 1_800_000_000_000,
+    lastSeq: 1,
+    error: null,
+    relation: null,
+    parentSessionId: null,
+    forkEntryId: null,
+    latestSettlement: null,
+  };
+  await page.route("**/api/v1/sessions/session-other/**", (route) =>
+    route.fulfill({
+      json: {
+        sessionId: "session-other",
+        messages: [],
+        total: 0,
+        truncated: false,
+        events: [],
+        lastSeq: 1,
+        status: "ready",
+      },
+    }),
+  );
+  await mockAskHost(page, dialogRequest, [other]);
+  await page.goto(`/?session=${sessionId}`);
+  await expect(page.locator(".dialog-card")).toBeVisible();
+
+  // Another session can be opened from the sidebar without answering first.
+  await page.getByRole("button", { name: /Other session/ }).click();
+  await expect(page).toHaveURL(/session=session-other/);
 });

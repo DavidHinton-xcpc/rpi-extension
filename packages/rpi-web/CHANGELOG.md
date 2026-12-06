@@ -2,9 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- *(web)* live `ask_user` and permission dialogs dock above the composer instead of covering the window, so the transcript and sidebar stay usable while an answer is pending
+
 ### Fixed
 
 - *(web)* render plan-mode and orchestrator plans as structured cards instead of raw result text
+- *(web)* a question with many options no longer grows past the viewport and hides its own submit and skip actions
 
 ## [0.1.115](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.114...rpi-web-v0.1.115) - 2026-12-05
 

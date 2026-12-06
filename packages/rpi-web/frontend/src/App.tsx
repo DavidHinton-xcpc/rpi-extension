@@ -343,6 +343,7 @@ type UiDialog = {
   ui: {
     purpose?: "question" | "permission" | string;
     question?: string;
+    header?: string;
     message?: string;
     context?: string;
     kind?: string;
@@ -3175,7 +3176,10 @@ export default function App() {
       if (
         !authChecked ||
         (authRequired && !authenticated) ||
-        document.querySelector("dialog[open], .dialog-backdrop")
+        // A docked question still owns the keyboard: global shortcuts could
+        // create a session and strand a pending permission request. Pointer
+        // navigation, scrolling and settings stay available.
+        document.querySelector("dialog[open], .dialog-dock")
       )
         return;
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -6411,18 +6415,6 @@ export default function App() {
           </div>,
           document.body,
         )}
-      {dialog && (
-        <DialogOverlay
-          key={dialog.requestId}
-          dialog={dialog}
-          answer={dialogAnswer}
-          busy={dialogBusy}
-          language={language}
-          onAnswer={setDialogAnswer}
-          onSubmit={(value) => void answerDialog(value)}
-          onCancel={() => void answerDialog(null, true)}
-        />
-      )}
       {textRequest?.kind === "prompt" && (
         <PromptDialog
           language={language}
@@ -7776,6 +7768,19 @@ export default function App() {
               </button>
             )}
 
+            {dialog && (
+              <DialogDock
+                key={dialog.requestId}
+                dialog={dialog}
+                answer={dialogAnswer}
+                busy={dialogBusy}
+                language={language}
+                onAnswer={setDialogAnswer}
+                onSubmit={(value) => void answerDialog(value)}
+                onCancel={() => void answerDialog(null, true)}
+              />
+            )}
+
             <form className="composer-area" onSubmit={submit}>
               {slashMatches.length > 0 && (
                 <div className="slash-menu">
@@ -8293,7 +8298,14 @@ export default function App() {
   );
 }
 
-function DialogOverlay({
+/**
+ * A live native question is docked above the composer instead of covering the
+ * window, so the transcript, the sidebar and other sessions stay usable while
+ * the user looks up the context an answer depends on. The panel keeps its own
+ * bounded scroll area: a long option list scrolls inside the panel and can
+ * never push the actions below the viewport.
+ */
+function DialogDock({
   dialog,
   answer,
   busy,
@@ -8348,7 +8360,10 @@ function DialogOverlay({
     });
   };
   return (
-    <div className="dialog-backdrop" role="presentation">
+    <section
+      className="dialog-dock"
+      aria-label={ui.purpose === "permission" ? t("permission") : t("question")}
+    >
       <form
         className="dialog-card"
         role="dialog"
@@ -8372,90 +8387,97 @@ function DialogOverlay({
             <X size={16} />
           </button>
         </div>
-        <h2 id="native-dialog-title">
-          {ui.question ?? ui.message ?? t("question")}
-        </h2>
-        {/* `message` carries the detail a plugin cannot put in the question:
-            the permission gate's exact command, or a confirmation summary. */}
-        {ui.message && ui.question && ui.message !== ui.question && (
-          <pre className="dialog-context">{ui.message}</pre>
-        )}
-        {ui.context && <pre className="dialog-context">{ui.context}</pre>}
-        {options.length > 0 && (
-          <div className="dialog-options">
-            {options.map((option, index) => (
-              <button
-                type="button"
-                key={`${option.title ?? "option"}-${index}`}
-                disabled={busy}
-                aria-pressed={
-                  multiple || comment ? selected.includes(index) : undefined
-                }
-                onClick={() => {
-                  if (multiple)
-                    setSelected((previous) =>
-                      previous.includes(index)
-                        ? previous.filter((item) => item !== index)
-                        : [...previous, index],
-                    );
-                  else if (comment) setSelected([index]);
-                  else onSubmit({ values: [String(chosen(index))] });
-                }}
-              >
-                <span>
-                  {option.title ?? String(option.value)}
-                  {option.description && <small>{option.description}</small>}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-        {(freeform || comment || manual) && (
-          <>
-            <label htmlFor="dialog-answer">{t("answer")}</label>
-            <textarea
-              id="dialog-answer"
-              value={answer}
-              onChange={(event) => onAnswer(event.target.value)}
-              autoFocus={!manual}
-              rows={4}
-              placeholder={ui.suggest}
-            />
-          </>
-        )}
-        {(freeform || multiple || comment || manual) && (
-          <div className="dialog-actions">
-            <button type="button" onClick={onCancel} disabled={busy}>
-              {t("cancel")}
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={busy || !canSubmit}
-            >
-              {t("submit")}
-            </button>
-          </div>
-        )}
-        {skip && (
-          <div className="dialog-actions dialog-extra-actions">
-            <button
-              type="button"
-              onClick={() => {
-                setSelected([]);
-                setManualAnswer(true);
-              }}
-              disabled={busy}
-            >
-              {t("manualAnswer")}
-            </button>
-            <button type="button" onClick={onCancel} disabled={busy}>
-              {t("skipAnswer")}
-            </button>
+        <div className="dialog-body">
+          {ui.header && <p className="dialog-header-label">{ui.header}</p>}
+          <h2 id="native-dialog-title">
+            {ui.question ?? ui.message ?? t("question")}
+          </h2>
+          {/* `message` carries the detail a plugin cannot put in the question:
+              the permission gate's exact command, or a confirmation summary. */}
+          {ui.message && ui.question && ui.message !== ui.question && (
+            <pre className="dialog-context">{ui.message}</pre>
+          )}
+          {ui.context && <pre className="dialog-context">{ui.context}</pre>}
+          {options.length > 0 && (
+            <div className="dialog-options">
+              {options.map((option, index) => (
+                <button
+                  type="button"
+                  key={`${option.title ?? "option"}-${index}`}
+                  disabled={busy}
+                  aria-pressed={
+                    multiple || comment ? selected.includes(index) : undefined
+                  }
+                  onClick={() => {
+                    if (multiple)
+                      setSelected((previous) =>
+                        previous.includes(index)
+                          ? previous.filter((item) => item !== index)
+                          : [...previous, index],
+                      );
+                    else if (comment) setSelected([index]);
+                    else onSubmit({ values: [String(chosen(index))] });
+                  }}
+                >
+                  <span>
+                    {option.title ?? String(option.value)}
+                    {option.description && <small>{option.description}</small>}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {(freeform || comment || manual) && (
+            <>
+              <label htmlFor="dialog-answer">{t("answer")}</label>
+              <textarea
+                id="dialog-answer"
+                value={answer}
+                onChange={(event) => onAnswer(event.target.value)}
+                autoFocus={!manual}
+                rows={3}
+                placeholder={ui.suggest}
+              />
+            </>
+          )}
+        </div>
+        {(freeform || multiple || comment || manual || skip) && (
+          <div className="dialog-footer">
+            {(freeform || multiple || comment || manual) && (
+              <div className="dialog-actions">
+                <button type="button" onClick={onCancel} disabled={busy}>
+                  {t("cancel")}
+                </button>
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={busy || !canSubmit}
+                >
+                  {t("submit")}
+                </button>
+              </div>
+            )}
+            {skip && (
+              <div className="dialog-actions dialog-extra-actions">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelected([]);
+                    setManualAnswer(true);
+                  }}
+                  disabled={busy}
+                >
+                  {t("manualAnswer")}
+                </button>
+                <button type="button" onClick={onCancel} disabled={busy}>
+                  {t("skipAnswer")}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </form>
-    </div>
+    </section>
   );
 }
 

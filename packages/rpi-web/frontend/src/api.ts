@@ -327,6 +327,7 @@ export interface ToolCatalog {
 export interface UiDialogPayload {
   purpose?: string;
   question?: string;
+  header?: string;
   message?: string;
   context?: string;
   kind?: string;
