@@ -355,12 +355,9 @@ test("thinking preference survives a remembered apply failure and is clearable",
   expect(host.states.new2.thinkingLevel).toBe("off");
   expect(await stored(page)).toHaveLength(1);
   await runtime(page);
-  await page
-    .getByRole("button", {
-      name: "Clear thinking preference (future default off)",
-      exact: true,
-    })
-    .click();
+  await chooseMenuOption(page, "Default thinking level", {
+    label: "Default level",
+  });
   expect(await stored(page)).toEqual([]);
   await newSession(page);
   await ready(page, "new3");

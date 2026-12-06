@@ -296,12 +296,7 @@ test("Runtime and ProviderManager choices share the preference; clear affects on
   await runtime(page);
   await chooseMenuOption(page, "Model", { label: "Chosen model (chosen)" });
   await expect.poll(async () => (await stored(page)).length).toBe(1);
-  await page
-    .getByRole("button", {
-      name: "Clear model preference (future native defaults)",
-      exact: true,
-    })
-    .click();
+  await chooseMenuOption(page, "Default model", { label: "Native default" });
   expect(await stored(page)).toEqual([]);
   expect(host.states.old.provider).toBe("chosen");
   await newSession(page);
@@ -453,12 +448,7 @@ test("browser origin isolation and optional storage memory fallback", async ({
   await ready(page, "new2");
   expect(host.states.new2.provider).toBe("chosen");
   await runtime(page);
-  await page
-    .getByRole("button", {
-      name: "Clear model preference (future native defaults)",
-      exact: true,
-    })
-    .click();
+  await chooseMenuOption(page, "Default model", { label: "Native default" });
   await newSession(page);
   await ready(page, "new3");
   expect(host.states.new3.provider).toBe("native");

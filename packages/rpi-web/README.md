@@ -119,14 +119,20 @@ changes their model; without a preference, native configuration remains the
 default. Only provider/model IDs are stored—no credentials or node configuration
 changes. Storage is optional, with a tab-local memory fallback when unavailable.
 
-**Runtime settings → Clear model preference (future native defaults)** /
-**运行时设置 → 清除模型偏好（未来使用原生默认值）** affects future new sessions only,
-not the current model. An unsuccessful explicit choice is not remembered. If
-applying a remembered model fails (for example, a temporarily unavailable
-provider), the new session remains reachable with an actionable notice; the
-preference is retained. Choose an available model in Runtime settings before
-sending, or clear the preference for future sessions. No retry or prompt is
-sent automatically.
+**Runtime settings → New-session defaults** / **运行时设置 → 新会话默认值**
+lets you pick the **Default model** and **Default thinking level** directly
+instead of relying on whatever was last used. Choosing one is a preference
+write only: it never changes the current session's model or thinking level,
+and takes effect on the next new session. Select **Native default** / **默认档位**
+(or **Restore native defaults**) to let new sessions start from native
+configuration again. Defaults are per project and per browser origin.
+
+An unsuccessful explicit choice is not remembered. If applying a remembered
+default fails (for example, a temporarily unavailable provider), the new
+session remains reachable with an actionable notice; the preference is retained.
+Choose an available model in Runtime settings before sending, or use the notice's
+**Use native default** / **Use default level** action to reset the default in one
+step. No retry or prompt is sent automatically.
 
 ### Web presentation tools
 

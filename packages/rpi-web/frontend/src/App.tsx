@@ -1784,6 +1784,59 @@ export default function App() {
     }
   };
   const [thinkingPending, setThinkingPending] = useState(false);
+  // New-session defaults live in the per-project preference. These resetters
+  // touch only that preference: the current session's runtime is untouched,
+  // and the latch for a session whose remembered choice failed to apply is
+  // released so its banner goes away.
+  const resetModelPreference = (project: string, session: string) => {
+    const previous = readModelPreference(project);
+    writeModelPreference(
+      project,
+      previous?.thinkingLevel
+        ? { thinkingLevel: previous.thinkingLevel }
+        : null,
+    );
+    setModelPreferenceFailures((prior) => {
+      if (!(session in prior)) return prior;
+      const next = { ...prior };
+      delete next[session];
+      return next;
+    });
+    setModelPreferenceRevision((value) => value + 1);
+  };
+  const resetThinkingPreference = (project: string, session: string) => {
+    const previous = readModelPreference(project);
+    writeModelPreference(
+      project,
+      previous?.provider && previous.modelId
+        ? { provider: previous.provider, modelId: previous.modelId }
+        : null,
+    );
+    setThinkingPreferenceFailures((prior) => {
+      if (!(session in prior)) return prior;
+      const next = { ...prior };
+      delete next[session];
+      return next;
+    });
+    setModelPreferenceRevision((value) => value + 1);
+  };
+  // Restore: future new sessions start from native configuration again. A
+  // single explicit write (not two sequential partial resets) so the result
+  // never depends on evaluation order; releases both failure latches.
+  const restoreNativeDefaults = (project: string, session: string) => {
+    writeModelPreference(project, null);
+    for (const clear of [
+      setModelPreferenceFailures,
+      setThinkingPreferenceFailures,
+    ])
+      clear((prior) => {
+        if (!(session in prior)) return prior;
+        const next = { ...prior };
+        delete next[session];
+        return next;
+      });
+    setModelPreferenceRevision((value) => value + 1);
+  };
   // Per-session "last used" memory: merged on every explicit successful
   // choice and reconciled on session entry (see restoreSessionRuntime).
   const [sessionRuntimeFailures, setSessionRuntimeFailures] = useState<
@@ -7318,8 +7371,8 @@ export default function App() {
             <AlertTriangle size={14} />
             <span>
               {language === "zh"
-                ? `未能应用记住的思考深度 ${thinkingPreferenceFailures[sessionId]}。请在运行时设置中选择可用档位后再发送；偏好已保留，也可清除以让未来新会话使用默认档位。`
-                : `Could not apply remembered thinking level ${thinkingPreferenceFailures[sessionId]}. Select an available level in Runtime settings before sending. The preference is kept; clear it to use the default level for future sessions.`}
+                ? `未能应用记住的思考深度 ${thinkingPreferenceFailures[sessionId]}。请在运行时设置中选择可用档位后再发送；偏好已保留，也可改用默认档位。`
+                : `Could not apply remembered thinking level ${thinkingPreferenceFailures[sessionId]}. Select an available level in Runtime settings before sending. The preference is kept; or switch to the default level.`}
             </span>
             <button
               className="banner-action"
@@ -7328,6 +7381,14 @@ export default function App() {
               }}
             >
               {language === "zh" ? "运行时设置" : "Runtime settings"}
+            </button>
+            <button
+              className="banner-action"
+              onClick={() =>
+                resetThinkingPreference(projectRef.current, sessionId)
+              }
+            >
+              {language === "zh" ? "改用默认档位" : "Use default level"}
             </button>
             <button
               className="icon-button"
@@ -7345,8 +7406,8 @@ export default function App() {
             <AlertTriangle size={14} />
             <span>
               {language === "zh"
-                ? `未能应用记住的模型 ${modelPreferenceFailures[sessionId]}。请在运行时设置中选择可用模型后再发送；偏好已保留，也可清除以让未来新会话使用原生默认值。`
-                : `Could not apply remembered model ${modelPreferenceFailures[sessionId]}. Select an available model in Runtime settings before sending. The preference is kept; clear it to use native defaults for future sessions.`}
+                ? `未能应用记住的模型 ${modelPreferenceFailures[sessionId]}。请在运行时设置中选择可用模型后再发送；偏好已保留，也可改用原生默认模型。`
+                : `Could not apply remembered model ${modelPreferenceFailures[sessionId]}. Select an available model in Runtime settings before sending. The preference is kept; or switch to the native default model.`}
             </span>
             <button
               className="banner-action"
@@ -7355,6 +7416,14 @@ export default function App() {
               }}
             >
               {language === "zh" ? "运行时设置" : "Runtime settings"}
+            </button>
+            <button
+              className="banner-action"
+              onClick={() =>
+                resetModelPreference(projectRef.current, sessionId)
+              }
+            >
+              {language === "zh" ? "改用原生默认模型" : "Use native default"}
             </button>
             <button
               className="icon-button"
@@ -8220,26 +8289,32 @@ export default function App() {
                 )
               }
               preference={readModelPreference(projectId)}
-              onClearModelPreference={() => {
+              onDefaultModelPreference={(model) => {
+                // Setting the default is a pure preference write: it never
+                // touches the current session's runtime.
                 const previous = readModelPreference(projectRef.current);
-                writeModelPreference(
-                  projectRef.current,
-                  previous?.thinkingLevel
+                writeModelPreference(projectRef.current, {
+                  provider: model?.provider,
+                  modelId: model?.id,
+                  ...(previous?.thinkingLevel
                     ? { thinkingLevel: previous.thinkingLevel }
-                    : null,
-                );
+                    : {}),
+                });
                 setModelPreferenceRevision((value) => value + 1);
               }}
-              onClearThinkingPreference={() => {
+              onDefaultThinkingPreference={(level) => {
                 const previous = readModelPreference(projectRef.current);
-                writeModelPreference(
-                  projectRef.current,
-                  previous?.provider && previous.modelId
+                writeModelPreference(projectRef.current, {
+                  ...(previous?.provider && previous.modelId
                     ? { provider: previous.provider, modelId: previous.modelId }
-                    : null,
-                );
+                    : {}),
+                  thinkingLevel: level ?? undefined,
+                });
                 setModelPreferenceRevision((value) => value + 1);
               }}
+              onRestoreNativeDefaults={() =>
+                restoreNativeDefaults(projectRef.current, sessionId)
+              }
               onChange={setRuntime}
               onError={setError}
               onClose={() => {
@@ -9652,8 +9727,9 @@ function RuntimePanel({
   onModelSelected,
   onThinkingSelected,
   preference,
-  onClearModelPreference,
-  onClearThinkingPreference,
+  onDefaultModelPreference,
+  onDefaultThinkingPreference,
+  onRestoreNativeDefaults,
   initialProviders,
   onClose,
 }: {
@@ -9667,8 +9743,11 @@ function RuntimePanel({
   onModelSelected: ModelSelected;
   onThinkingSelected: (level: string) => void;
   preference: ModelPreference | null;
-  onClearModelPreference: () => void;
-  onClearThinkingPreference: () => void;
+  onDefaultModelPreference: (
+    model: { provider: string; id: string } | null,
+  ) => void;
+  onDefaultThinkingPreference: (level: string | null) => void;
+  onRestoreNativeDefaults: () => void;
   initialProviders?: boolean;
   onClose: () => void;
 }) {
@@ -9883,35 +9962,75 @@ function RuntimePanel({
       </h3>
       <p className="muted">
         {zh
-          ? "记住的模型与思考深度只作用于未来新会话，已有会话保持不变。"
-          : "Remembered model and thinking choices apply to future new sessions only; existing sessions are unchanged."}
-        {preference?.provider && preference.modelId ? (
-          <>
-            {" "}
-            {preference.provider}/{preference.modelId}
-            {preference.thinkingLevel
-              ? ` · ${valueLabel(language, preference.thinkingLevel)}`
-              : ""}
-          </>
-        ) : null}
+          ? "默认模型与思考深度只作用于未来新会话，已有会话保持不变。"
+          : "The default model and thinking level apply to future new sessions only; existing sessions are unchanged."}
+      </p>
+      <label htmlFor="default-model">{zh ? "默认模型" : "Default model"}</label>
+      <MenuSelect
+        label={zh ? "默认模型" : "Default model"}
+        value={
+          preference?.provider && preference.modelId
+            ? modelKey({
+                id: preference.modelId,
+                provider: preference.provider,
+              })
+            : ""
+        }
+        disabled={pending !== "" || models.length === 0}
+        onChange={(value) => {
+          const next = models.find((entry) => modelKey(entry) === value);
+          onDefaultModelPreference(
+            next ? { provider: next.provider, id: next.id } : null,
+          );
+        }}
+        options={[
+          { value: "", label: zh ? "原生默认" : "Native default" },
+          ...models.map((entry) => ({
+            value: modelKey(entry),
+            label: `${entry.name} (${entry.provider})`,
+          })),
+        ]}
+      />
+      <label htmlFor="default-thinking">
+        {zh ? "默认思考深度" : "Default thinking level"}
+      </label>
+      <MenuSelect
+        label={zh ? "默认思考深度" : "Default thinking level"}
+        value={normalizeLevel(preference?.thinkingLevel)}
+        disabled={pending !== "" || levels.length === 0}
+        onChange={(next) =>
+          onDefaultThinkingPreference(next ? normalizeLevel(next) : null)
+        }
+        options={[
+          { value: "", label: zh ? "默认档位" : "Default level" },
+          ...levels.map((entry) => ({
+            value: entry,
+            label: valueLabel(language, entry),
+          })),
+        ]}
+      />
+      <p className="muted">
+        {preference?.provider && preference.modelId
+          ? `${preference.provider}/${preference.modelId}`
+          : zh
+            ? "新会话将使用原生默认模型。"
+            : "New sessions start with the native default model."}
+        {preference?.thinkingLevel
+          ? ` · ${valueLabel(language, preference.thinkingLevel)}`
+          : ""}
       </p>
       <button
         type="button"
-        disabled={!preference?.provider || !preference.modelId}
-        onClick={onClearModelPreference}
+        disabled={
+          !preference?.provider &&
+          !preference?.modelId &&
+          !preference?.thinkingLevel
+        }
+        onClick={onRestoreNativeDefaults}
       >
         {zh
-          ? "清除模型偏好（未来使用原生默认值）"
-          : "Clear model preference (future native defaults)"}
-      </button>
-      <button
-        type="button"
-        disabled={!preference?.thinkingLevel}
-        onClick={onClearThinkingPreference}
-      >
-        {zh
-          ? "清除思考深度偏好（未来使用默认档位）"
-          : "Clear thinking preference (future default off)"}
+          ? "恢复原生默认值（仅影响未来新会话）"
+          : "Restore native defaults (future sessions only)"}
       </button>
 
       <h3 className="panel-heading">{zh ? "启用的工具" : "Active tools"}</h3>
