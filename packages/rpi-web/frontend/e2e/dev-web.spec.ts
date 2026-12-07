@@ -10429,7 +10429,9 @@ test("composer omits the redundant project path and branch strip", async ({
   );
   await page.goto("/");
 
-  await expect(page.locator(".composer-workspace")).toHaveCount(0);
+  // The empty layout placeholder remains mounted so the composer keeps its
+  // original height; the visible path/branch strip itself is gone.
+  await expect(page.locator(".composer-workspace")).toBeEmpty();
   await expect(page.locator(".composer-context-line")).toHaveCount(0);
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(page.getByText("codex/a-long-worktree-branch")).toHaveCount(0);
