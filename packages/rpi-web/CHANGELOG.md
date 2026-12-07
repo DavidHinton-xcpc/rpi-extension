@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- *(web)* the composer no longer repeats the active project path and Git branch on every prompt
 - *(web)* the prompt edit action no longer reuses the copy icon and no longer
   only fills the composer without rewriting the turn
 - *(web)* render plan-mode and orchestrator plans as structured cards instead of raw result text
