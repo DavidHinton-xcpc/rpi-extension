@@ -604,6 +604,48 @@ test("message search pages older user messages", async ({ page }) => {
   await expect(page.locator(".history-window-status")).toBeVisible();
 });
 
+test("the toolbar search button opens and closes message search", async ({
+  page,
+}) => {
+  await mockHost(page, {
+    snapshotMessages: [
+      {
+        entryId: "message-1",
+        role: "user",
+        content: [{ type: "text", text: "Please search this loaded message" }],
+        timestamp: 1_700_000_000_000,
+      },
+    ],
+  });
+  await page.goto("/?session=session-1");
+  const searchButton = page.getByRole("button", {
+    name: "Search messages",
+    exact: true,
+  });
+  await expect(searchButton).toBeEnabled();
+  await expect(searchButton).toHaveAttribute("aria-pressed", "false");
+
+  // The visible toolbar entry replaces the Ctrl / ⌘ F shortcut as the only
+  // way to reach search.
+  await searchButton.click();
+  const searchInput = page.getByRole("textbox", {
+    name: "Search this conversation…",
+    exact: true,
+  });
+  await expect(page.locator(".message-search")).toBeVisible();
+  await expect(searchButton).toHaveAttribute("aria-pressed", "true");
+
+  await searchInput.fill("loaded message");
+  await expect(page.locator(".message-search-result")).toHaveCount(1);
+  await page.locator(".message-search-result").click();
+  await expect(page.locator('[data-transcript-row="message-1"]')).toBeVisible();
+
+  // Closing keeps the button's state honest for the next open.
+  await searchInput.press("Escape");
+  await expect(page.locator(".message-search")).toBeHidden();
+  await expect(searchButton).toHaveAttribute("aria-pressed", "false");
+});
+
 test("runtime settings opens without a selected session", async ({ page }) => {
   await mockHost(page);
   await page.route("**/api/v1/capabilities", (route) =>

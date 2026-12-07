@@ -41,6 +41,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
@@ -7343,6 +7344,17 @@ export default function App() {
             </button>
           </div>
           <div className="toolbar-actions">
+            <button
+              type="button"
+              className={`icon-button ${messageSearchOpen ? "selected" : ""}`}
+              disabled={!sessionId}
+              aria-label={t("messageSearch")}
+              title={t("messageSearch")}
+              aria-pressed={messageSearchOpen}
+              onClick={() => setMessageSearchOpen((open) => !open)}
+            >
+              <Search size={17} aria-hidden="true" />
+            </button>
             <button
               type="button"
               className={`icon-button ${
