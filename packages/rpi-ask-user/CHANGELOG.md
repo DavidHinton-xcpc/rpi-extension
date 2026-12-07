@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- *(tools)* cap option lists at 5 for single choice and 6 for `allowMultiple`, so a question card fits on one page instead of needing a pager; larger lists now fail with an explicit error
+- *(tools)* `allowFreeform` now defaults to `true`, so every choice card carries one fill-in answer beside its options
+
 ## [0.1.13](https://github.com/pi-rust/rpi-extension/compare/rpi-ask-user-v0.1.12...rpi-ask-user-v0.1.13) - 2026-12-04
 
 ### Other

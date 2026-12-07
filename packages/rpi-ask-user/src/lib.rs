@@ -148,12 +148,22 @@ fn opt_bool(value: &Value, keys: &[&str]) -> Option<bool> {
         .find_map(|key| value.get(*key).and_then(Value::as_bool))
 }
 
-fn parse_options(item: &Value) -> Result<Vec<AskOption>, String> {
+/// A single-choice card shows every option at once, next to the free-text
+/// answer, so the list stays short enough to read without paging.
+const MAX_SINGLE_OPTIONS: usize = 5;
+/// Multiple choice needs one extra slot before the card stops fitting on one
+/// screen next to its own free-text answer.
+const MAX_MULTI_OPTIONS: usize = 6;
+
+fn parse_options(item: &Value, limit: usize) -> Result<Vec<AskOption>, String> {
     let Some(raw) = item.get("options").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
-    if raw.len() > 20 {
-        return Err("a question may contain at most 20 options".into());
+    if raw.len() > limit {
+        return Err(format!(
+            "a question may contain at most {limit} options ({} for single choice, {} for multiple choice)",
+            MAX_SINGLE_OPTIONS, MAX_MULTI_OPTIONS
+        ));
     }
     let mut options = Vec::new();
     for option in raw {
@@ -221,7 +231,20 @@ fn normalize_question(
             return Err("timeout must be a positive integer".into());
         }
     }
-    let options = parse_options(item)?;
+    let allow_multiple = opt_bool(item, &["allowMultiple", "allow_multiple", "multiple"])
+        .or_else(|| opt_bool(defaults, &["allowMultiple", "allow_multiple", "multiple"]))
+        .unwrap_or(false);
+    let options = parse_options(
+        item,
+        if allow_multiple {
+            MAX_MULTI_OPTIONS
+        } else {
+            MAX_SINGLE_OPTIONS
+        },
+    )?;
+    // Every option card keeps one free-text answer next to the choices, so a
+    // caller that does not opt out can always accept the answer the offered
+    // choices do not cover. `false` still closes the set.
     let allow_freeform = opt_bool(item, &["allowFreeform", "allow_freeform", "allow_custom"])
         .or_else(|| {
             opt_bool(
@@ -229,16 +252,14 @@ fn normalize_question(
                 &["allowFreeform", "allow_freeform", "allow_custom"],
             )
         })
-        .unwrap_or(options.is_empty());
+        .unwrap_or(true);
     Ok(AskQuestion {
         id: opt_string(item, &["id", "questionId"]).unwrap_or_else(|| format!("q{}", index + 1)),
         question: question.to_string(),
         header: opt_string(item, &["header"]).or_else(|| opt_string(defaults, &["header"])),
         context: opt_string(item, &["context"]).or_else(|| top_context.map(str::to_string)),
         options,
-        allow_multiple: opt_bool(item, &["allowMultiple", "allow_multiple", "multiple"])
-            .or_else(|| opt_bool(defaults, &["allowMultiple", "allow_multiple", "multiple"]))
-            .unwrap_or(false),
+        allow_multiple,
         allow_freeform,
         allow_comment: opt_bool(item, &["allowComment", "allow_comment"])
             .or_else(|| opt_bool(defaults, &["allowComment", "allow_comment"]))
@@ -810,7 +831,7 @@ fn ask_command(args_json, out, _user_data) {
     }
 }
 }
-const TOOL_DESCRIPTION: &str = "Ask for a missing decision or explicit confirmation through an attached interactive UI. Use one question, 1-3 sequential questions, or type=confirm with summary. Options open a selector; otherwise an input editor. Omit timeout for open-ended questions that need a human to look something up or paste text; only set a deadline for short selector choices or confirmations, and allow at least 300 seconds. A timed-out question closes the dialog and errors, so a too-short deadline loses the answer. confirm has no timeout. Returns a summary and details.answers {id, question, values, text, confirmed}. Read values/text for selections; confirmed only indicates whether a selector's first value is Yes (null for input), not general approval.";
+const TOOL_DESCRIPTION: &str = "Ask for a missing decision or explicit confirmation through an attached interactive UI. Use one question, 1-3 sequential questions, or type=confirm with summary. Options open a choice card with at most 5 choices for single choice and 6 for allowMultiple, plus one free-text answer; otherwise an input editor. Omit timeout for open-ended questions that need a human to look something up or paste text; only set a deadline for short selector choices or confirmations, and allow at least 300 seconds. A timed-out question closes the dialog and errors, so a too-short deadline loses the answer. confirm has no timeout. Returns a summary and details.answers {id, question, values, text, confirmed}. Read values/text for selections; confirmed only indicates whether a selector's first value is Yes (null for input), not general approval.";
 
 fn question_properties() -> Value {
     // Host validation runs before alias parsing, so canonical option titles stay optional.
@@ -819,7 +840,7 @@ fn question_properties() -> Value {
         "context":{"type":"string","description":"Optional background shown with the question."},
         "header":{"type":"string","description":"Optional short heading."},
         "id":{"type":"string","description":"Answer identifier; defaults to q1, q2, q3 by question position. Not inherited."},
-        "options":{"type":"array","maxItems":20,"items":{
+        "options":{"type":"array","maxItems":6,"items":{
             "anyOf":[
                 {"type":"string","minLength":1,"description":"Nonblank choice title."},
                 {"type":"object","properties":{
@@ -827,10 +848,10 @@ fn question_properties() -> Value {
                     "description":{"type":"string","description":"Optional choice explanation."}
                 },"additionalProperties":true}
             ]
-        },"description":"Up to 20 strings or {title, description} choices. Omitted/empty opens an input editor. Not inherited by batch items."},
-        "allowMultiple":{"type":"boolean","default":false,"description":"Allow multiple selector choices; default false."},
-        "allowFreeform":{"type":"boolean","description":"Allow custom text; defaults to true without options, false with options."},
-        "allowComment":{"type":"boolean","default":false,"description":"Allow an additional comment; default false."},
+        },"description":"At most 5 choices for single choice and 6 when allowMultiple is true; extra choices are rejected. Omitted/empty opens an input editor. Not inherited by batch items."},
+        "allowMultiple":{"type":"boolean","default":false,"description":"Allow selecting several choices; raises the choice limit from 5 to 6. Default false."},
+        "allowFreeform":{"type":"boolean","description":"Allow a free-text answer next to the choices; defaults to true, so every card offers one. Set false only when the choices are exhaustive."},
+        "allowComment":{"type":"boolean","default":false,"description":"Allow an additional comment beside the choices; default false. The card already offers a free-text answer, so most questions leave this off."},
         "displayMode":{"type":"string","enum":["overlay","inline"],"description":"Optional UI presentation hint; otherwise the host chooses."},
         "timeout":{"type":"integer","minimum":1,"description":"Positive seconds per question; omitted (recommended for open-ended input questions) means no plugin deadline, so the user can take as long as needed. Only set a deadline for short selector choices or confirmations, and allow at least 300 seconds. Expiry closes the dialog and errors rather than returning an answer. Ignored for confirm (no timeout)."},
         "suggest":{"type":"string","description":"Optional input suggestion, not an answer."}
@@ -948,7 +969,7 @@ mod tests {
         assert_eq!(properties["questions"]["minItems"], 1);
         assert_eq!(properties["questions"]["maxItems"], 3);
         assert_eq!(properties["questions"]["items"]["type"], "object");
-        assert_eq!(properties["options"]["maxItems"], 20);
+        assert_eq!(properties["options"]["maxItems"], 6);
         assert!(properties["options"]["items"]["anyOf"].is_array());
         assert_eq!(properties["timeout"]["minimum"], 1);
         for fields in [properties, &properties["questions"]["items"]["properties"]] {
@@ -962,13 +983,16 @@ mod tests {
                 "missing open-ended guidance in {timeout_description}"
             );
         }
-        assert!(properties["allowFreeform"].get("default").is_none()); // Depends on options.
+        // The free-text answer is on by default so every choice card can accept
+        // an answer the offered options do not cover; the schema keyword stays
+        // out because `false` still closes the set.
+        assert!(properties["allowFreeform"].get("default").is_none());
         assert_eq!(properties["allowMultiple"]["default"], false);
         assert_eq!(properties["allowComment"]["default"], false);
         let question = &properties["questions"]["items"];
         assert_eq!(question["type"], "object");
         assert!(question.get("required").is_none()); // Text may come from top-level defaults.
-        assert_eq!(question["properties"]["options"]["maxItems"], 20);
+        assert_eq!(question["properties"]["options"]["maxItems"], 6);
         assert_eq!(question["properties"]["timeout"]["minimum"], 1);
         assert_eq!(
             question["properties"]["displayMode"]["enum"],
@@ -1058,12 +1082,22 @@ mod tests {
         assert!(!questions[0].allow_comment);
         assert_eq!(questions[0].timeout, None);
         assert_eq!(questions[1].id, "second");
-        assert!(!questions[1].allow_freeform);
+        assert!(questions[1].allow_freeform);
         assert_eq!(questions[1].options[1].title, "B");
         assert!(ask(&json!({"question":"x".repeat(500)})).is_ok());
         assert!(ask(&json!({"question":"x".repeat(501)})).is_err());
-        assert!(ask(&json!({"question":"x", "options":vec!["a";20]})).is_ok());
-        assert!(ask(&json!({"question":"x", "options":vec!["a";21]})).is_err());
+        // Single choice stops at 5, multiple choice at 6; both keep one
+        // free-text answer so the card fits on one screen.
+        assert!(ask(&json!({"question":"x", "options":vec!["a";5]})).is_ok());
+        assert!(ask(&json!({"question":"x", "options":vec!["a";6]})).is_err());
+        assert!(ask(
+            &json!({"question":"x", "allowMultiple":true, "options":vec!["a";6]})
+        )
+        .is_ok());
+        assert!(ask(
+            &json!({"question":"x", "allowMultiple":true, "options":vec!["a";7]})
+        )
+        .is_err());
         assert!(
             ask(&json!({"question":"x", "options":[{"title":" ", "label":"not used"}]})).is_err()
         );

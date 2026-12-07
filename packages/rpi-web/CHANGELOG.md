@@ -4,7 +4,10 @@
 
 ### Added
 
-- *(web)* live `ask_user` and permission dialogs dock above the composer instead of covering the window, so the transcript and sidebar stay usable while an answer is pending
+- *(web)* live `ask_user` and permission questions now cover the composer's own box instead of stacking above it or hiding it behind a full-window sheet: the transcript, sidebar and drafts stay where the user left them, the answer field appears where the user already types, and the card has no pager
+- *(web)* question cards now have exactly three shapes — single choice (at most five options plus one fill-in), multiple choice (at most six options plus one fill-in), and fill-in alone; permissions remain a single click on the choice
+- *(web)* Enter submits a typed answer and Shift+Enter inserts a line break, matching the composer; touch keyboards keep the newline
+- *(web)* a plugin-supplied `timeout` is shown as a live countdown on the question card, so an expiring question never looks open-ended
 - *(web)* Runtime settings → **New-session defaults** now has explicit **Default model** and **Default thinking level** selectors (per project, per browser origin), so new sessions start on a chosen model instead of only inheriting the last-used one; setting a default never changes the current session, and **Restore native defaults** returns to native configuration
 - *(web)* a failed remembered-default notice offers **Use native default** / **Use default level** to reset the default and clear the notice in one step
 - *(web)* re-edit the newest prompt and re-send it: the branch is rewound to

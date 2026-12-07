@@ -28,8 +28,8 @@ Linux x86_64 musl 预构建包需要匹配的 musl 宿主、动态 musl 和 `lib
 }
 ```
 
-- `type` 默认为 `question`。每个有效问题去除首尾空白后须有 1–500 个字符。单题可直接使用 `question`，批量 `questions` 接受 1–3 题并逐题显示。每题最多 20 个选项。
-- `header` 和 `context` 可提供标题和背景。`allowMultiple` 和 `allowComment` 默认为 `false`。`allowFreeform` 默认在无选项时开启，有选项时关闭。`displayMode` 可用 `overlay` 或 `inline`，省略时由宿主决定。`suggest` 提供输入提示。
+- `type` 默认为 `question`。每个有效问题去除首尾空白后须有 1–500 个字符。单题可直接使用 `question`，批量 `questions` 接受 1–3 题并逐题显示。每题最多 **5** 个选项，`allowMultiple` 为 `true` 时最多 **6** 个；超出会直接报错，而不是分页显示。
+- `header` 和 `context` 可提供标题和背景。`allowMultiple` 和 `allowComment` 默认为 `false`。`allowFreeform` 默认为 `true`，因此每个选项卡都保留一个填空答案；只有选项已经穷尽、答案必须是其中之一时才设为 `false`。`displayMode` 可用 `overlay` 或 `inline`，省略时由宿主决定。`suggest` 提供输入提示。
 - 批量题可覆盖顶层的标题、背景、交互开关、显示方式、超时和提示。题目文本缺失时可用顶层 `question`。`options` 和 `id` 逐题设置，省略的 `id` 按顺序使用 `q1`、`q2` 和 `q3`。
 - `timeout` 为每题独立的正整数秒数，从对话框打开起计。需要查资料或粘贴内容时省略它。到期会关闭对话框并使整个工具调用失败。批量调用成功完成后才返回答案数组。
 

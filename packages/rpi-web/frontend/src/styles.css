@@ -4742,41 +4742,63 @@ details[open] > summary:before {
   padding: 3px 4px;
   font-size: 10px;
 }
-/* A pending native question docks above the composer instead of floating over
-   the window. Reading the transcript it refers to, switching sessions or
-   opening settings stays possible while it waits, and the answer card keeps a
-   bounded height with its own scroll so a long option list never hides the
-   actions below the viewport. */
-.dialog-dock {
-  /* Same column as the composer: the answer box lines up with the input so the
-     two states read as one place. The paddings mirror `.composer-area`'s
-     winning values (desktop 20px, phones 13px); this is deliberately not the
-     `.composer-area` class, which mobile immersive mode hides. */
-  flex: 0 0 auto;
-  width: 100%;
-  max-width: 900px;
-  align-self: center;
-  padding: 0 20px;
+/* A pending native question replaces the composer instead of floating over the
+   window or stacking above it. The card is painted in the composer's slot, so
+   the transcript keeps its height, the answer box appears exactly where the
+   user types, and the whole card always fits: it has no pager, no scrollbar of
+   its own and no third "kind" to lay out. Only a long context block or a long
+   option description may scroll, inside its own bounded box. */
+/* The card covers the composer's box instead of being stacked above it, so the
+   column keeps its height and the answer box lands where the user types. The
+   composer stays mounted underneath (draft, attachments and pending state
+   survive) but is not painted and not reachable while the question waits.
+   Immersive mode hides the composer on phones; a pending question must stay
+   answerable there, so the hidden composer is lifted instead of the slot. */
+.composer-area-answering {
+  position: relative;
+}
+.composer-area-answering > .composer {
+  /* The card covers the composer visually, but the composer stays addressable
+     so the live run's Abort control remains reachable while a question waits. */
+  opacity: 0;
+}
+.composer-area-answering > .composer .composer-controls {
+  opacity: 1;
+}
+.composer-area-answering > .slash-menu,
+.composer-area-answering > .composer-queue-panel {
+  visibility: hidden;
+}
+.composer-area-answering > .dialog-card {
+  /* Anchored to the composer's bottom edge and growing upward over the
+     transcript: a five- or six-option card is taller than the composer it
+     replaces, and growing up keeps its actions at the height the send button
+     already occupies. */
+  position: absolute;
+  left: var(--composer-pad-x);
+  right: var(--composer-pad-x);
+  bottom: 17px;
+  z-index: 2;
+  max-height: calc(100dvh - 24px);
 }
 .dialog-card {
-  width: 100%;
-  max-height: min(34dvh, 300px);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 8px;
-  padding: 13px 15px 11px;
+  gap: 9px;
+  width: 100%;
+  padding: 13px 15px 12px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 15px;
   background: var(--surface);
   color: var(--text);
-  box-shadow: var(--shadow);
-  overflow: hidden;
+  box-shadow: 0 3px 16px #00000005;
 }
 /* Block flow, not a grid: a grid row with `overflow:auto` is allowed to shrink
    below its content, which used to squash the context block to one clipped
-   line. Block children keep their natural height and the body scrolls. */
+   line. Block children keep their natural height and only the body may scroll. */
 .dialog-body {
   min-height: 0;
+  max-height: min(46dvh, 420px);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -4787,93 +4809,150 @@ details[open] > summary:before {
    beside the answer box instead of above it. */
 .dialog-body label {
   display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 11px;
 }
 .dialog-body textarea {
   display: block;
   width: 100%;
   min-width: 0;
+  min-height: 42px;
+  max-height: 30dvh;
+  resize: none;
   font-size: 13px;
-}
-.dialog-header-label {
-  margin: 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.5;
 }
 .dialog-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 0;
+}
+.dialog-heading > strong {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.2px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.dialog-heading-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+.dialog-header-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.4;
+  text-transform: none;
+}
+/* The plugin closes the request when its own deadline expires; this is the
+   visible countdown for that same deadline, so a waiting question never looks
+   like it can wait forever. */
+.dialog-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.dialog-countdown-urgent {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+  color: var(--danger);
+}
+.dialog-card h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 550;
+  letter-spacing: -0.2px;
+  line-height: 1.45;
+}
+.dialog-context {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  border-radius: 8px;
+  background: var(--soft);
+  padding: 9px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+/* One column of short rows: at most five choices for single choice and six for
+   multiple choice, so the list is always fully visible next to the answer box. */
+.dialog-options {
+  display: grid;
+  gap: 6px;
+}
+.dialog-options button {
+  justify-content: flex-start;
+  gap: 8px;
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.dialog-option-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--blue-text);
+}
+.dialog-options button[aria-pressed="true"] {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+.dialog-options button[aria-pressed="true"] .dialog-option-mark {
+  border-color: var(--blue);
+}
+.dialog-options button small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.dialog-answer-row {
+  margin-top: 10px;
 }
 .dialog-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-}
-/* `.dialog-heading`/`.dialog-actions` are shared with the workspace dialogs,
-   which pad them for a window-sized surface. The dock resets that padding so
-   the card keeps its own compact box. */
-.dialog-dock .dialog-heading,
-.dialog-dock .dialog-actions {
   padding: 0;
 }
-.dialog-card h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-}
-/* The dock is deliberately compact: it sits in the reading column, so its
-   buttons stay the composer's size rather than a full-window dialog's. */
-.dialog-dock .dialog-actions button {
+.dialog-actions button {
   padding: 6px 12px;
   font-size: 12px;
 }
-.dialog-context {
-  margin: 0;
-  max-height: 180px;
-  overflow: auto;
-  white-space: pre-wrap;
-  border-radius: 7px;
-  background: var(--soft);
-  padding: 10px;
-  font-size: 12px;
-}
-.dialog-options {
-  display: grid;
-  gap: 8px;
-}
-.dialog-options button {
-  justify-content: flex-start;
-  text-align: left;
-}
-.dialog-options button[aria-pressed="true"] {
-  border-color: var(--blue);
-  background: var(--blue-soft);
-}
-.dialog-options button small {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted);
-}
-.dialog-extra-actions {
-  justify-content: stretch;
-}
-.dialog-extra-actions button {
-  flex: 1;
-  justify-content: center;
-}
-.dialog-footer {
-  display: grid;
-  gap: 6px;
-}
 @media (max-width: 767px) {
-  .dialog-dock {
-    padding: 0 13px;
+  .dialog-body {
+    max-height: min(52dvh, 420px);
   }
-  .dialog-card {
-    max-height: min(44dvh, 340px);
+  .dialog-body textarea {
+    /* 16px keeps mobile Safari from zooming the page when the box focuses. */
+    font-size: 16px;
   }
 }
 

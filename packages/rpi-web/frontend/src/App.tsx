@@ -47,6 +47,7 @@ import {
   Sparkles,
   SquarePen,
   Sun,
+  Timer,
   Volume2,
   VolumeX,
   X,
@@ -274,6 +275,20 @@ function isAutoplayBlocked(cause: unknown) {
   );
 }
 
+/**
+ * Touch keyboards have no Shift, so Enter must keep inserting newlines there.
+ * A coarse pointer is the reliable signal, but some Android browsers report a
+ * fine pointer (desktop or stylus modes) while still running on a phone.
+ */
+function isMobileViewport() {
+  return (
+    window.matchMedia("(pointer: coarse)").matches ||
+    /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|HuaweiBrowser/i.test(
+      navigator.userAgent,
+    )
+  );
+}
+
 function saveDrafts(drafts: Map<string, string>) {
   try {
     if (drafts.size === 0) {
@@ -354,6 +369,8 @@ type UiDialogOption = {
 type UiDialog = {
   requestId: string;
   toolCallId?: string;
+  /** Plugin deadline in seconds, counted from the moment the card opens. */
+  timeout?: number;
   ui: {
     purpose?: "question" | "permission" | string;
     question?: string;
@@ -367,6 +384,7 @@ type UiDialog = {
     allowComment?: boolean;
     suggest?: string;
     freeform?: boolean;
+    timeout?: number;
   };
 };
 
@@ -801,14 +819,6 @@ export default function App() {
   const [sessionId, setSessionId] = useState("");
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [immersive, setImmersive] = useState(false);
-  const isMobileViewport = () =>
-    window.matchMedia("(pointer: coarse)").matches ||
-    // A coarse pointer is the reliable signal, but some Android browsers report
-    // a fine pointer (desktop or stylus modes) while still running on a phone.
-    // Their soft keyboard must insert newlines instead of sending.
-    /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|HuaweiBrowser/i.test(
-      navigator.userAgent,
-    );
   // Mobile keeps the whole page visible (including the composer) and only
   // asks the browser to hide its own chrome. Desktop keeps the CSS immersive
   // reading mode; the two paths are deliberately independent.
@@ -3311,10 +3321,10 @@ export default function App() {
       if (
         !authChecked ||
         (authRequired && !authenticated) ||
-        // A docked question still owns the keyboard: global shortcuts could
+        // A pending question still owns the keyboard: global shortcuts could
         // create a session and strand a pending permission request. Pointer
         // navigation, scrolling and settings stay available.
-        document.querySelector("dialog[open], .dialog-dock")
+        document.querySelector("dialog[open], .dialog-card")
       )
         return;
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -7667,20 +7677,28 @@ export default function App() {
               </button>
             )}
 
-            {dialog && (
-              <DialogDock
-                key={dialog.requestId}
-                dialog={dialog}
-                answer={dialogAnswer}
-                busy={dialogBusy}
-                language={language}
-                onAnswer={setDialogAnswer}
-                onSubmit={(value) => void answerDialog(value)}
-                onCancel={() => void answerDialog(null, true)}
-              />
-            )}
-
-            <form className="composer-area" onSubmit={submit}>
+            <form
+              className={`composer-area${dialog ? " composer-area-answering" : ""}`}
+              onSubmit={submit}
+            >
+              {/* The pending question covers the composer's own box instead of
+                  stacking above it: the column keeps its height, the answer box
+                  appears where the user already types, and nothing has to be
+                  paged or scrolled to reach it. The composer stays mounted (its
+                  draft, attachments and pending state survive) and is simply
+                  painted over until the question is answered. */}
+              {dialog && (
+                <DialogDock
+                  key={dialog.requestId}
+                  dialog={dialog}
+                  answer={dialogAnswer}
+                  busy={dialogBusy}
+                  language={language}
+                  onAnswer={setDialogAnswer}
+                  onSubmit={(value) => void answerDialog(value)}
+                  onCancel={() => void answerDialog(null, true)}
+                />
+              )}
               {slashMatches.length > 0 && (
                 <div className="slash-menu">
                   {slashMatches.map((command) => (
@@ -8177,11 +8195,12 @@ export default function App() {
 }
 
 /**
- * A live native question is docked above the composer instead of covering the
- * window, so the transcript, the sidebar and other sessions stay usable while
- * the user looks up the context an answer depends on. The panel keeps its own
- * bounded scroll area: a long option list scrolls inside the panel and can
- * never push the actions below the viewport.
+ * A live native question replaces the composer instead of stacking above it or
+ * covering the window: the card is painted in the composer's own slot, so the
+ * transcript never reflows and the answer box appears where the user already
+ * types. The card never pages and never scrolls as a whole. It has exactly
+ * three shapes — single choice, multiple choice and free text — and every
+ * question card carries one free-text answer beside its short option list.
  */
 function DialogDock({
   dialog,
@@ -8203,160 +8222,244 @@ function DialogDock({
   const t = (key: Parameters<typeof translate>[1]) => translate(language, key);
   const ui = dialog.ui;
   const options = ui.options ?? [];
-  const structured =
-    ui.purpose !== "permission" &&
-    (ui.kind === "selector" || ui.kind === "input");
-  const multiple = structured && !!ui.allowMultiple;
-  const comment = structured && !!ui.allowComment;
-  const skip =
-    ui.purpose !== "permission" &&
-    ui.kind !== "selector" &&
-    ui.kind !== "input";
+  const permission = ui.purpose === "permission";
+  const choice = options.length > 0;
+  const multiple = !permission && choice && !!ui.allowMultiple;
+  const comment = !permission && choice && !!ui.allowComment;
+  // Every question card keeps one free-text answer beside its options, so the
+  // answer the caller did not anticipate always exists. That is the point of
+  // reducing the card set to three shapes: single choice + fill-in, multiple
+  // choice + fill-in, and fill-in alone. A legacy `allowFreeform: false` is
+  // ignored — the tool caps the list instead of closing the card. A permission
+  // approval is not a question and never takes text.
+  const showText = !permission;
+  // A permission approval is one click, not a form: the choice is the whole
+  // answer. Every question confirms with Submit, so a question card always has
+  // the same two actions whether it offers a list, free text, or both.
+  const clickSubmits = permission && choice;
   const [selected, setSelected] = useState<number[]>([]);
-  const [manualAnswer, setManualAnswer] = useState(false);
   // Every plugin reads a choice by its option title (`dialogs::answer` and the
   // TUI/ACP bridges reject anything else), so `permission`/`value` stay display
   // metadata here and never travel back as the answer.
   const chosen = (index: number) =>
     options[index].title ?? options[index].value ?? String(index);
-  const freeform =
-    Boolean(ui.allowFreeform ?? ui.freeform) || options.length === 0;
-  const manual = manualAnswer && !freeform;
-  const canSubmit =
-    selected.length > 0 || ((freeform || manual) && !!answer.trim());
-  const submit = () => {
-    if (!canSubmit || busy) return;
-    // `structured` only decides which extra controls appear; every dialog sends
-    // the same object the native host validates.
-    onSubmit({
-      values: selected.length
-        ? selected.map((index) => String(chosen(index)))
-        : [answer],
-      ...(answer.trim() && (ui.kind === "input" || comment)
-        ? { text: answer }
-        : {}),
-    });
+  const text = showText ? answer.trim() : "";
+  const picked = selected.map((index) => String(chosen(index)));
+  const canSubmit = permission
+    ? selected.length === 1
+    : choice
+      ? selected.length > 0 || !!text
+      : !!text;
+  /**
+   * One native answer object for every shape. The host validates it against the
+   * dialog's own options, so a typed answer travels as a value (a selector may
+   * only carry `text` when the dialog allows a comment) and a comment travels
+   * as `text` beside the picked titles.
+   */
+  const submit = (only?: number) => {
+    if (busy) return;
+    if (only !== undefined) {
+      onSubmit({ values: [String(chosen(only))] });
+      return;
+    }
+    if (!choice) {
+      if (text) onSubmit({ values: [answer], text: answer });
+      return;
+    }
+    if (comment) {
+      if (!picked.length && !text) return;
+      onSubmit({
+        values: picked.length ? picked : [answer],
+        ...(text ? { text: answer } : {}),
+      });
+      return;
+    }
+    if (!text) {
+      if (picked.length) onSubmit({ values: picked });
+      return;
+    }
+    onSubmit({ values: picked.length ? [...picked, answer] : [answer] });
   };
+  const timer = useDialogCountdown(dialog);
   return (
-    <section
-      className="dialog-dock"
-      aria-label={ui.purpose === "permission" ? t("permission") : t("question")}
+    <div
+      className="dialog-card"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby="native-dialog-title"
     >
-      <form
-        className="dialog-card"
-        role="dialog"
-        aria-modal="false"
-        aria-labelledby="native-dialog-title"
-        onSubmit={(event) => {
-          event.preventDefault();
-          submit();
-        }}
-      >
-        <div className="dialog-heading">
-          <strong>
-            {ui.purpose === "permission" ? t("permission") : t("question")}
-          </strong>
+      <div className="dialog-heading">
+        <strong>
+          {permission ? t("permission") : t("question")}
+          {ui.header && (
+            <span className="dialog-header-label">{ui.header}</span>
+          )}
+        </strong>
+        <div className="dialog-heading-actions">
+          {timer && (
+            <span
+              className={`dialog-countdown${timer.remaining <= 10 ? " dialog-countdown-urgent" : ""}`}
+              // Announced only once it starts running out, so a screen reader is
+              // not read the same number every second.
+              role={timer.remaining <= 10 ? "timer" : undefined}
+              aria-live={timer.remaining <= 10 ? "polite" : "off"}
+              title={t("dialogTimeoutHint")}
+            >
+              <Timer size={13} aria-hidden="true" />
+              {t("dialogTimeoutLeft")}
+              {formatCountdown(timer.remaining)}
+            </span>
+          )}
           <button
             type="button"
             className="icon-button"
             onClick={onCancel}
-            aria-label={t("cancel")}
+            aria-label={t("closeDialog")}
           >
-            <X size={16} />
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
-        <div className="dialog-body">
-          {ui.header && <p className="dialog-header-label">{ui.header}</p>}
-          <h2 id="native-dialog-title">
-            {ui.question ?? ui.message ?? t("question")}
-          </h2>
-          {/* `message` carries the detail a plugin cannot put in the question:
-              the permission gate's exact command, or a confirmation summary. */}
-          {ui.message && ui.question && ui.message !== ui.question && (
-            <pre className="dialog-context">{ui.message}</pre>
-          )}
-          {ui.context && <pre className="dialog-context">{ui.context}</pre>}
-          {options.length > 0 && (
-            <div className="dialog-options">
-              {options.map((option, index) => (
+      </div>
+      <div className="dialog-body">
+        <h2 id="native-dialog-title">
+          {ui.question ?? ui.message ?? t("question")}
+        </h2>
+        {/* `message` carries the detail a plugin cannot put in the question: the
+            permission gate's exact command, or a confirmation summary. */}
+        {ui.message && ui.question && ui.message !== ui.question && (
+          <pre className="dialog-context">{ui.message}</pre>
+        )}
+        {ui.context && <pre className="dialog-context">{ui.context}</pre>}
+        {choice && (
+          <div
+            className="dialog-options"
+            role={multiple ? "group" : "radiogroup"}
+            aria-label={t("askChoices")}
+          >
+            {options.map((option, index) => {
+              const pressed = selected.includes(index);
+              return (
                 <button
                   type="button"
                   key={`${option.title ?? "option"}-${index}`}
                   disabled={busy}
-                  aria-pressed={
-                    multiple || comment ? selected.includes(index) : undefined
-                  }
+                  aria-pressed={pressed}
                   onClick={() => {
-                    if (multiple)
-                      setSelected((previous) =>
-                        previous.includes(index)
-                          ? previous.filter((item) => item !== index)
-                          : [...previous, index],
-                      );
-                    else if (comment) setSelected([index]);
-                    else onSubmit({ values: [String(chosen(index))] });
+                    if (clickSubmits) {
+                      setSelected([index]);
+                      submit(index);
+                      return;
+                    }
+                    setSelected((previous) =>
+                      previous.includes(index)
+                        ? previous.filter((item) => item !== index)
+                        : multiple
+                          ? [...previous, index]
+                          : [index],
+                    );
+                    // One answer, not two: picking a choice replaces a typed
+                    // alternative. A comment stays, because it qualifies the
+                    // choice instead of replacing it.
+                    if (!multiple && !comment && answer) onAnswer("");
                   }}
                 >
+                  <span className="dialog-option-mark" aria-hidden="true">
+                    {pressed && <Check size={12} />}
+                  </span>
                   <span>
                     {option.title ?? String(option.value)}
                     {option.description && <small>{option.description}</small>}
                   </span>
                 </button>
-              ))}
-            </div>
-          )}
-          {(freeform || comment || manual) && (
-            <>
-              <label htmlFor="dialog-answer">{t("answer")}</label>
-              <textarea
-                id="dialog-answer"
-                value={answer}
-                onChange={(event) => onAnswer(event.target.value)}
-                autoFocus={!manual}
-                rows={3}
-                placeholder={ui.suggest}
-              />
-            </>
-          )}
-        </div>
-        {(freeform || multiple || comment || manual || skip) && (
-          <div className="dialog-footer">
-            {(freeform || multiple || comment || manual) && (
-              <div className="dialog-actions">
-                <button type="button" onClick={onCancel} disabled={busy}>
-                  {t("cancel")}
-                </button>
-                <button
-                  type="submit"
-                  className="primary"
-                  disabled={busy || !canSubmit}
-                >
-                  {t("submit")}
-                </button>
-              </div>
-            )}
-            {skip && (
-              <div className="dialog-actions dialog-extra-actions">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelected([]);
-                    setManualAnswer(true);
-                  }}
-                  disabled={busy}
-                >
-                  {t("manualAnswer")}
-                </button>
-                <button type="button" onClick={onCancel} disabled={busy}>
-                  {t("skipAnswer")}
-                </button>
-              </div>
-            )}
+              );
+            })}
           </div>
         )}
-      </form>
-    </section>
+        {showText && (
+          <div className="dialog-answer-row">
+            <label htmlFor="dialog-answer">
+              {choice ? t("answerOrCustom") : t("answer")}
+            </label>
+            <textarea
+              id="dialog-answer"
+              value={answer}
+              onChange={(event) => {
+                onAnswer(event.target.value);
+                // A picked option and a typed answer are one answer, not two:
+                // typing replaces a single selection instead of contradicting
+                // it. Multiple choice keeps both and sends them together.
+                if (!multiple && !comment && event.target.value.trim())
+                  setSelected([]);
+              }}
+              autoFocus={!choice}
+              rows={1}
+              placeholder={ui.suggest ?? t("answerPlaceholder")}
+              // Enter sends and Shift+Enter breaks the line, matching the
+              // composer. Touch keyboards keep the newline: they have no Shift,
+              // so Enter is the only way to write a second line there.
+              onKeyDown={(event) => {
+                if (
+                  event.key !== "Enter" ||
+                  event.shiftKey ||
+                  isMobileViewport() ||
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229
+                )
+                  return;
+                event.preventDefault();
+                submit();
+              }}
+              aria-keyshortcuts="Shift+Enter"
+            />
+          </div>
+        )}
+      </div>
+      {!clickSubmits && (
+        <div className="dialog-actions">
+          <button type="button" onClick={onCancel} disabled={busy}>
+            {t("cancel")}
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || !canSubmit}
+            onClick={() => submit()}
+          >
+            {t("submit")}
+          </button>
+        </div>
+      )}
+    </div>
   );
+}
+
+/**
+ * Seconds left on the plugin's own deadline, or `null` when the request has
+ * none. Counting starts when this browser sees the request, which is also when
+ * the plugin starts its clock. The number is a reading aid, never the
+ * authority: the plugin closes the request when its own deadline expires, so a
+ * reload that restarts this display cannot extend a question's life.
+ */
+function useDialogCountdown(dialog: UiDialog) {
+  const seconds = dialog.ui.timeout ?? dialog.timeout ?? 0;
+  const started = useRef(Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!seconds) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [seconds]);
+  if (!seconds) return null;
+  const remaining = Math.max(
+    0,
+    seconds - Math.floor((now - started.current) / 1000),
+  );
+  return { remaining, total: seconds };
+}
+
+function formatCountdown(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 function groupModels(models: ModelDescriptor[]): [string, ModelDescriptor[]][] {
@@ -9068,9 +9171,7 @@ function MessageRow({
             className="message-copy message-copy-markdown message-action-icon message-edit"
             // Editing rewinds the branch to this prompt's parent and re-sends
             // it, so it needs a native entry and a known branch point.
-            disabled={
-              !row.entryId || row.parentId === undefined || editPending
-            }
+            disabled={!row.entryId || row.parentId === undefined || editPending}
             onClick={() => onEdit(row)}
             aria-label={t("editPrompt")}
             title={
@@ -9094,20 +9195,19 @@ function MessageRow({
             <GitBranch size={14} />
           </button>
         )}
-        {((row.role === "assistant" ||
-          (row.role === "user" && row.entryId)) &&
-          onRewind) && (
-          <button
-            type="button"
-            className="message-copy message-copy-markdown message-action-icon"
-            disabled={!row.entryId || rewindPending}
-            onClick={() => row.entryId && onRewind(row.entryId)}
-            aria-label={t("rewindHere")}
-            title={t("rewindHere")}
-          >
-            <RotateCcw size={14} />
-          </button>
-        )}
+        {(row.role === "assistant" || (row.role === "user" && row.entryId)) &&
+          onRewind && (
+            <button
+              type="button"
+              className="message-copy message-copy-markdown message-action-icon"
+              disabled={!row.entryId || rewindPending}
+              onClick={() => row.entryId && onRewind(row.entryId)}
+              aria-label={t("rewindHere")}
+              title={t("rewindHere")}
+            >
+              <RotateCcw size={14} />
+            </button>
+          )}
         {row.role === "assistant" && (
           <button
             type="button"

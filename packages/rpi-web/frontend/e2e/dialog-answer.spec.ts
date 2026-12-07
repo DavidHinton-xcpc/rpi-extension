@@ -149,7 +149,7 @@ test("permission-gate answers with the option title and shows the command", asyn
     });
 });
 
-test("a question-kind confirm dialog answers with values too", async ({
+test("a legacy confirm dialog is a single-choice card with values", async ({
   page,
 }) => {
   const commands = await mockHost(page, {
@@ -163,7 +163,10 @@ test("a question-kind confirm dialog answers with values too", async ({
     },
   });
   await page.goto(`/?session=${sessionId}`);
+  // A confirm is the same card as any other single choice: pick the answer,
+  // then submit it. There is no separate Yes/No dialog to learn.
   await page.getByRole("button", { name: "Yes", exact: true }).click();
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
   await expect
     .poll(() => answerOf(commands))
     .toEqual({

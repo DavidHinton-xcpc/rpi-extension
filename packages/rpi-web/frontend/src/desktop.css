@@ -1821,8 +1821,14 @@
     width: calc(100vw - 16px);
     max-height: calc(100dvh - 76px);
   }
+  /* Immersive mode hides the composer to give the transcript the full screen.
+     A pending question still needs an answer, so the area that hosts it keeps
+     rendering while its composer stays hidden. */
   .workspace.workspace--immersive .composer-area {
     display: none;
+  }
+  .workspace.workspace--immersive .composer-area.composer-area-answering {
+    display: block;
   }
   .workbench,
   .workspace .inspector {

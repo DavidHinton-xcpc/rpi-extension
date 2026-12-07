@@ -50,12 +50,12 @@ Unknown top-level host metadata, including `__rpi`, is accepted.
 | `type` | `question` (default) or `confirm`. |
 | `question` | In question mode, effective text must be nonblank and 1–500 characters **after trimming**. Supplies missing item text in `questions[]`. For confirm, fallback for absent/blank `summary`, without the question-mode length limit. |
 | `questions` | Optional batch of 1–3 objects, shown sequentially instead of a single top-level question. Each uses its own `question`/`prompt`, then top-level `question`/`prompt`. |
-| `options` | Optional array, at most 20 choices. Omitted/empty means an input editor; otherwise a selector. Top-level options are **not inherited** by batch items. |
+| `options` | Optional array: at most **5** choices, or **6** when `allowMultiple` is true. A larger list is rejected rather than paged. Omitted/empty means a free-text answer. Top-level options are **not inherited** by batch items. |
 | `id` | Optional trimmed answer identifier; default `q1` for a single question, `q1`/`q2`/`q3` per batch index. Top-level id is not inherited. |
 | `context`, `header` | Optional trimmed background and heading. Batch items fall back to top-level values. |
 | `allowMultiple` | Default `false`; enables multiple selector choices. |
-| `allowFreeform` | If unset on both item and top level: `true` with no options, `false` with options. |
-| `allowComment` | Default `false`; allows an extra comment. |
+| `allowFreeform` | Defaults to `true`, so every card keeps one free-text answer beside its choices. Set `false` only when the choices are exhaustive and the answer must be one of them. |
+| `allowComment` | Default `false`; allows an extra comment beside the choices. The card already offers a free-text answer, so most questions leave this off. |
 | `displayMode` | `overlay` or `inline`; omitted delegates presentation to the host. |
 | `timeout` | Positive integer seconds per question; **omit for open-ended input questions** so the user can look something up or paste text without a deadline. Reserve it for short selector choices or confirmations, and allow at least 300 seconds. Expiry cancels the pending UI request and errors, not an implicit answer. |
 | `suggest` | Optional trimmed input suggestion/placeholder, not a selected answer. |

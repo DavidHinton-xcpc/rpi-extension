@@ -7686,7 +7686,10 @@ for (const kind of ["single", "input", "multiple", "cancel"] as const) {
       dialog.getByRole("heading", { name: "Choose a target" }),
     ).toBeVisible();
     if (kind === "cancel") {
-      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog
+        .locator(".dialog-actions")
+        .getByRole("button", { name: "Cancel", exact: true })
+        .click();
       await expect
         .poll(() => submitted)
         .toMatchObject({ requestId: "ask-native", cancelled: true });
@@ -7703,7 +7706,11 @@ for (const kind of ["single", "input", "multiple", "cancel"] as const) {
         dialog.getByRole("button", { name: "Windows", exact: true }),
       ).toHaveAttribute("aria-pressed", "true");
     }
-    if (kind !== "single") {
+    // Every question card has the same footer: pick what applies, type what does
+    // not, then Submit. A single choice without a typed answer is just the pick.
+    if (kind === "single") {
+      await dialog.getByRole("button", { name: "Submit", exact: true }).click();
+    } else {
       await dialog.getByRole("textbox").fill("Deploy to staging");
       await dialog.getByRole("button", { name: "Submit", exact: true }).click();
     }
@@ -14545,9 +14552,15 @@ test.describe("session answer badges", () => {
         }),
       ).toBeVisible();
       await waiting(row(page, "Mock session"));
+      // A question confirms with Submit; only a permission approval is a
+      // single click, so this card needs its Submit to send the answer.
       await page
         .getByRole("dialog")
         .getByRole("button", { name: "Answer now", exact: true })
+        .click();
+      await page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Submit", exact: true })
         .click();
       await expect.poll(() => answers.length).toBe(1);
       await waiting(row(page, "Mock session"));
@@ -14709,6 +14722,7 @@ test.describe("session answer badges", () => {
     });
     await page.goto("/");
     await waiting(row(page, "Mock session"));
+    // A permission approval is a single click: its choice is the whole answer.
     await page.getByRole("button", { name: "Answer now", exact: true }).click();
     await expect(page.locator(".error-banner")).toContainText(
       "Answer rejected; retry",

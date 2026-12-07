@@ -113,23 +113,39 @@ async function mockAskHost(
   return commands;
 }
 
-test("ask dialog is non-modal and supports manual and skipped answers", async ({
+test("a question takes the composer slot on one page and takes a typed answer", async ({
   page,
 }) => {
   const commands = await mockAskHost(page);
   await page.goto(`/?session=${sessionId}`);
 
-  const dock = page.locator(".dialog-dock");
   const card = page.getByRole("dialog", {
     name: "Which option should the assistant use?",
   });
   await expect(card).toBeVisible();
-  await expect(card).toHaveAttribute("aria-modal", "false");
-  // The question is an inline panel, not a covering overlay: no backdrop and
-  // no fixed-position box over the window.
+  // The card replaces the composer instead of covering the window: no backdrop,
+  // no fixed-position box, and the composer it answers for is not rendered.
   await expect(page.locator(".dialog-backdrop")).toHaveCount(0);
-  await expect(dock).not.toHaveCSS("position", "fixed");
   await expect(card).not.toHaveCSS("position", "fixed");
+  // The composer stays mounted underneath but is hidden behind the card, so a
+  // draft typed before the question is not lost.
+  // The composer stays mounted but fully transparent behind the answer card:
+  // live-run controls remain reachable while a question is pending.
+  await expect(
+    page.locator(".composer-area-answering > .composer"),
+  ).toHaveCSS("opacity", "0");
+  // The card shares the composer's slot, so the column does not move.
+  await expect(
+    page.locator(".composer-area-answering > .dialog-card"),
+  ).toHaveCount(1);
+
+  // Everything on the card is visible at once: the card never pages, and the
+  // body only scrolls when its own content is longer than the viewport.
+  const viewport = page.viewportSize()!;
+  const box = (await card.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+
   // The page underneath remains reachable: a settings dialog can be opened
   // through the settings button while the answer card is visible.
   await page.getByRole("button", { name: "Settings Ctrl ," }).click();
@@ -137,11 +153,13 @@ test("ask dialog is non-modal and supports manual and skipped answers", async ({
   await page.keyboard.press("Escape");
   await expect(card).toBeVisible();
 
-  await page.getByRole("button", { name: "Answer manually" }).click();
-  const answer = page.getByRole("textbox", { name: "Answer" });
+  // The free-text answer sits on the same page as the options.
+  const answer = card.getByRole("textbox", {
+    name: /Or write your own answer/,
+  });
   await expect(answer).toBeVisible();
   await answer.fill("Use the second option because of this context.");
-  const submit = page.getByRole("button", { name: "Submit" });
+  const submit = card.getByRole("button", { name: "Submit" });
   await expect(submit).toBeEnabled();
   await submit.click();
   // Native plugins read a choice from `values`; `dialogs::answer`, the TUI and
@@ -155,6 +173,48 @@ test("ask dialog is non-modal and supports manual and skipped answers", async ({
     });
 });
 
+test("Enter sends a typed answer and Shift+Enter breaks the line", async ({
+  page,
+}) => {
+  const commands = await mockAskHost(page, {
+    type: "ui_dialog_request",
+    requestId: "ask-enter",
+    ui: {
+      purpose: "question",
+      kind: "input",
+      question: "Which URL should the assistant read?",
+      allowFreeform: true,
+    },
+  });
+  await page.goto(`/?session=${sessionId}`);
+  const answer = page.getByRole("textbox", { name: "Answer" });
+  await expect(answer).toBeVisible();
+
+  // Shift+Enter inserts a newline instead of answering.
+  await answer.fill("first line");
+  await answer.press("Shift+Enter");
+  await answer.pressSequentially("second line");
+  await expect(answer).toHaveValue("first line\nsecond line");
+  await expect
+    .poll(() =>
+      commands.filter((command) => command.type === "ui_dialog_response"),
+    )
+    .toEqual([]);
+
+  // Enter sends: no extra Submit click, and the line break travels with it.
+  await answer.press("Enter");
+  await expect
+    .poll(() => commands)
+    .toContainEqual({
+      type: "ui_dialog_response",
+      requestId: "ask-enter",
+      answer: {
+        values: ["first line\nsecond line"],
+        text: "first line\nsecond line",
+      },
+    });
+});
+
 test("ask dialog can be dismissed without answering", async ({ page }) => {
   const commands = await mockAskHost(page);
   await page.goto(`/?session=${sessionId}`);
@@ -163,7 +223,10 @@ test("ask dialog can be dismissed without answering", async ({ page }) => {
       name: "Which option should the assistant use?",
     }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Don't answer" }).click();
+  await page
+    .locator(".dialog-actions")
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
   await expect
     .poll(() => commands)
     .toContainEqual({
@@ -174,8 +237,9 @@ test("ask dialog can be dismissed without answering", async ({ page }) => {
 });
 
 // A long option list used to make the overlay taller than the viewport, so the
-// card's own actions could not be reached at all. The dock keeps a bounded
-// scroll area instead: the footer stays visible and the list scrolls.
+// card's own actions could not be reached at all. The card is now sized for a
+// short list, so the cap is enforced by the tool; an oversized payload still
+// stays usable because only the option area scrolls and the actions stay put.
 const manyOptions = {
   type: "ui_dialog_request",
   requestId: "ask-long",
@@ -192,7 +256,7 @@ const manyOptions = {
   },
 };
 
-test("a long question keeps its actions on screen and scrolls internally", async ({
+test("an oversized option list scrolls inside the body, not the card", async ({
   page,
 }) => {
   const commands = await mockAskHost(page, manyOptions);
@@ -204,6 +268,11 @@ test("a long question keeps its actions on screen and scrolls internally", async
   const box = (await card.boundingBox())!;
   expect(box.y).toBeGreaterThanOrEqual(0);
   expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  // The card itself never scrolls: only its body does, so the actions and the
+  // heading stay where they are.
+  expect(
+    await card.evaluate((element) => getComputedStyle(element).overflowY),
+  ).not.toBe("auto");
 
   const body = card.locator(".dialog-body");
   const scroll = await body.evaluate((element) => ({
@@ -214,14 +283,16 @@ test("a long question keeps its actions on screen and scrolls internally", async
   expect(scroll.overflowY).toBe("auto");
   expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
 
-  // The options past the fold used to be unreachable; the panel scrolls to
-  // them, and the chosen title still travels back in the native shape.
+  // The options past the fold are reachable, and the chosen title still travels
+  // back in the native shape.
   const last = card.getByRole("button", { name: /Option 20/ });
   await body.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
   await expect(last).toBeInViewport();
   await last.click();
+  await expect(card.getByRole("button", { name: "Submit" })).toBeEnabled();
+  await card.getByRole("button", { name: "Submit" }).click();
   await expect
     .poll(() => commands)
     .toContainEqual({
@@ -229,6 +300,33 @@ test("a long question keeps its actions on screen and scrolls internally", async
       requestId: "ask-long",
       answer: { values: ["Option 20"] },
     });
+});
+
+test("a choice card shows its countdown when the tool set a deadline", async ({
+  page,
+}) => {
+  await mockAskHost(page, {
+    type: "ui_dialog_request",
+    requestId: "ask-timeout",
+    ui: {
+      purpose: "question",
+      kind: "input",
+      question: "Paste the URL",
+      allowFreeform: true,
+      timeout: 125,
+    },
+  });
+  await page.goto(`/?session=${sessionId}`);
+  const card = page.getByRole("dialog", { name: "Paste the URL" });
+  const countdown = card.locator(".dialog-countdown");
+  await expect(countdown).toBeVisible();
+  // A plugin deadline is always shown, and it counts down instead of showing a
+  // static budget the user has to interpret.
+  await expect(countdown).toContainText("2:0");
+  const before = await countdown.textContent();
+  await expect
+    .poll(() => countdown.textContent(), { timeout: 4_000 })
+    .not.toBe(before);
 });
 
 test("the transcript and the sidebar stay usable while a question waits", async ({
