@@ -1235,7 +1235,7 @@ export default function App() {
     visibleQueueItems.splice(pendingSend.index, 0, pendingSend.item);
   const pendingQueueItems = visibleQueueItems.filter(isEditableQueueItem);
   const [showQueueHistory] = useState(false);
-  const [, setQueueDraft] = useState("");
+  const [queueDraft, setQueueDraft] = useState("");
   const queueInputRef = useRef<HTMLInputElement>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const composerComposing = useRef(false);
@@ -1335,9 +1335,7 @@ export default function App() {
   // The details sheet embeds the execution trace; its own Close only hides the
   // trace section (the sheet itself stays). Reset whenever the sheet reopens or
   // the session/navigation binding changes.
-  // Reset on navigation; its only reader (the embedded trace toggle in the
-  // details sheet) is gone, the writers keep the flag at its default.
-  const [, setTraceHidden] = useState(false);
+  const [traceHidden, setTraceHidden] = useState(false);
   // Deep link: open the provider manager from the details sheet (hosts without
   // set_model hide the composer model menu, so this is their only entry).
   const [providersRequested, setProvidersRequested] = useState(false);
@@ -4326,6 +4324,11 @@ export default function App() {
           }
         });
       }
+      if (actions.has("provider_auth") && supported.has("get_auth_status")) {
+        jobs.push(async () => {
+          await api.authStatus(id, controller.signal);
+        });
+      }
       try {
         // Do not queue every native read at once: navigation can abort this
         // browser read and, importantly, prevent the remaining jobs being sent.
@@ -4393,6 +4396,46 @@ export default function App() {
     loadingSession,
     sessionHydrated,
   ]);
+
+  async function queuePrompt() {
+    if (
+      !canWriteSession() ||
+      !queueDraft.trim() ||
+      !supported.has("queue_message")
+    )
+      return;
+    if (queueSubmission.current.has(sessionId)) return;
+    const message = queueDraft.trim();
+    const draftRevision = queueDraftRevision.current;
+    const editingId = queueEditId;
+    queueSubmission.current.add(sessionId);
+    const navigation = navigationRevision.current;
+    try {
+      if (editingId) {
+        await api.cancelQueued(sessionId, editingId);
+        if (!canWriteSession()) return;
+      }
+      const queued = await api.queueMessage(sessionId, message, "followUp");
+      if (navigation !== navigationRevision.current) return;
+      setQueueItems((previous) => [
+        ...previous.filter((item) => item.entryId !== editingId),
+        {
+          entryId: queued.entryId,
+          queue: queued.queue || "followUp",
+          text: message,
+          status: "queued",
+        },
+      ]);
+      if (queueDraftRevision.current === draftRevision) setQueueDraft("");
+      setQueueEditId(null);
+      await refreshSessionDiagnostics();
+    } catch (cause) {
+      if (navigation !== navigationRevision.current) return;
+      setError(errorText(cause));
+    } finally {
+      queueSubmission.current.delete(sessionId);
+    }
+  }
 
   async function refreshSessionDiagnostics() {
     if (sessionId) await refreshDiagnostics(sessionId);
@@ -8166,8 +8209,46 @@ export default function App() {
             <SessionDetailsPanel
               key={`${sessionId}:${navigationRevision.current}`}
               language={language}
+              onManageProviders={() => {
+                setProvidersRequested(true);
+                setPanel("settings");
+              }}
               onClose={() => setPanel(false)}
             >
+              {supported.has("queue_message") && !queueEditId && (
+                <div className="queue-compose">
+                  <input
+                    ref={queueInputRef}
+                    value={queueDraft}
+                    disabled={!liveReady}
+                    onChange={(event) => {
+                      queueDraftRevision.current++;
+                      setQueueDraft(event.target.value);
+                    }}
+                    placeholder={t("queuePlaceholder")}
+                    aria-label={t("queuePlaceholder")}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void queuePrompt();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void queuePrompt()}
+                    disabled={!liveReady || !queueDraft.trim()}
+                  >
+                    {t("queue")}
+                  </button>
+                </div>
+              )}
+              {traceHidden ? null : (
+                <ExecutionTrace
+                  key={traceBinding}
+                  view={executionTrace}
+                  language={language}
+                  variant="embedded"
+                  onClose={() => setTraceHidden(true)}
+                />
+              )}
               {panel === "details" && project && sessionId ? (
                 <ResourcePanel
                   key={`${sessionId}:${navigationRevision.current}`}
@@ -10013,10 +10094,12 @@ function RuntimePanel({
  */
 function SessionDetailsPanel({
   language,
+  onManageProviders,
   onClose,
   children,
 }: {
   language: Language;
+  onManageProviders: () => void;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -10034,6 +10117,9 @@ function SessionDetailsPanel({
           <X size={15} />
         </button>
       </div>
+      <button type="button" className="provider-manager-entry" onClick={onManageProviders}>
+        <ShieldCheck size={14} aria-hidden="true" /> {language === "zh" ? "管理供应商" : "Manage providers"}
+      </button>
       {children}
     </aside>
   );
