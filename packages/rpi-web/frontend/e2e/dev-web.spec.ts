@@ -10494,10 +10494,9 @@ for (const mode of [
   });
 }
 
-test("composer shows the active project path, branch and linked worktree on narrow screens", async ({
+test("composer omits the redundant project path and branch strip", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 375, height: 844 });
   await mockHost(page);
   await page.route("**/api/v1/projects/project-a/git/status", (route) =>
     route.fulfill({
@@ -10511,43 +10510,14 @@ test("composer shows the active project path, branch and linked worktree on narr
     }),
   );
   await page.goto("/");
-  const context = page.locator(".composer-workspace");
-  await expect(
-    context.getByRole("button", { name: "/workspace/pi-rust", exact: true }),
-  ).toBeVisible();
-  await expect(
-    context.getByLabel("Branch: codex/a-long-worktree-branch", { exact: true }),
-  ).toBeVisible();
-  await expect(context.getByText("worktree", { exact: true })).toBeVisible();
-  for (const width of [320, 375, 1280]) {
-    await page.setViewportSize({ width, height: 844 });
-    expect(
-      await context.evaluate(
-        (element) => element.scrollWidth <= element.clientWidth,
-      ),
-    ).toBe(true);
-  }
-  await page.screenshot({
-    path: test.info().outputPath("project-context.png"),
-  });
-  await page.setViewportSize({ width: 375, height: 844 });
-  await page
-    .getByRole("button", { name: "Toggle sidebar", exact: true })
-    .click();
-  await page
-    .getByRole("button", { name: "Expand project: rpi-package", exact: true })
-    .click();
-  await expect(
-    context.getByRole("button", {
-      name: "/workspace/rpi-package",
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(
-    context.getByLabel("Branch: main", { exact: true }),
-  ).toBeVisible();
-  await expect(context.getByText("worktree", { exact: true })).toBeHidden();
-  await expect(context).not.toContainText("codex/a-long-worktree-branch");
+
+  // The empty layout placeholder remains mounted so the composer keeps its
+  // original height; the visible path/branch strip itself is gone.
+  await expect(page.locator(".composer-workspace")).toBeEmpty();
+  await expect(page.locator(".composer-context-line")).toHaveCount(0);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  await expect(page.getByText("codex/a-long-worktree-branch")).toHaveCount(0);
+  await expect(page.getByText("worktree", { exact: true })).toHaveCount(0);
 });
 
 test("automatic compaction resets footer CH and context without a new prompt", async ({

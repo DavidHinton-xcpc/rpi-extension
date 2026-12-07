@@ -147,7 +147,6 @@ import { Splitter, useStoredNumber, Workbench } from "./Workbench";
 import { displayedVersion } from "./version";
 import { MenuSelect } from "./MenuSelect";
 import { LoginScreen } from "./LoginScreen";
-import { ProjectContext } from "./ProjectContext";
 import { ZoomableImage } from "./ZoomableImage";
 import { ProjectImageContext, projectImageSource } from "./projectImages";
 import { useTranscriptViewport } from "./useTranscriptViewport";
@@ -8163,22 +8162,11 @@ export default function App() {
                 onDragLeave={onComposerDragLeave}
                 onDrop={onComposerDrop}
               >
-                <ProjectContext
-                  project={project}
-                  tick={settleTick}
-                  language={language}
-                  loadGit={actions.has("git_diff")}
-                  onOpen={() => {
-                    setSidebar(true);
-                    requestAnimationFrame(() =>
-                      document
-                        .querySelector<HTMLElement>(
-                          ".selected-project .project-name",
-                        )
-                        ?.focus(),
-                    );
-                  }}
-                />
+                {/* Keep the historical context mount as an empty placeholder:
+                    its CSS reserves one composer row, and removing the element
+                    changes the transcript scroll extent while a run streams.
+                    The path/branch strip itself is gone for good. */}
+                <div className="composer-workspace" aria-hidden="true" />
                 <input
                   ref={fileInputRef}
                   type="file"
