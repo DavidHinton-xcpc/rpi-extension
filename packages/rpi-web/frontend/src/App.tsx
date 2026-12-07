@@ -7927,14 +7927,29 @@ export default function App() {
                     </ToolProgramProvider>
                   </ProjectImageContext.Provider>
 
-                  {!historical.active && busy && rows.length > 0 && (
-                    <div className="working-indicator">
-                      <Loader2 size={14} className="spin" />{" "}
-                      {dialog
-                        ? t("waitingForAnswer")
-                        : t(activeCompacting ? "compacting" : "waiting")}
-                    </div>
-                  )}
+                  {rows.length > 0 &&
+                    (editingPrompt ? (
+                      <button
+                        type="button"
+                        className="working-indicator working-indicator-action"
+                        onClick={cancelPromptEdit}
+                        title={t("cancelEditPrompt")}
+                      >
+                        <SquarePen size={14} aria-hidden="true" />{" "}
+                        {t("editingPrompt")}
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      !historical.active &&
+                      busy && (
+                        <div className="working-indicator">
+                          <Loader2 size={14} className="spin" />{" "}
+                          {dialog
+                            ? t("waitingForAnswer")
+                            : t(activeCompacting ? "compacting" : "waiting")}
+                        </div>
+                      )
+                    ))}
                 </div>
               </div>
               {timelineOpen && (!loadingSession || rows.length > 0) && (
@@ -8285,16 +8300,6 @@ export default function App() {
                         title={t("cancelQueueEdit")}
                       >
                         {t("editQueued")} <X size={11} />
-                      </button>
-                    )}
-                    {editingPrompt && (
-                      <button
-                        type="button"
-                        className="composer-queue-editing composer-prompt-editing"
-                        onClick={cancelPromptEdit}
-                        title={t("cancelEditPrompt")}
-                      >
-                        {t("editingPrompt")} <X size={11} />
                       </button>
                     )}
                   </div>

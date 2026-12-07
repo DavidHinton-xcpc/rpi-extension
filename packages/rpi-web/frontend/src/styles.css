@@ -2535,6 +2535,18 @@ details[open] > summary:before {
   white-space: nowrap;
   pointer-events: none;
 }
+.working-indicator-action {
+  gap: 6px;
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  color: var(--danger);
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .working-indicator-action:hover {
+    border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
+  }
+}
 .transcript-notice {
   max-width: 760px;
   margin: 15px auto;

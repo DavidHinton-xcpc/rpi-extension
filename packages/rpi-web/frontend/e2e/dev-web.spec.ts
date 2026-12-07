@@ -6560,6 +6560,44 @@ test.describe("mobile fork regression", () => {
     }
   }
 
+  test("the re-edit badge stays out of the mobile composer", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockHost(page, {
+      snapshotMessages: [
+        {
+          role: "user",
+          entryId: "u1",
+          parentId: null,
+          content: "A prompt to re-edit",
+        },
+      ],
+    });
+    await page.goto("/?session=session-1");
+    await page
+      .locator(".message.user")
+      .first()
+      .getByRole("button", { name: "Edit and resend this prompt", exact: true })
+      .click();
+    const badge = page.locator(".working-indicator-action");
+    await expect(badge).toHaveCount(1);
+    const boxes = await Promise.all([
+      badge.boundingBox(),
+      page.locator(".composer").boundingBox(),
+    ]);
+    expect(boxes[0]).not.toBeNull();
+    expect(boxes[1]).not.toBeNull();
+    const badgeBox = boxes[0]!;
+    const composerBox = boxes[1]!;
+    expect(badgeBox.y + badgeBox.height).toBeLessThan(composerBox.y);
+    // It uses the same out-of-flow band as the run indicator, so the pencil
+    // affordance never competes with the model / thinking pickers.
+    expect(
+      await badge.evaluate((node) => getComputedStyle(node).position),
+    ).toBe("absolute");
+  });
+
   test("a user prompt can be copied, re-edited, and forked", async ({
     page,
     context,
@@ -6594,11 +6632,13 @@ test.describe("mobile fork regression", () => {
     await expect(composer).toHaveValue("Transcript: session-1");
     await expect(composer).toBeFocused();
     await expect(prompt).toContainText("Transcript: session-1");
-    // Editing is a pending rewrite: the composer says so, and cancelling puts
-    // the previous draft back without touching the transcript.
-    await expect(page.locator(".composer-prompt-editing")).toHaveCount(1);
-    await page.locator(".composer-prompt-editing").click();
-    await expect(page.locator(".composer-prompt-editing")).toHaveCount(0);
+    // Editing is a pending rewrite: the transcript says so where the run
+    // indicator normally sits, and cancelling restores the previous draft.
+    const editing = page.locator(".working-indicator-action");
+    await expect(editing).toHaveCount(1);
+    await expect(editing).toHaveText(/正在编辑提问|Editing prompt/);
+    await editing.click();
+    await expect(editing).toHaveCount(0);
     await expect(composer).toHaveValue("");
 
     await prompt

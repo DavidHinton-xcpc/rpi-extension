@@ -148,13 +148,6 @@
   border-color: color-mix(in srgb, var(--blue-text) 30%, var(--line));
   background: var(--blue-soft);
 }
-/* Re-editing a prompt rewrites history, so it reads as a distinct mode rather
-   than another queued-message edit. */
-.workspace .composer-prompt-editing {
-  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
-  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
-  color: var(--danger);
-}
 .workspace .composer-controls {
   gap: 6px;
   flex: 0 0 auto;
