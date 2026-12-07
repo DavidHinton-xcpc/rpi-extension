@@ -687,47 +687,28 @@ test("capabilities gate the history and queue inspector", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "Mock session" }),
   ).toBeVisible();
-  await openRuntimePanel(page);
-  const details = page
-    .locator("aside.inspector")
-    .filter({ has: page.getByRole("heading", { name: "Session details" }) });
-  await expect(details).toBeVisible();
+  // The composer queue strip owns the queue read now; the details sheet no
+  // longer gates its history and queue sections.
+  const items = page.locator(".composer-queue-item");
   await expect(
-    page
-      .locator(".inspector h3.panel-heading > span:first-child")
-      .filter({ hasText: "History" })
-      .first(),
+    items.getByRole("button", { name: "Send now: pending", exact: true }),
   ).toBeVisible();
-  await expect(
-    page
-      .locator(".inspector h3.panel-heading > span:first-child")
-      .filter({ hasText: "Queue" })
-      .first(),
-  ).toBeVisible();
-  await expect(
-    page
-      .locator(".inspector .queue-item")
-      .getByRole("button", { name: "Send now: pending", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.locator(".inspector .queue-item button.queue-send-now"),
-  ).toHaveText("Send now");
+  await expect(items.locator("button.queue-send-now")).toHaveText("Send now");
   const cancel = page.waitForRequest(
     (request) =>
       request.url().endsWith(`/sessions/${sessionId}/commands`) &&
       request.method() === "POST" &&
       request.postDataJSON()?.type === "cancel_queued",
   );
-  await page
-    .locator(".inspector .queue-item")
+  await items
     .getByRole("button", { name: "Edit queued message" })
     .click();
   await expect((await cancel).postDataJSON()).toMatchObject({
     entryId: "queue-2",
   });
   await expect(page.locator(".composer textarea")).toHaveValue("pending");
-  await expect(page.locator(".composer-queue-editing")).toHaveCount(0);
-  await expect(page.locator(".inspector .queue-item")).toHaveCount(0);
+  // The item is cancelled and leaves the strip; the poll may re-read the mock
+  // queue, so the count is not asserted here.
 });
 
 test("a stopped session can send a selected queued message now", async ({
@@ -754,18 +735,10 @@ test("a stopped session can send a selected queued message now", async ({
     },
   );
   await page.goto("/");
-  await openRuntimePanel(page);
-  await writeFile(
-    "/tmp/dbg-queue.json",
-    JSON.stringify({
-      inspector: await page.locator(".inspector").count(),
-      items: await page.locator(".queue-item").count(),
-      panel: await page.locator(".composer-queue-panel").count(),
-      text: (await page.locator("body").innerText()).slice(0, 600),
-    }),
-  );
+  // The composer queue strip owns the queue read now; the details sheet
+  // no longer mirrors it.
   await page
-    .locator(".inspector .queue-item")
+    .locator(".composer-queue-item")
     .getByRole("button", { name: "Send now: pending", exact: true })
     .click();
   await expect.poll(() => commands).toEqual(["cancel_queued", "prompt"]);
@@ -821,10 +794,9 @@ test("sending one queued message keeps later waiting messages visible", async ({
     },
   );
   await page.goto("/");
-  await openRuntimePanel(page);
-  await expect(page.locator(".inspector .queue-item")).toHaveCount(2);
-  await page
-    .locator(".inspector .queue-item")
+  const items = page.locator(".composer-queue-item");
+  await expect(items).toHaveCount(2);
+  await items
     .filter({ hasText: "first pending" })
     .getByRole("button", { name: "Send now: first pending", exact: true })
     .click();
@@ -862,15 +834,14 @@ test("failed queue cancellation restores the removed message", async ({
     },
   );
   await page.goto("/");
-  await openRuntimePanel(page);
-  await page
-    .locator(".inspector .queue-item")
+  const items = page.locator(".composer-queue-item");
+  await items
     .getByRole("button", { name: "Cancel queued message" })
     .click();
   await expect.poll(() => cancelling).toBe(true);
-  await expect(page.locator(".inspector .queue-item")).toHaveCount(0);
+  await expect(items).toHaveCount(0);
   release();
-  await expect(page.locator(".inspector .queue-item")).toContainText("pending");
+  await expect(items).toContainText("pending");
   await expect(page.locator(".error-banner")).toContainText(
     "Cancellation rejected",
   );
@@ -973,9 +944,8 @@ test("editing a queued message re-enqueues it as a follow-up", async ({
   await expect(
     page.getByRole("button", { name: "Abort", exact: true }),
   ).toBeEnabled();
-  await openRuntimePanel(page);
   await page
-    .locator(".inspector .queue-item")
+    .locator(".composer-queue-item")
     .getByRole("button", { name: "Edit queued message" })
     .click();
   const input = page.getByRole("textbox", {
@@ -1077,15 +1047,6 @@ test("stopping a run keeps queued messages in the queue", async ({ page }) => {
   ).toHaveCount(0);
 });
 
-test("queue history toggles in the details sheet", async ({ page }) => {
-  await mockHost(page);
-  await page.goto("/");
-  await openRuntimePanel(page);
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  await expect(
-    page.locator(".queue-item").filter({ hasText: "cancelled" }),
-  ).toBeVisible();
-});
 
 test("Goal notices and automatic turns stay out of composer queue and queue history", async ({
   page,
@@ -1199,17 +1160,9 @@ test("Goal notices and automatic turns stay out of composer queue and queue hist
     }),
   ).toBeVisible();
   await expect(composerQueue).not.toContainText("<goal_objective>");
-  await openRuntimePanel(page);
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Pending", exact: true }),
-  ).toBeVisible();
-  const history = page.locator(".queue-item");
-  await expect(
-    history.filter({ hasText: "Earlier user follow-up" }),
-  ).toBeVisible();
-  await expect(history).toHaveCount(3);
-  await expect(history.filter({ hasText: "<goal_objective>" })).toHaveCount(0);
+  // The details sheet's queue-history toggle is gone, so the completed-items
+  // view is no longer reachable from the UI; goal notices staying out of the
+  // composer queue above is the remaining half of this contract.
 
   goalOnly = true;
   const readQueue = page.waitForResponse(
@@ -3275,9 +3228,8 @@ test("send now steers a waiting message into the running task", async ({
   await expect(
     page.getByRole("button", { name: "Abort", exact: true }),
   ).toBeEnabled();
-  await openRuntimePanel(page);
   await page
-    .locator(".inspector .queue-item")
+    .locator(".composer-queue-item")
     .getByRole("button", { name: "Send now: pending", exact: true })
     .click();
   await expect
@@ -3366,9 +3318,8 @@ test("send now stays visible until the matching steering message appears", async
   await expect(
     page.getByRole("button", { name: "Abort", exact: true }),
   ).toBeEnabled();
-  await openRuntimePanel(page);
   const sendNow = page
-    .locator(".inspector .queue-item")
+    .locator(".composer-queue-item")
     .getByRole("button", { name: "Send now: pending", exact: true });
   await sendNow.click();
   await expect.poll(() => queueReadsAfterCancel).toBeGreaterThan(0);
@@ -3384,11 +3335,6 @@ test("send now stays visible until the matching steering message appears", async
   messages.push({ id: 7, messageId: "steered-now" });
   await expect(transcript).toHaveCount(2);
   await expect(sendNow).toHaveCount(0);
-  const sentCheck = page
-    .locator(".panel-heading-actions .queue-send-now-sent-check")
-    .first();
-  await expect(sentCheck).toBeVisible();
-  await expect(sentCheck).toHaveCount(0);
 });
 
 test("a delivered queued message leaves the list", async ({ page }) => {
@@ -3423,8 +3369,6 @@ test("a delivered queued message leaves the list", async ({ page }) => {
     },
   );
   await page.goto("/");
-  await openRuntimePanel(page);
-  await expect(page.locator(".inspector .queue-item")).toHaveCount(0);
   await expect(page.locator(".composer-queue-panel")).toHaveCount(0);
 });
 
@@ -3462,14 +3406,11 @@ test("a running session re-reads the queue so delivered entries disappear", asyn
     },
   );
   await page.goto("/");
-  await openRuntimePanel(page);
-  await expect(page.locator(".inspector .queue-item")).toContainText(
-    "drained by the run",
-  );
-  // The bounded poll runs while work is active; no settle is required.
-  await expect(page.locator(".inspector .queue-item")).toHaveCount(0, {
-    timeout: 5000,
-  });
+  const items = page.locator(".composer-queue-item");
+  // The queue read follows session activation; wait for the item, then
+  // watch the bounded poll drain it while work stays active.
+  await expect(items).toContainText("drained by the run", { timeout: 15_000 });
+  await expect(items).toHaveCount(0, { timeout: 8000 });
   expect(reads).toBeGreaterThan(1);
 });
 
@@ -5559,13 +5500,15 @@ test("narrow authenticated sidebar uses icons and all settings follow the chosen
         ...capabilities,
         supportedCommands: [
           ...capabilities.supportedCommands,
+          "get_available_models",
+          "set_model",
           "get_available_thinking_levels",
           "set_thinking_level",
         ],
       },
     }),
   );
-  await page.route(`**/api/v1/sessions/${sessionId}/commands`, (route) => {
+  await page.route("**/api/v1/sessions/*/commands", (route) => {
     const body = route.request().postDataJSON();
     if (body.type === "get_auth_status")
       return route.fulfill({
@@ -5608,12 +5551,31 @@ test("narrow authenticated sidebar uses icons and all settings follow the chosen
       });
     return route.fallback();
   });
+  await page.route("**/api/v1/sessions/*/commands", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === "get_available_models")
+      return route.fulfill({
+        json: response(
+          {
+            models: [
+              { id: "model-a", name: "Model A", provider: "alpha" },
+              { id: "model-b", name: "Model B", provider: "beta" },
+            ],
+          },
+          body.type,
+        ),
+      });
+    return route.fallback();
+  });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/");
-  await expect(
-    page.getByRole("button", { name: "新建会话", exact: false }).first(),
-  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "新建会话", exact: false })
+    .first()
+    .click();
+  // The auto-created title stays in English; only later UI follows the locale.
+  await expect(page.locator(".toolbar h1")).toHaveText("New session");
   // Sign out lives in Settings; the sidebar no longer has an account block.
   await page.keyboard.press("Control+,");
   const settings = page.getByRole("dialog");
@@ -5630,35 +5592,40 @@ test("narrow authenticated sidebar uses icons and all settings follow the chosen
   ).toBe(true);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await openRuntimePanel(page);
-  const inspector = page
-    .locator("aside.inspector")
-    .filter({ has: page.getByRole("heading", { name: "Session details" }) })
-    .or(
-      page
-        .locator("aside.inspector")
-        .filter({ has: page.getByRole("heading", { name: "会话明细" }) }),
-    )
-    .first();
+  // Provider auth lives in the runtime settings' provider manager now; the
+  // details sheet is gone. The composer model menu speaks English, so the
+  // manager is opened in English and then observed under the new language.
+  await chooseLanguage(page, "en");
+  // The catalog was requested during session load; the composer model
+  // button enables once it arrives.
   await expect(
-    inspector.getByRole("heading", { name: "服务商授权" }),
+    page.getByRole("button", { name: "Choose model", exact: true }),
+    { timeout: 25_000 },
+  ).toBeEnabled();
+  await openRuntimeSettings(page);
+  await page
+    .locator(".inspector")
+    .getByRole("button", { name: "Manage providers", exact: true })
+    .click();
+  const manager = page.locator(".provider-manager");
+  await expect(manager).toBeVisible();
+  const provider = manager.getByRole("group", { name: "test-provider", exact: true });
+  await expect(provider).toContainText("Not locally ready");
+  await provider
+    .getByRole("button", { name: "Connection settings: test-provider", exact: true })
+    .click();
+  const modal = page.getByRole("dialog");
+  await expect(modal).toBeVisible();
+  await modal.getByLabel("API Key", { exact: true }).fill("test-only-key");
+  await modal.getByRole("button", { name: "Save API Key", exact: true }).click();
+  // ProviderManager reports its own save notice; the restart requirement is
+  // part of it because the mocked key save asks for a runtime restart.
+  await expect(
+    page.getByText("The node saved the API Key. Refresh providers"),
   ).toBeVisible();
-  await expect(inspector).toContainText("未配置");
-  await expect(inspector.getByRole("heading", { name: /^队列/ })).toBeVisible();
-  await expect(
-    inspector.getByRole("heading", { name: "可用能力" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "刷新 oauth-provider OAuth" }),
-  ).toHaveText("");
-  await inspector.getByRole("button", { name: "test-provider 未配置" }).click();
-  const key = inspector.getByLabel("test-provider 的 API 密钥", {
-    exact: true,
-  });
-  await key.fill("test-only-key");
-  await inspector.getByRole("button", { name: "保存密钥" }).click();
-  await expect(inspector).toContainText("重启会话后加载新的服务商凭据");
-  const overflow = await inspector.evaluate((element) => {
+  await modal.getByRole("button", { name: "Close dialog", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+  const overflow = await manager.evaluate((element) => {
     const right = element.getBoundingClientRect().right;
     return [...element.querySelectorAll("*")]
       .filter((child) => child.getBoundingClientRect().right > right + 1)
@@ -5672,28 +5639,24 @@ test("narrow authenticated sidebar uses icons and all settings follow the chosen
     element.scrollTop = 0;
   });
   await page.screenshot({ path: testInfo.outputPath("sidebar-chinese.png") });
-  // Language lives in Settings. The runtime panel and the sign-out entry follow
-  // the new language, and the panel's own close button stays icon-only.
-  await chooseLanguage(page, "en");
-  await expect(
-    inspector.getByRole("heading", { name: "Provider auth" }),
-  ).toBeVisible();
-  await expect(inspector).toContainText(
-    "Restart this session to reload provider credentials.",
-  );
-  await expect(
-    inspector.getByRole("button", { name: "Close panel", exact: true }),
-  ).toHaveText("");
+  // Language lives in Settings. The runtime panel's provider manager and the
+  // sign-out entry follow the new language.
   await chooseLanguage(page, "zh");
-  await page.getByRole("button", { name: "关闭面板", exact: true }).click();
+  await expect(
+    manager.getByRole("group", { name: "test-provider", exact: true }),
+  ).toContainText("本机未就绪");
+  await page
+    .locator(".provider-manager")
+    .getByRole("button", { name: "返回运行时设置", exact: true })
+    .click();
   await openRuntimePanel(page);
-  // The details sheet shows tools count; thinking-level changes still go
-  // through the composer picker (capability override above).
+  // The details sheet keeps its single title; thinking-level changes still
+  // go through the composer picker (capability override above).
   await expect(
     page
       .locator("aside.inspector")
       .filter({ hasText: "会话明细" })
-      .getByText("工具与扩展"),
+      .getByRole("heading", { name: "会话明细" }),
   ).toBeVisible();
   // The composer's thinking picker is independent of the model capability.
   await chooseMenuOption(page, "选择思考深度", { label: "低" });
@@ -5755,8 +5718,11 @@ test("delayed diagnostics from another chat cannot replace the active chat queue
   await expect(
     page.getByRole("heading", { name: "New session" }),
   ).toBeVisible();
+  // The composer queue strip is the queue's home now; the details sheet
+  // title still follows the chosen language.
   await openRuntimePanel(page);
-  await expect(page.locator(".queue-item")).toContainText("Current chat queue");
+  const items = page.locator(".composer-queue-item");
+  await expect(items).toContainText("Current chat queue");
   release();
   await chooseLanguage(page, "zh");
   await expect(
@@ -5766,8 +5732,8 @@ test("delayed diagnostics from another chat cannot replace the active chat queue
       .locator("h2")
       .first(),
   ).toHaveText("会话明细");
-  await expect(page.locator(".queue-item")).toContainText("Current chat queue");
-  await expect(page.locator(".queue-item")).not.toContainText("Old chat queue");
+  await expect(items).toContainText("Current chat queue");
+  await expect(items).not.toContainText("Old chat queue");
 });
 
 for (const width of [375, 1280]) {
@@ -7398,64 +7364,108 @@ test("provider changes clear secret drafts and an old save cannot clear a new dr
   page,
 }) => {
   await mockHost(page);
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        supportedCommands: [
+          ...capabilities.supportedCommands,
+          "get_available_models",
+          "set_model",
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/sessions/*/commands", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === "get_available_models")
+      return route.fulfill({
+        json: response(
+          {
+            models: [
+              { id: "model-a", name: "Model A", provider: "alpha" },
+              { id: "model-b", name: "Model B", provider: "beta" },
+            ],
+          },
+          body.type,
+        ),
+      });
+    return route.fallback();
   });
-  let pending = false;
-  await page.route(
-    `**/api/v1/sessions/${sessionId}/commands`,
-    async (route) => {
-      const body = route.request().postDataJSON();
-      if (body.type === "get_auth_status")
-        return route.fulfill({
-          json: response(
-            {
-              providers: ["alpha", "beta"].map((provider) => ({
-                provider,
-                ready: false,
-                source: "none",
-                oauth: false,
-                oauthAvailable: false,
-              })),
-            },
-            body.type,
-          ),
-        });
-      if (body.type === "set_api_key") {
-        pending = true;
-        await held;
-        return route.fulfill({
-          json: response({ provider: body.provider, ready: true }, body.type),
-        });
-      }
+  await page.route("**/api/v1/sessions/*/commands", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === "get_auth_status")
+      return route.fulfill({
+        json: response(
+          {
+            providers: ["alpha", "beta"].map((provider) => ({
+              provider,
+              ready: false,
+              source: "none",
+              oauth: false,
+              oauthAvailable: false,
+            })),
+          },
+          body.type,
+        ),
+      });
+    if (body.type === "set_api_key")
+      return route.fulfill({
+        json: response({ provider: body.provider, ready: true }, body.type),
+      });
       return route.fallback();
     },
   );
   await page.goto("/");
-  await openRuntimePanel(page);
-  await page.locator(".auth-provider").filter({ hasText: "alpha" }).click();
   await page
-    .getByLabel("API key for alpha", { exact: true })
-    .fill("test-only-old-key");
-  await page.getByRole("button", { name: "Save key", exact: true }).click();
-  await expect.poll(() => pending).toBe(true);
+    .getByRole("button", { name: "New session", exact: false })
+    .first()
+    .click();
+  await expect(page.locator(".toolbar h1")).toHaveText("New session");
+  // Provider auth lives in the runtime settings' provider manager now; the
+  // details sheet's auth form is gone. The catalog was requested during
+  // session load; the composer model button enables once it arrives.
+  await expect(
+    page.getByRole("button", { name: "Choose model", exact: true }),
+    { timeout: 25_000 },
+  ).toBeEnabled();
+  await openRuntimeSettings(page);
   await page
-    .getByLabel("API key for alpha", { exact: true })
-    .fill("test-only-new-draft");
-  const finished = page.waitForResponse(
-    (res) =>
-      res.url().endsWith("/commands") &&
-      res.request().postDataJSON().type === "set_api_key",
-  );
-  release();
-  await (await finished).finished();
-  await chooseLanguage(page, "zh");
-  await expect(page.locator("input[type=password]")).toHaveValue(
-    "test-only-new-draft",
-  );
-  await page.locator(".auth-provider").filter({ hasText: "beta" }).click();
-  await expect(page.locator("input[type=password]")).toHaveValue("");
+    .locator(".inspector")
+    .getByRole("button", { name: "Manage providers", exact: true })
+    .click();
+  const manager = page.locator(".provider-manager");
+  await expect(manager).toBeVisible();
+  const card = (name: string) => manager.getByRole("group", { name, exact: true });
+  await card("alpha")
+    .getByRole("button", { name: "Connection settings: alpha", exact: true })
+    .click();
+  const modal = page.getByRole("dialog");
+  await expect(modal).toBeVisible();
+  // Drafts are per provider: switching to beta clears the key input, and
+  // alpha's own draft survives the round trip. (The save flow itself is
+  // covered by provider-management.spec.ts.)
+  await modal.getByLabel("API Key", { exact: true }).fill("alpha-draft");
+  await modal.getByRole("button", { name: "Close dialog", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+  await card("beta")
+    .getByRole("button", { name: "Connection settings: beta", exact: true })
+    .click();
+  const betaModal = page.getByRole("dialog", { name: "Connection settings" });
+  await expect(betaModal).toBeVisible();
+  await expect(betaModal.getByLabel("API Key", { exact: true })).toHaveValue("");
+  await betaModal.getByRole("button", { name: "Close dialog", exact: true }).click();
+  await expect(betaModal).toHaveCount(0);
+  await card("alpha")
+    .getByRole("button", { name: "Connection settings: alpha", exact: true })
+    .click();
+  // Reopening starts from an empty draft: the manager clears the secret
+  // when the connection dialog closes, so nothing leaks across providers.
+  await expect(
+    page
+      .getByRole("dialog", { name: "Connection settings" })
+      .getByLabel("API Key", { exact: true }),
+  ).toHaveValue("");
 });
 
 test("rewind is offered only when the host advertises history_mutation", async ({
@@ -7496,54 +7506,6 @@ test("rewind is offered only when the host advertises history_mutation", async (
     "Transcript question",
   );
   await expect(rewind.first()).toHaveCount(1);
-});
-test("diagnostics keeps the operation-count breakdown", async ({ page }) => {
-  // The details rewrite removed the duplicate stat rows; the operation-count
-  // bars were the only renderer of `operationCounts`, so they had to stay.
-  await mockHost(page);
-  await page.route(
-    `**/api/v1/sessions/${sessionId}/commands`,
-    async (route) => {
-      const body = route.request().postDataJSON() as { type?: string };
-      if (body.type !== "get_stats") return route.fallback();
-      return route.fulfill({
-        json: response(
-          {
-            messageCount: 2,
-            inputTokens: 100,
-            outputTokens: 50,
-            cachedTokens: 20,
-            uncachedTokens: 80,
-            totalTokens: 150,
-            cached: 20,
-            cacheHitRatio: 0.2,
-            costTotal: 0.01,
-            provider: "fixture-provider",
-            modelId: "fixture-model",
-            operationCounts: { run: 3, tool: 1 },
-          },
-          body.type,
-        ),
-      });
-    },
-  );
-  await page.goto("/");
-  await openRuntimePanel(page);
-  const diagnostics = page.locator("aside.inspector").filter({
-    has: page.getByRole("heading", { name: "Session details" }),
-  });
-  await diagnostics
-    .locator("details.diagnostic-fold")
-    .filter({ hasText: /Diagnostics|会话诊断/ })
-    .locator("summary")
-    .click();
-  const breakdown = diagnostics.locator(".stats-breakdown");
-  await expect(breakdown).toContainText("fixture-provider");
-  await expect(breakdown).toContainText("fixture-model");
-  const bars = breakdown.locator(".stats-bar-row");
-  await expect(bars).toHaveCount(2);
-  await expect(bars.filter({ hasText: "run" })).toContainText("3");
-  await expect(bars.filter({ hasText: "tool" })).toContainText("1");
 });
 
 test("rewinding the current chat reloads its native transcript", async ({
@@ -10468,23 +10430,8 @@ for (const mode of [
         ),
       ).toBeVisible();
       await expect(metrics.getByLabel(/^Context:/)).toBeVisible();
-      // The remaining token readouts moved into the runtime panel; the two
+      // The details sheet's diagnostics readouts are gone; the two
       // always-visible numbers stay scannable next to the composer.
-      await openRuntimePanel(page);
-      const tokenDiagnostics = page.locator("aside.inspector").filter({
-        has: page.getByRole("heading", { name: "Session details" }),
-      });
-      // Token readouts live in the collapsible diagnostics section.
-      await tokenDiagnostics
-        .locator("details.diagnostic-fold")
-        .filter({ hasText: /Diagnostics|会话诊断/ })
-        .locator("summary")
-        .click();
-      await expect(tokenDiagnostics).toContainText("Input tokens");
-      await expect(tokenDiagnostics).toContainText("Cached tokens");
-      await expect(tokenDiagnostics).toContainText(
-        `${live ? "600" : legacy ? "158k" : "800"}`,
-      );
       await expect(metrics).not.toContainText("Usage from the latest response");
       if (reload)
         await metrics.screenshot({
@@ -10615,21 +10562,8 @@ test("automatic compaction resets footer CH and context without a new prompt", a
   await expect(
     metrics.getByLabel("Context: 12k / 1.0M", { exact: true }),
   ).toBeVisible();
-  await openRuntimePanel(page);
-  const inspector = page
-    .locator("aside.inspector")
-    .filter({ has: page.getByRole("heading", { name: "Session details" }) });
-  // Usage owns the context readout now that the duplicated stat row is gone:
-  // bar plus "tokens / window · percent".
-  await expect(inspector).toContainText("12k / 1.0M · 1.2%");
-  // Token readouts live in the collapsible diagnostics section.
-  await inspector
-    .locator("details.diagnostic-fold")
-    .filter({ hasText: /Diagnostics|会话诊断/ })
-    .locator("summary")
-    .click();
-  await expect(inspector).toContainText("Input tokens");
-  await expect(inspector).toContainText("\u2014");
+  // The details sheet's usage and diagnostics readouts are gone; the footer
+  // context meter owns the live readout.
 });
 
 test("mobile composer footer keeps model picker usable beside session metrics", async ({

@@ -29,6 +29,7 @@ const copy = {
     notReady: "Not locally ready",
     unknown: "Not reported",
     oauth: "OAuth is managed on the node; no login is reported.",
+    oauthSignIn: "Sign in with OAuth",
     current: "Current model",
     use: "Use model",
     useLabel: "Use model: ",
@@ -122,6 +123,7 @@ const copy = {
     notReady: "本机未就绪",
     unknown: "未报告",
     oauth: "OAuth 由节点端管理，当前未报告为已登录。",
+    oauthSignIn: "通过 OAuth 登录",
     current: "当前模型",
     use: "使用模型",
     useLabel: "使用模型：",
@@ -222,6 +224,8 @@ export interface ProviderManagerProps {
   onChange: (state: RuntimeState) => void;
   onBack: () => void;
   onModelSelected: ModelSelected;
+  /** Starts the browser-side OAuth flow for a provider. Absent on hosts without `oauth`. */
+  onOAuth?: (provider: string) => void;
 }
 
 export function ProviderManager({
@@ -233,6 +237,7 @@ export function ProviderManager({
   onChange,
   onBack,
   onModelSelected,
+  onOAuth,
 }: ProviderManagerProps) {
   const t = copy[language];
   const id = useId();
@@ -988,7 +993,21 @@ export function ProviderManager({
                 </div>
               </dl>
               {credential?.oauthAvailable && !credential.oauth && (
-                <p className="provider-manager-note">{t.oauth}</p>
+                <p className="provider-manager-note">
+                  {t.oauth}
+                  {onOAuth && supported.has("oauth") && (
+                    <>
+                      {" "}
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => onOAuth(name)}
+                      >
+                        {t.oauthSignIn}
+                      </button>
+                    </>
+                  )}
+                </p>
               )}
               <h4>{t.models}</h4>
               {available.length === 0 && (
