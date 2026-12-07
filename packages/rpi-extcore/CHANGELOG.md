@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.24](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.23...rpi-extcore-v0.2.24) - 2026-12-07
+
+### Added
+
+- *(web)* re-edit the newest prompt by rewinding and re-sending it ([#379](https://github.com/pi-rust/rpi-extension/pull/379))
+
+### Fixed
+
+- *(web)* refresh interaction time when restoring archived chats
+- *(web)* chunk bulk session metadata below the service ceiling
+
+### Other
+
+- Merge pull request #374 from pi-rust/fix/web-restore-refreshes-interaction
+- Merge pull request #365 from pi-rust/fix/web-auto-archive-bulk-chunk
+
 ## [0.2.23](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.22...rpi-extcore-v0.2.23) - 2026-12-05
 
 ### Fixed

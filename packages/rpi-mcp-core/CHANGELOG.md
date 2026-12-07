@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-core-v0.1.5...rpi-mcp-core-v0.1.6) - 2026-12-07
+
+### Fixed
+
+- *(mcp)* omit absent notification params ([#400](https://github.com/pi-rust/rpi-extension/pull/400))
+
 ## [0.1.5](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-core-v0.1.4...rpi-mcp-core-v0.1.5) - 2026-12-04
 
 ### Other
