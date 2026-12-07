@@ -263,12 +263,11 @@ fn serve(
             }
             return;
         }
-        let status =
-            if method == "notifications/initialized" && matches!(mode, Mode::BadNotification) {
-                200
-            } else {
-                202
-            };
+        let status = match (method, request.body.get("params")) {
+            ("notifications/initialized", Some(params)) if !params.is_object() => 400,
+            ("notifications/initialized", _) if matches!(mode, Mode::BadNotification) => 200,
+            _ => 202,
+        };
         reply(&mut stream, status, "application/json", "", b"", false);
         return;
     }
