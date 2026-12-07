@@ -511,6 +511,7 @@ test("an explicit model choice clears the restore-failure banner", async ({
 }) => {
   await start(page);
   await choose(page);
+  await expect.poll(() => stored(page)).toHaveLength(2);
   host.resetHost();
   host.failNext = true;
   await page.reload();
@@ -522,6 +523,54 @@ test("an explicit model choice clears the restore-failure banner", async ({
   await choose(page);
   await expect.poll(() => host.states.old.modelId).toBe("special");
   await expect(banner).toHaveCount(0);
+});
+
+test("the mobile restore-failure banner stays dismissed without tab storage", async ({
+  page,
+  host,
+}) => {
+  await start(page);
+  await choose(page);
+  await expect.poll(() => stored(page)).toHaveLength(2);
+  const preferences = await stored(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  host.resetHost();
+  host.failNext = true;
+  await page.reload();
+
+  const banner = page.getByRole("alert").filter({
+    hasText: "Could not restore this session",
+  });
+  await expect(
+    banner.getByRole("button", { name: "Runtime settings" }),
+  ).toBeVisible();
+  await banner.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(banner).toHaveCount(0);
+  expect(await stored(page)).toEqual(preferences);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+
+  await page.evaluate(() => sessionStorage.clear());
+  host.resetHost();
+  host.failNext = true;
+  await page.reload();
+  await expect.poll(() => host.writes("old").map((call) => call.type)).toEqual([
+    "set_model",
+  ]);
+  await expect(page.getByRole("textbox", { name: /Send a prompt/ })).toBeEnabled();
+  await expect(banner).toHaveCount(0);
+
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith("rpi-web-session-runtime:")) continue;
+      const choice = JSON.parse(localStorage.getItem(key)!);
+      localStorage.setItem(key, JSON.stringify({ ...choice, modelId: "another-model" }));
+    }
+  });
+  host.failNext = true;
+  await page.reload();
+  await expect(banner).toContainText("another-model");
 });
 
 /**

@@ -1726,8 +1726,8 @@ export default function App() {
   // Runtime failures are notifications, not modal state: the user must be able
   // to acknowledge a preference that cannot be applied to a freshly-created
   // session and keep chatting with the native default.
-  const dismissRuntimeFailure = (
-    clear: React.Dispatch<React.SetStateAction<Record<string, string>>>,
+  const dismissRuntimeFailure = <T,>(
+    clear: React.Dispatch<React.SetStateAction<Record<string, T>>>,
     session: string,
   ) => {
     clear((previous) => {
@@ -1886,6 +1886,52 @@ export default function App() {
   const [sessionRuntimeFailures, setSessionRuntimeFailures] = useState<
     Record<string, SessionRuntimeChoice>
   >({});
+  const dismissedSessionRuntimeFailures = useRef(new Map<string, string>());
+  const runtimeFailureKey = (session: string) =>
+    `rpi-web-dismissed-runtime-failure:${session}`;
+  const runtimeFailureValue = (failure: SessionRuntimeChoice) =>
+    JSON.stringify([failure.provider, failure.modelId, failure.thinkingLevel]);
+  function dismissSessionRuntimeFailure(
+    session: string,
+    failure: SessionRuntimeChoice,
+  ) {
+    const value = runtimeFailureValue(failure);
+    dismissedSessionRuntimeFailures.current.set(session, value);
+    try {
+      localStorage.setItem(runtimeFailureKey(session), value);
+    } catch {
+      // The dismissal still applies in this tab when storage is unavailable.
+    }
+    dismissRuntimeFailure(setSessionRuntimeFailures, session);
+  }
+  function isSessionRuntimeFailureDismissed(
+    session: string,
+    failure: SessionRuntimeChoice,
+  ) {
+    const remembered = dismissedSessionRuntimeFailures.current.get(session);
+    const value = runtimeFailureValue(failure);
+    if (remembered !== undefined) return remembered === value;
+    const key = runtimeFailureKey(session);
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved !== null) return saved === value;
+    } catch {
+      // Check the previous tab-scoped record if browser storage is blocked.
+    }
+    try {
+      if (sessionStorage.getItem(key) !== value) return false;
+    } catch {
+      return false;
+    }
+    // Preserve dismissals made in the preview before they became browser-wide.
+    dismissedSessionRuntimeFailures.current.set(session, value);
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // The tab-scoped record still applies if the migration cannot be saved.
+    }
+    return true;
+  }
   const rememberSessionRuntime = (
     session: string,
     choice: SessionRuntimeChoice,
@@ -1959,7 +2005,10 @@ export default function App() {
           failures.thinkingLevel = remembered.thinkingLevel;
         }
       }
-      if (Object.keys(failures).length)
+      if (
+        Object.keys(failures).length &&
+        !isSessionRuntimeFailureDismissed(session, failures)
+      )
         setSessionRuntimeFailures((previous) => ({
           ...previous,
           [session]: failures,
@@ -7521,6 +7570,19 @@ export default function App() {
               }}
             >
               {language === "zh" ? "运行时设置" : "Runtime settings"}
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={t("dismiss")}
+              onClick={() =>
+                dismissSessionRuntimeFailure(
+                  sessionId,
+                  sessionRuntimeFailures[sessionId],
+                )
+              }
+            >
+              <X size={14} aria-hidden="true" />
             </button>
           </div>
         )}
