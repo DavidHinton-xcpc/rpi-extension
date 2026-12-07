@@ -2,6 +2,36 @@
 
 ## [Unreleased]
 
+## [0.1.116](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.115...rpi-web-v0.1.116) - 2026-12-07
+
+### Added
+
+- *(web)* add message search entry to the top toolbar ([#397](https://github.com/pi-rust/rpi-extension/pull/397))
+- *(web)* re-edit the newest prompt by rewinding and re-sending it ([#379](https://github.com/pi-rust/rpi-extension/pull/379))
+- *(web)* set the default model and thinking level for new sessions in Runtime settings ([#386](https://github.com/pi-rust/rpi-extension/pull/386))
+- *(web)* session action menus in chat search ([#383](https://github.com/pi-rust/rpi-extension/pull/383))
+
+### Fixed
+
+- *(web)* restore provider manager entry in the details sheet ([#398](https://github.com/pi-rust/rpi-extension/pull/398))
+- *(web)* unify ask cards into single-page, enter-to-send dialogs ([#396](https://github.com/pi-rust/rpi-extension/pull/396))
+- *(web)* session details sheet keeps only resources and instruction files ([#395](https://github.com/pi-rust/rpi-extension/pull/395))
+- *(web)* remove redundant composer project context ([#390](https://github.com/pi-rust/rpi-extension/pull/390))
+- *(web)* remember dismissed session runtime restore warnings ([#393](https://github.com/pi-rust/rpi-extension/pull/393))
+- *(web)* dock prompt-edit badge above the composer ([#389](https://github.com/pi-rust/rpi-extension/pull/389))
+- *(web)* keep the composer thinking-level picker between 768 and 1199px ([#388](https://github.com/pi-rust/rpi-extension/pull/388))
+- *(web)* dock live questions above the composer instead of covering the window ([#385](https://github.com/pi-rust/rpi-extension/pull/385))
+- *(web)* render plan-mode and orchestrator plans as structured cards ([#381](https://github.com/pi-rust/rpi-extension/pull/381))
+- *(web)* keep sidebar row menus inside the viewport
+- *(web)* refresh interaction time when restoring archived chats
+- *(web)* chunk bulk session metadata below the service ceiling
+
+### Other
+
+- Merge pull request #376 from pi-rust/fix/web-session-menu-viewport
+- Merge pull request #374 from pi-rust/fix/web-restore-refreshes-interaction
+- Merge pull request #365 from pi-rust/fix/web-auto-archive-bulk-chunk
+
 ### Added
 
 - *(web)* live `ask_user` and permission questions now cover the composer's own box instead of stacking above it or hiding it behind a full-window sheet: the transcript, sidebar and drafts stay where the user left them, the answer field appears where the user already types, and the card has no pager

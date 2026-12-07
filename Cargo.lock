@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-a2a"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -2607,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-acp"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "rpi-extcore",
  "rpi-plugin-sdk",
@@ -2664,7 +2664,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-ask-user"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "jsonschema",
  "rpi-plugin-sdk",
@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-extcore"
-version = "0.2.23"
+version = "0.2.24"
 dependencies = [
  "base64 0.22.1",
  "fs2",
@@ -2781,7 +2781,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-http"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "rpi-httpcore",
  "rpi-plugin-sdk",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-httpcore"
-version = "0.1.31"
+version = "0.1.32"
 dependencies = [
  "axum",
  "futures-util",
@@ -2847,7 +2847,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mcp-adapter"
-version = "0.2.16"
+version = "0.2.17"
 dependencies = [
  "rpi-abi-test-support",
  "rpi-mcp-core",
@@ -2857,7 +2857,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mcp-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "fs2",
  "glob",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mcp-server"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "axum",
  "futures-util",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mess"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -3172,7 +3172,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-web"
-version = "0.1.115"
+version = "0.1.116"
 dependencies = [
  "axum",
  "rpi-httpcore",

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.14](https://github.com/pi-rust/rpi-extension/compare/rpi-ask-user-v0.1.13...rpi-ask-user-v0.1.14) - 2026-12-07
+
+### Fixed
+
+- *(web)* unify ask cards into single-page, enter-to-send dialogs ([#396](https://github.com/pi-rust/rpi-extension/pull/396))
+
 ### Changed
 
 - *(tools)* cap option lists at 5 for single choice and 6 for `allowMultiple`, so a question card fits on one page instead of needing a pager; larger lists now fail with an explicit error
