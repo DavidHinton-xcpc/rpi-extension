@@ -85,7 +85,7 @@ async fn idle_close(
             return Ok(());
         }
         // The host has confirmed child exit, not merely accepted stop.
-        state.sessions.write().await.remove(id);
+        state.remove_live_session(id).await;
         state.session_activity.write().await.remove(id);
     }
     Ok(())

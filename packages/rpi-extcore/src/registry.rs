@@ -5,7 +5,8 @@
 //! session can be reopened with `--session-id`.
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionPreferences {
@@ -65,6 +66,7 @@ struct RegistryFile {
 #[derive(Debug)]
 pub struct Registry {
     path: PathBuf,
+    changes: Arc<watch::Sender<()>>,
     entries: Vec<RegistryEntry>,
     attached: HashSet<String>,
     preferences: HashMap<String, SessionPreferences>,
@@ -114,6 +116,7 @@ impl Registry {
         }
         Ok(Self {
             path,
+            changes: Arc::new(watch::channel(()).0),
             entries: data.sessions,
             attached: HashSet::new(),
             preferences: data.preferences,
@@ -121,6 +124,10 @@ impl Registry {
             deletions: data.deletions,
             pending_turn_ends: HashMap::new(),
         })
+    }
+
+    pub(crate) fn change_sender(&self) -> Arc<watch::Sender<()>> {
+        self.changes.clone()
     }
 
     pub fn deletion(&self, id: &str) -> Option<&crate::deletion::DeletionPlan> {
@@ -254,6 +261,7 @@ impl Registry {
             self.touch_updated_at(id, unix_ms());
         }
         if self.attached.contains(id) {
+            self.changes.send_replace(());
             return Ok(result);
         }
         if let Err(error) = self.save_result() {
@@ -297,6 +305,9 @@ impl Registry {
             results.push(value);
         }
         if ids.iter().all(|id| self.attached.contains(id)) {
+            if !results.is_empty() {
+                self.changes.send_replace(());
+            }
             return Ok(results);
         }
         if let Err(error) = self.save_result() {
@@ -363,6 +374,7 @@ impl Registry {
             }
         };
         if attached {
+            self.changes.send_replace(());
             return Ok(());
         }
         if let Err(error) = self.save_result() {
@@ -475,6 +487,8 @@ impl Registry {
                 }
                 return Err(error);
             }
+        } else if !changes.is_empty() {
+            self.changes.send_replace(());
         }
         if !self.pending_turn_ends.is_empty() {
             for (index, _) in &changes {
@@ -534,6 +548,7 @@ impl Registry {
         entry.updated_at = unix_ms();
         // Area entries are excluded from the serialized registry.
         if self.attached.contains(session_id) {
+            self.changes.send_replace(());
             return Ok(true);
         }
         if let Err(error) = self.save_result() {
@@ -567,7 +582,9 @@ impl Registry {
         if raw.len() > MAX_REGISTRY_BYTES {
             return Err("session registry exceeds byte budget".into());
         }
-        atomic_write_registry(&self.path, raw.as_bytes(), |_| Ok(())).map_err(|e| e.to_string())
+        atomic_write_registry(&self.path, raw.as_bytes(), |_| Ok(())).map_err(|e| e.to_string())?;
+        self.changes.send_replace(());
+        Ok(())
     }
 }
 

@@ -50,7 +50,7 @@ use std::{
 };
 use tokio::{
     process::Command,
-    sync::{Mutex, RwLock},
+    sync::{watch, Mutex, RwLock},
 };
 
 const PROJECT_WORKTREE_CONCURRENCY: usize = 8;
@@ -264,6 +264,7 @@ pub struct Service {
     session_activity: Arc<RwLock<HashMap<String, Instant>>>,
     session_lifecycle: Arc<Mutex<()>>,
     registry: Arc<RwLock<Registry>>,
+    session_changes: Arc<watch::Sender<()>>,
     /// Live host instances with a settlement watcher already attached. A
     /// reopened session uses a new host and must get its own watcher.
     turn_end_watchers: Arc<std::sync::Mutex<HashMap<usize, TurnEndWatcher>>>,
@@ -394,6 +395,7 @@ impl Service {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             session_activity: Arc::new(RwLock::new(HashMap::new())),
             session_lifecycle: Arc::new(Mutex::new(())),
+            session_changes: registry.change_sender(),
             registry: Arc::new(RwLock::new(registry)),
             turn_end_watchers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             owner: std::sync::OnceLock::new(),
@@ -553,11 +555,7 @@ impl Service {
             session.shutdown().await;
             return Err((ReplyKind::HostUnavailable, error));
         }
-        let previous = self
-            .sessions
-            .write()
-            .await
-            .insert(id.clone(), session.clone());
+        let previous = self.insert_live_session(&id, session.clone()).await;
         if let Some(previous) = previous {
             previous.shutdown().await;
         }
@@ -568,6 +566,44 @@ impl Service {
 
     pub async fn live_session(&self, id: &str) -> Option<Arc<HostSession>> {
         self.sessions.read().await.get(id).cloned()
+    }
+
+    /// Coalesced invalidations for the session list. Subscribe before the first read.
+    pub fn subscribe_session_changes(&self) -> watch::Receiver<()> {
+        self.session_changes.subscribe()
+    }
+
+    /// Subscribe to one live host's queue changes before reading its queue.
+    /// The receiver closes on retirement or replacement. A new host needs a new subscription.
+    pub async fn subscribe_queue_changes(&self, id: &str) -> Option<watch::Receiver<()>> {
+        self.sessions
+            .read()
+            .await
+            .get(id)?
+            .subscribe_queue_changes()
+    }
+
+    async fn insert_live_session(
+        &self,
+        id: &str,
+        host: Arc<HostSession>,
+    ) -> Option<Arc<HostSession>> {
+        let mut sessions = self.sessions.write().await;
+        host.attach_session_changes(&self.session_changes);
+        let previous = sessions.insert(id.to_owned(), host.clone());
+        if let Some(old) = previous.as_ref().filter(|old| !Arc::ptr_eq(old, &host)) {
+            old.detach_session_changes();
+        }
+        self.session_changes.send_replace(());
+        previous
+    }
+
+    async fn remove_live_session(&self, id: &str) {
+        let mut sessions = self.sessions.write().await;
+        if let Some(host) = sessions.remove(id) {
+            host.detach_session_changes();
+            self.session_changes.send_replace(());
+        }
     }
 
     /// Persist the host's latest authoritative turn settlement without
@@ -1132,7 +1168,7 @@ async fn create_session_owned(
                 return error;
             }
             state.watch_turn_ends(&id, &session);
-            state.sessions.write().await.insert(id.clone(), session);
+            state.insert_live_session(&id, session).await;
             state.touch_session(&id).await;
             (
                 ReplyKind::Created,
@@ -1496,11 +1532,7 @@ async fn fork_session_owned(
         return error.into_reply();
     }
     state.watch_turn_ends(&actual_id, &session);
-    state
-        .sessions
-        .write()
-        .await
-        .insert(actual_id.clone(), session);
+    state.insert_live_session(&actual_id, session).await;
     state.touch_session(&actual_id).await;
     (
         ReplyKind::Created,
@@ -1579,7 +1611,7 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
         }
         match session.await_exit_confirmation().await {
             Ok(ExitConfirmation::Confirmed) => {
-                state.sessions.write().await.remove(&id);
+                state.remove_live_session(&id).await;
                 state.session_activity.write().await.remove(&id);
             }
             Ok(ExitConfirmation::LocalSocketDisconnected) => {
@@ -1654,7 +1686,7 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
                 return error;
             }
             state.watch_turn_ends(&id, &session);
-            state.sessions.write().await.insert(id.clone(), session);
+            state.insert_live_session(&id, session).await;
             state.touch_session(&id).await;
             (
                 ReplyKind::Success,
@@ -2267,7 +2299,7 @@ fn parse_host_version(stdout: &str) -> Option<String> {
 #[cfg(test)]
 impl Service {
     pub(crate) async fn test_register_host(&self, id: &str, host: Arc<HostSession>) {
-        self.sessions.write().await.insert(id.to_owned(), host);
+        self.insert_live_session(id, host).await;
     }
 }
 

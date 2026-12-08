@@ -673,7 +673,7 @@ impl Service {
             if let Some(host) = &host {
                 host.await_resource_exit().await?;
             }
-            self.sessions.write().await.remove(&id);
+            self.remove_live_session(&id).await;
             self.session_activity.write().await.remove(&id);
             let settings = record.settings.clone();
             let options = SessionOptions {
@@ -729,7 +729,7 @@ impl Service {
                 return Err(error);
             }
             self.watch_turn_ends(&id, &candidate);
-            self.sessions.write().await.insert(id.clone(), candidate);
+            self.insert_live_session(&id, candidate).await;
             self.touch_session(&id).await;
             Ok(())
         }
@@ -905,7 +905,7 @@ impl Service {
             let mut released = Vec::new();
             for (id, host, _) in selected {
                 host.await_resource_exit().await?;
-                owner.sessions.write().await.remove(&id);
+                owner.remove_live_session(&id).await;
                 released.push(id);
             }
             Ok(released)

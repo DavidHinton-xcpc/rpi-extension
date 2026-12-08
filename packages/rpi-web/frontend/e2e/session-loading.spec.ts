@@ -4,6 +4,7 @@ import {
   type Page,
   type Request,
   type Route,
+  type WebSocketRoute,
 } from "@playwright/test";
 
 // All API traffic, including command POSTs, terminates here. No prompt, model,
@@ -96,6 +97,12 @@ const question = {
 class MockHost {
   calls: Call[] = [];
   unexpected: string[] = [];
+  sessionWebSocket?: boolean;
+  sessionPush?: boolean;
+  listReads = 0;
+  sessionReads = 0;
+  idleTimeoutSeconds?: number;
+  queueItems: Json[] = [];
   snapshots: Record<string, Json> = { [A]: snapshot(A), [B]: snapshot(B) };
   snapshotFailure: Reply | undefined;
   offline = new Set<string>();
@@ -200,6 +207,9 @@ class MockHost {
         return route.fulfill({
           json: {
             protocol: "rpi",
+            sessionWebSocket: this.sessionWebSocket,
+            sessionPush: this.sessionPush,
+            sessionIdleTimeoutSeconds: this.idleTimeoutSeconds,
             supportedCommands: this.commands,
             supportedActions: [
               "projects",
@@ -232,13 +242,17 @@ class MockHost {
           version: 1, success: true, operation: "list", scope: url.searchParams.get("scope"),
           data: { outcome: "observed", resources: [], diagnostics: [] },
         } });
-      if (path === "/api/v1/sessions" && request.method() === "GET")
+      if (path === "/api/v1/sessions" && request.method() === "GET") {
+        this.listReads++;
         return route.fulfill({ json: { sessions: [session(A), session(B)] } });
+      }
       // The client probes this before treating a closed event stream as a
       // retired host, so a live session must answer `ready` here.
       const single = path.match(/^\/api\/v1\/sessions\/([^/]+)$/);
-      if (single && request.method() === "GET")
+      if (single && request.method() === "GET") {
+        this.sessionReads++;
         return route.fulfill({ json: session(single[1]) });
+      }
 
       const match = path.match(
         /^\/api\/v1\/sessions\/([^/]+)\/(open|preview|snapshot|commands|events|run-timings\/query)$/,
@@ -302,7 +316,7 @@ class MockHost {
         } else {
           const data: Record<string, unknown> = {
             get_state: this.states[id],
-            get_queue: { items: [], count: 0 },
+            get_queue: { items: this.queueItems, count: this.queueItems.length },
             get_stats: {
               messageCount: 1,
               totalTokens: 100,
@@ -803,6 +817,321 @@ test("held live SSE makes the session busy before metadata and stale idle state 
   await hydrated(page, host);
   await expect(abort(page)).toBeEnabled();
   await expect(rows(page)).toHaveText(`History ${A}`);
+});
+
+const socketPattern = /\/api\/v1\/sessions\/[^/]+\/socket\?/;
+const epoch = "e8087791-c260-4b81-9135-062479320967";
+
+function socketFrame(socket: WebSocketRoute, data: Json, id?: number) {
+  socket.send(JSON.stringify({ event: data.type, id, data }));
+}
+
+function liveMessage(content: string) {
+  return { type: "message_start", message: { role: "user", content } };
+}
+
+test("the push connection replaces the session list and active queue timers", async ({
+  page,
+  host,
+}) => {
+  host.sessionWebSocket = true;
+  host.sessionPush = true;
+  host.idleTimeoutSeconds = 6;
+  host.snapshots[A] = snapshot(A, { status: "running", eventEpoch: epoch });
+  const now = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now);
+  const connected = deferred<WebSocketRoute>();
+  await page.routeWebSocket(socketPattern, (socket) => connected.release(socket));
+  await start(page, host);
+  const socket = await connected.promise;
+  await hydrated(page, host);
+  await expect(page.locator(".working-indicator")).toBeVisible();
+  expect(Object.fromEntries(new URL(socket.url()).searchParams)).toEqual({
+    after: "10",
+    eventEpoch: epoch,
+    push: "1",
+  });
+  const reads = () => ({ list: host.listReads, queue: host.count(A, "get_queue") });
+  const initial = reads();
+  await page.clock.runFor(20_000);
+  expect(reads()).toEqual(initial);
+  expect(host.sessionReads).toBe(0);
+
+  host.queueItems = [{ entryId: "new-item", text: "Queued on a second device", queue: "followUp", status: "queued" }];
+  for (let index = 0; index < 4; index++) {
+    socketFrame(socket, { type: "sessions_changed" });
+    socketFrame(socket, { type: "queue_changed" });
+  }
+  socketFrame(socket, liveMessage("Live after notification"), 11);
+  await expect(rows(page)).toHaveText([`History ${A}`, "Live after notification"]);
+  await page.clock.runFor(50);
+  const refreshed = { list: initial.list + 1, queue: initial.queue + 1 };
+  await expect.poll(reads).toEqual(refreshed);
+  const queued = page.locator(".composer-queue-item").filter({ hasText: "Queued on a second device" });
+  await expect(queued).toBeVisible();
+  await page.clock.runFor(20_000);
+  expect(reads()).toEqual(refreshed);
+
+  await socket.close({ code: 1011 });
+  await received(host, A, "events");
+  const sse = host.calls.find((call) => call.kind === "events")!;
+  expect(Object.fromEntries(sse.url.searchParams)).toEqual({
+    after: "11",
+    eventEpoch: epoch,
+    push: "1",
+  });
+  host.queueItems = [];
+  host.emit(A, [
+    { seq: 12, event: liveMessage("Replayed over SSE") },
+    { seq: 12, event: { type: "queue_changed" } },
+  ]);
+  await expect(rows(page)).toHaveText([`History ${A}`, "Live after notification", "Replayed over SSE"]);
+  await page.clock.runFor(50);
+  await expect(queued).toHaveCount(0);
+  await expect.poll(reads).toEqual({ ...refreshed, queue: refreshed.queue + 1 });
+});
+
+test("session list keeps receiving push after the selected host closes", async ({
+  page,
+  host,
+}) => {
+  host.sessionWebSocket = true;
+  host.sessionPush = true;
+  const now = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now);
+  const selected = deferred<WebSocketRoute>();
+  const inventory = deferred<WebSocketRoute>();
+  await page.routeWebSocket(socketPattern, (socket) => selected.release(socket));
+  await page.routeWebSocket(/\/api\/v1\/live\/socket\?/, (socket) => inventory.release(socket));
+  await start(page, host);
+  const socket = await selected.promise;
+  await hydrated(page, host);
+  await expect(rows(page)).toHaveText([`History ${A}`]);
+  socketFrame(socket, { type: "host_closed" }, 11);
+  const live = await inventory.promise;
+  expect(new URL(live.url()).search).toBe("?push=1");
+  const before = host.listReads;
+  socketFrame(live, { type: "sessions_changed" });
+  await expect.poll(async () => {
+    await page.clock.runFor(50);
+    return host.listReads;
+  }).toBe(before + 1);
+  await page.clock.runFor(10_000);
+  expect(host.listReads).toBe(before + 1);
+  expect(host.count(A, "get_queue")).toBe(0);
+  await expect(rows(page)).toHaveText([`History ${A}`]);
+});
+
+test("a failed list or queue read retries without another push", async ({
+  page,
+  host,
+}) => {
+  host.sessionWebSocket = true;
+  host.sessionPush = true;
+  host.snapshots[A] = snapshot(A, { status: "running", eventEpoch: epoch });
+  const now = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now);
+  const connected = deferred<WebSocketRoute>();
+  await page.routeWebSocket(socketPattern, (socket) => connected.release(socket));
+  await start(page, host);
+  const socket = await connected.promise;
+  await hydrated(page, host);
+
+  host.queueItems = [
+    { entryId: "queued-item", text: "Will be delivered", queue: "followUp", status: "queued" },
+  ];
+  socketFrame(socket, { type: "queue_changed" });
+  await expect.poll(async () => {
+    await page.clock.runFor(50);
+    return host.count(A, "get_queue");
+  }).toBe(1);
+  const item = page.locator(".composer-queue-item").filter({ hasText: "Will be delivered" });
+  await expect(item).toBeVisible();
+  host.queueItems = [];
+
+  let listAttempts = 0;
+  const listBefore = host.listReads;
+  await page.route((url) => url.pathname === "/api/v1/sessions", (route) => {
+    listAttempts++;
+    if (listAttempts === 1)
+      return route.fulfill({ status: 503, json: { error: "temporary list failure" } });
+    return route.fallback();
+  });
+  const queueFailure = host.hold(A, "get_queue", 2, {
+    status: 503,
+    json: { error: "temporary queue failure" },
+  });
+  socketFrame(socket, { type: "sessions_changed" });
+  socketFrame(socket, { type: "queue_changed" });
+  await expect.poll(async () => {
+    await page.clock.runFor(50);
+    return host.count(A, "get_queue");
+  }).toBe(2);
+  queueFailure.release();
+  await queueFailure.finished.promise;
+
+  await expect.poll(async () => {
+    await page.clock.runFor(250);
+    return { list: host.listReads, queue: host.count(A, "get_queue") };
+  }).toEqual({ list: listBefore + 1, queue: 3 });
+  await expect(item).toHaveCount(0);
+  await page.clock.runFor(20_000);
+  expect(listAttempts).toBe(2);
+  expect(host.count(A, "get_queue")).toBe(3);
+
+  const failedReads = [4, 5, 6].map((ordinal) => {
+    const failed = host.hold(A, "get_queue", ordinal, {
+      status: 503,
+      json: { error: "queue temporarily unavailable" },
+    });
+    failed.release();
+    return failed.finished.promise;
+  });
+  // Let the browser clock advance while each mocked HTTP response settles.
+  // The retry delay starts when the client handles the response.
+  await page.clock.resume();
+  socketFrame(socket, { type: "queue_changed" });
+  await expect.poll(() => host.count(A, "get_queue"), { timeout: 10_000 }).toBe(6);
+  await Promise.all(failedReads);
+  await page.clock.runFor(20_000);
+  expect(host.count(A, "get_queue")).toBe(6);
+});
+
+test("a revoked inventory stream returns to the login screen", async ({
+  page,
+  host,
+}) => {
+  host.sessionWebSocket = true;
+  host.sessionPush = true;
+  const selected = deferred<WebSocketRoute>();
+  const inventory = deferred<WebSocketRoute>();
+  let revoked = false;
+  let authReads = 0;
+  await page.routeWebSocket(socketPattern, (socket) => selected.release(socket));
+  await page.routeWebSocket(/\/api\/v1\/live\/socket\?/, (socket) => inventory.release(socket));
+  await page.route("**/api/v1/auth", (route) => {
+    authReads++;
+    return route.fulfill({ json: { required: true, authenticated: !revoked } });
+  });
+  await page.route(/\/api\/v1\/live\/events\?/, (route) =>
+    route.fulfill({ status: 401, json: { error: "revoked" } }),
+  );
+  await start(page, host);
+  await hydrated(page, host);
+  socketFrame(await selected.promise, { type: "host_closed" }, 11);
+  const live = await inventory.promise;
+  const before = authReads;
+  revoked = true;
+  await live.close({ code: 4001 });
+
+  await expect(page.locator(".login-screen")).toBeVisible();
+  expect(authReads).toBe(before + 1);
+  await expect(rows(page)).toHaveCount(0);
+});
+
+test("session WebSocket falls back to SSE at the accepted cursor without duplicate rows", async ({
+  page,
+  host,
+}) => {
+  host.sessionWebSocket = true;
+  host.snapshots[A] = snapshot(A, { eventEpoch: epoch });
+  const connected = deferred<WebSocketRoute>();
+  await page.routeWebSocket(socketPattern, (socket) => connected.release(socket));
+  await start(page, host);
+  const socket = await connected.promise;
+  const url = new URL(socket.url());
+  expect(url.origin).toBe(new URL(page.url()).origin.replace(/^http/, "ws"));
+  expect(url.pathname).toBe(`/api/v1/sessions/${A}/socket`);
+  expect(Object.fromEntries(url.searchParams)).toEqual({ after: "10", eventEpoch: epoch });
+  expect(host.count(A, "events")).toBe(0);
+
+  socketFrame(socket, { type: "ready" });
+  socketFrame(socket, liveMessage("Delivered over WebSocket"), 11);
+  socketFrame(socket, liveMessage("Duplicate WebSocket frame"), 11);
+  await expect(rows(page)).toHaveText([`History ${A}`, "Delivered over WebSocket"]);
+  await socket.close({ code: 1011 });
+
+  await received(host, A, "events");
+  const sse = host.calls.find((call) => call.kind === "events")!;
+  expect(Object.fromEntries(sse.url.searchParams)).toEqual({ after: "11", eventEpoch: epoch });
+  host.emit(A, [
+    { seq: 11, event: liveMessage("Duplicate SSE replay") },
+    { seq: 12, event: liveMessage("Delivered over SSE") },
+  ]);
+  await expect(rows(page)).toHaveText([
+    `History ${A}`,
+    "Delivered over WebSocket",
+    "Delivered over SSE",
+  ]);
+  expect(host.count(A, "open")).toBe(1);
+  expect(host.count(A, "snapshot")).toBe(1);
+});
+
+test("session WebSocket parks while hidden and resumes with replay, resync and navigation cleanup", async ({
+  page,
+  host,
+}) => {
+  host.sessionWebSocket = true;
+  host.snapshots[A] = snapshot(A, { eventEpoch: epoch });
+  const now = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now);
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  });
+  const visibility = (hidden: boolean) => page.evaluate((value) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  const sockets: Array<{ socket: WebSocketRoute; closed: boolean }> = [];
+  await page.routeWebSocket(socketPattern, (socket) => {
+    const connection = { socket, closed: false };
+    sockets.push(connection);
+    socket.onClose(() => { connection.closed = true; });
+  });
+  await start(page, host);
+  await expect.poll(() => sockets.length).toBe(1);
+  socketFrame(sockets[0].socket, liveMessage("Before parking"), 11);
+  await expect(rows(page)).toHaveText([`History ${A}`, "Before parking"]);
+
+  await visibility(true);
+  await page.clock.runFor(29_999);
+  expect(sockets[0].closed).toBe(false);
+  await page.clock.runFor(1);
+  await expect.poll(() => sockets[0].closed).toBe(true);
+  expect(sockets).toHaveLength(1);
+  expect(host.count(A, "events")).toBe(0);
+
+  await visibility(false);
+  await expect.poll(() => sockets.length).toBe(2);
+  const resumed = new URL(sockets[1].socket.url());
+  expect(Object.fromEntries(resumed.searchParams)).toEqual({ after: "11", eventEpoch: epoch });
+  socketFrame(sockets[1].socket, liveMessage("Duplicate after parking"), 11);
+  socketFrame(sockets[1].socket, liveMessage("Replayed after parking"), 12);
+  await expect(rows(page)).toHaveText([`History ${A}`, "Before parking", "Replayed after parking"]);
+
+  const nextEpoch = "96e440b9-fc0a-4edd-86dc-1160b427a4f1";
+  host.snapshots[A] = snapshot(A, { lastSeq: 3, eventEpoch: nextEpoch });
+  socketFrame(sockets[1].socket, { type: "resync_required" });
+  await expect.poll(() => sockets[1].closed).toBe(true);
+  await expect.poll(() => sockets.length).toBe(3);
+  const resynced = new URL(sockets[2].socket.url());
+  expect(Object.fromEntries(resynced.searchParams)).toEqual({ after: "3", eventEpoch: nextEpoch });
+  await expect(rows(page)).toHaveText([`History ${A}`]);
+
+  await select(page, B);
+  await expect.poll(() => sockets[2].closed).toBe(true);
+  await expect.poll(() => sockets.length).toBe(4);
+  expect(new URL(sockets[3].socket.url()).pathname).toBe(`/api/v1/sessions/${B}/socket`);
+  socketFrame(sockets[3].socket, { type: "resync_required", terminal: true });
+  await expect.poll(() => sockets[3].closed).toBe(true);
+  await expect(rows(page)).toHaveText([`History ${B}`]);
+  expect(host.count(A, "events")).toBe(0);
+  expect(host.count(B, "events")).toBe(0);
+  expect(host.count(B, "open")).toBe(1);
 });
 
 test("a running session keeps its composer labels across reload and SSE resync", async ({

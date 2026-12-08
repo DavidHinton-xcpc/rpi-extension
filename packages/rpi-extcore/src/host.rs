@@ -14,13 +14,13 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex as StdMutex, OnceLock,
+        Arc, Mutex as StdMutex, OnceLock, Weak,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    sync::{broadcast, mpsc, oneshot, Mutex, RwLock},
+    sync::{broadcast, mpsc, oneshot, watch, Mutex, RwLock},
 };
 
 async fn read_startup_frame(
@@ -450,6 +450,7 @@ struct HostRuntime {
     pending: Pending,
     state: Arc<RwLock<HostState>>,
     turn_end_observer: tokio::sync::watch::Receiver<TurnEndObservation>,
+    changes: Arc<HostChanges>,
     history: Arc<Mutex<ReplayHistory>>,
     seq: Arc<AtomicU64>,
     timings: StdMutex<Option<crate::timing::ToolTimings>>,
@@ -584,7 +585,57 @@ pub(crate) struct TurnEndObservation {
 }
 
 #[derive(Debug)]
+struct HostChanges {
+    sessions: StdMutex<Weak<watch::Sender<()>>>,
+    queue: StdMutex<Option<watch::Sender<()>>>,
+}
+
+impl Default for HostChanges {
+    fn default() -> Self {
+        Self {
+            sessions: StdMutex::new(Weak::new()),
+            queue: StdMutex::new(Some(watch::channel(()).0)),
+        }
+    }
+}
+
+impl HostChanges {
+    fn session_changed(&self) {
+        if let Some(changes) = self.sessions.lock().expect("session changes").upgrade() {
+            changes.send_replace(());
+        }
+    }
+
+    fn queue_changed(&self) {
+        if let Some(changes) = self.queue.lock().expect("queue changes").as_ref() {
+            changes.send_replace(());
+        }
+    }
+
+    fn close_queue(&self) {
+        self.queue.lock().expect("queue changes").take();
+    }
+
+    fn observe_response(&self, response: &Value) {
+        if response["success"] != true {
+            return;
+        }
+        let acknowledged = match response["command"].as_str() {
+            Some("queue_message" | "cancel_queued" | "clear_queue" | "abort") => true,
+            Some("prompt") => {
+                response["data"]["accepted"] == true || response["data"]["disposition"] == "queued"
+            }
+            _ => false,
+        };
+        if acknowledged {
+            self.queue_changed();
+        }
+    }
+}
+
+#[derive(Debug)]
 struct HostState {
+    changes: Arc<HostChanges>,
     live_message: crate::message::LiveMessageProjection,
     status: String,
     last_error: Option<String>,
@@ -1179,7 +1230,9 @@ impl HostSession {
         let created_at = now_ms();
         let (turn_end, turn_end_observer) =
             tokio::sync::watch::channel(TurnEndObservation::default());
+        let changes = Arc::new(HostChanges::default());
         let state = Arc::new(RwLock::new(HostState {
+            changes: changes.clone(),
             live_message: Default::default(),
             status: "ready".into(),
             last_error: None,
@@ -1201,6 +1254,7 @@ impl HostSession {
             pending: pending.clone(),
             state: state.clone(),
             turn_end_observer,
+            changes,
             history: history.clone(),
             seq: seq.clone(),
             timings: StdMutex::new(Some(timings)),
@@ -1368,6 +1422,10 @@ impl HostSession {
                         )
                         .await;
                     }
+                    // Correlation may already be gone if the caller timed out or
+                    // disconnected. Native's acknowledgement still proves the
+                    // operation reached the host.
+                    runtime.changes.observe_response(&value);
                     let key = value.get("id").and_then(Value::as_str).unwrap_or_default();
                     if let Some(reply) =
                         pending_reader.lock().expect("pending requests").remove(key)
@@ -1621,6 +1679,7 @@ impl HostSession {
         let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
         let (raw_events, _) = broadcast::channel(capacity);
         let execution = ExecutionAdmission::from_ready(&ready);
+        let changes = Arc::new(HostChanges::default());
         let (turn_end, turn_end_observer) =
             tokio::sync::watch::channel(TurnEndObservation::default());
         let session = Arc::new(Self {
@@ -1649,6 +1708,7 @@ impl HostSession {
                 events: broadcast::channel(capacity).0,
                 pending,
                 state: Arc::new(RwLock::new(HostState {
+                    changes: changes.clone(),
                     live_message: Default::default(),
                     status: "ready".into(),
                     last_error: None,
@@ -1662,6 +1722,7 @@ impl HostSession {
                     last_seq: 0,
                 })),
                 turn_end_observer,
+                changes,
                 history: Arc::new(Mutex::new(ReplayHistory::default())),
                 seq: Arc::new(AtomicU64::new(0)),
                 timings: StdMutex::new(None),
@@ -1837,6 +1898,7 @@ impl HostSession {
         }
         state.title = Some(title.to_string());
         state.updated_at = now_ms();
+        state.changes.session_changed();
         true
     }
 
@@ -2111,6 +2173,35 @@ impl HostSession {
         Ok(())
     }
 
+    pub(crate) fn attach_session_changes(&self, changes: &Arc<watch::Sender<()>>) {
+        *self
+            .runtime
+            .changes
+            .sessions
+            .lock()
+            .expect("session changes") = Arc::downgrade(changes);
+    }
+
+    pub(crate) fn detach_session_changes(&self) {
+        *self
+            .runtime
+            .changes
+            .sessions
+            .lock()
+            .expect("session changes") = Weak::new();
+        self.runtime.changes.close_queue();
+    }
+
+    pub(crate) fn subscribe_queue_changes(&self) -> Option<watch::Receiver<()>> {
+        self.runtime
+            .changes
+            .queue
+            .lock()
+            .expect("queue changes")
+            .as_ref()
+            .map(watch::Sender::subscribe)
+    }
+
     pub(crate) fn observe_turn_ends(&self) -> tokio::sync::watch::Receiver<TurnEndObservation> {
         self.runtime.turn_end_observer.clone()
     }
@@ -2383,6 +2474,7 @@ impl TestEvents {
             .observe(&value);
         let mut delivered = false;
         if value["type"] == "response" {
+            self.0.runtime.changes.observe_response(&value);
             if let Some(key) = value["id"].as_str() {
                 if let Some(reply) = self.0.runtime.pending.lock().expect("pending").remove(key) {
                     delivered = reply.send(Ok(value.clone())).is_ok();
@@ -2424,18 +2516,23 @@ async fn publish_with_execution(
     let mut state = state.write().await;
     let next = seq.fetch_add(1, Ordering::SeqCst) + 1;
     let mut turn_end = None;
+    let mut status = None;
+    let mut session_changed = false;
+    let mut queue_changed = false;
+    let host_closed;
     {
         state.live_message.project(&mut value);
         let kind = value["type"].as_str().unwrap_or("message");
+        host_closed = kind == "host_closed";
         state.last_seq = next;
         state.updated_at = now_ms();
         match kind {
             "agent_start" | "operation_accepted" if execution.is_none() => {
-                state.status = "running".into();
+                status = Some("running");
                 state.resource_unsettled = true;
             }
             "ui_dialog_request" => {
-                state.status = "awaiting_input".into();
+                status = Some("awaiting_input");
                 if let Some(current) = state
                     .pending_dialogs
                     .iter_mut()
@@ -2451,12 +2548,17 @@ async fn publish_with_execution(
                     .pending_dialogs
                     .retain(|dialog| dialog.get("requestId") != value.get("requestId"));
                 if state.pending_dialogs.is_empty() && state.status == "awaiting_input" {
-                    state.status = "running".into();
+                    status = Some("running");
                 }
             }
+            // The harness commits injected user messages before forwarding
+            // MessageEnd, and flushes run output before emitting settlement.
+            "message_end" if value["message"]["role"] == "user" => queue_changed = true,
             "agent_settled" if execution.map_or(true, |p| p.settlement) => {
+                session_changed = true;
+                queue_changed = true;
                 if execution.map_or(true, |p| !p.busy) {
-                    state.status = "ready".into();
+                    status = Some("ready");
                     state.resource_unsettled = false;
                     // Correlated hosts close dialogs explicitly. A command's
                     // completion must not cancel an unrelated plugin question.
@@ -2482,7 +2584,7 @@ async fn publish_with_execution(
                 }
             }
             "host_closed" => {
-                state.status = "closed".into();
+                status = Some("closed");
                 state.pending_dialogs.clear();
                 turn_end = Some(TurnEndObservation {
                     closed: true,
@@ -2490,30 +2592,43 @@ async fn publish_with_execution(
                 });
             }
             "host_error" => {
-                state.last_error = value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
+                let error = value["error"].as_str();
+                if state.last_error.as_deref() != error {
+                    state.last_error = error.map(str::to_owned);
+                    session_changed = true;
+                }
             }
             _ => {}
         }
-        if let Some(execution) = execution.filter(|_| kind != "host_closed") {
+        if let Some(execution) = execution.filter(|_| !host_closed) {
             state.resource_unsettled = execution.busy;
-            state.status = if !state.pending_dialogs.is_empty() {
+            status = Some(if !state.pending_dialogs.is_empty() {
                 "awaiting_input"
             } else if execution.busy {
                 "running"
             } else {
                 "ready"
-            }
-            .into();
+            });
         }
+    }
+    if let Some(status) = status.filter(|status| *status != state.status) {
+        state.status = status.into();
+        session_changed = true;
     }
     let buffered = BufferedEvent { seq: next, value };
     history.push(&buffered);
     let _ = events.send(buffered);
     if let Some(observation) = turn_end {
         state.turn_end.send_replace(observation);
+    }
+    if queue_changed {
+        state.changes.queue_changed();
+    }
+    if host_closed {
+        state.changes.close_queue();
+    }
+    if session_changed {
+        state.changes.session_changed();
     }
 }
 
@@ -2667,6 +2782,41 @@ mod tests {
         session.shutdown().await;
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn live_watches_only_invalidate_on_summary_and_queue_boundaries() {
+        let (host, events) = HostSession::test_connection(tokio::io::sink(), 16);
+        let sessions = Arc::new(watch::channel(()).0);
+        let mut inventory = sessions.subscribe();
+        let mut queue = host.subscribe_queue_changes().unwrap();
+        host.attach_session_changes(&sessions);
+
+        events.send_projected(json!({"type":"agent_start"})).await;
+        assert!(inventory.has_changed().unwrap());
+        inventory.borrow_and_update();
+        events
+            .send_projected(json!({"type":"message_update", "message":{"role":"assistant"}}))
+            .await;
+        assert!(!inventory.has_changed().unwrap());
+        assert!(!queue.has_changed().unwrap());
+        events
+            .send_projected(
+                json!({"type":"message_end", "message":{"role":"user", "content":"queued"}}),
+            )
+            .await;
+        assert!(queue.has_changed().unwrap());
+        queue.borrow_and_update();
+        assert!(!inventory.has_changed().unwrap());
+
+        events
+            .send_projected(json!({"type":"agent_settled", "outcome":"completed"}))
+            .await;
+        assert!(inventory.has_changed().unwrap());
+        assert!(queue.has_changed().unwrap());
+        queue.borrow_and_update();
+        events.send_projected(json!({"type":"host_closed"})).await;
+        assert!(queue.changed().await.is_err());
     }
 
     #[tokio::test]
@@ -2951,6 +3101,7 @@ mod tests {
         let (events, _) = broadcast::channel(16);
         let history = Arc::new(Mutex::new(ReplayHistory::default()));
         let state = Arc::new(RwLock::new(HostState {
+            changes: Arc::new(HostChanges::default()),
             live_message: Default::default(),
             status: "ready".into(),
             last_error: None,

@@ -794,6 +794,20 @@ The server binds to loopback by default and exposes:
 - `POST /api/v1/sessions/:id/metadata` with optional `pinned`, `archived`, and `tags` fields
 - `GET /api/v1/sessions/:id/snapshot` (native transcript + caught-up events)
 - `GET /api/v1/sessions/:id/events` (SSE, `?after=<seq>` replay)
+- `GET /api/v1/sessions/:id/socket` streams the same events over WebSocket on
+  authenticated servers that advertise `sessionWebSocket`. Both transports
+  accept `push=1` on servers that advertise `sessionPush`. They send
+  `sessions_changed` and `queue_changed` without a transcript event ID. Web
+  reads the affected state when notified, including after reconnect. A page
+  with no live session uses `/api/v1/live/events` or `/api/v1/live/socket`
+  for session-list updates. With push enabled, the open subscription keeps
+  the selected native host active and the browser closes the feed after
+  30 seconds hidden. Older servers use the existing visible-page polling.
+- `GET /api/v1/sessions/:id/socket` (WebSocket for transcript events, advertised
+  by `sessionWebSocket` on authenticated servers). The socket uses the snapshot's
+  `after` and `eventEpoch` and sends JSON frames with `event`, optional `id`, and
+  `data`. The Web client closes it after 30 seconds hidden and resumes from its
+  last accepted event. If the socket fails, the client resumes over SSE.
 
 Open `http://127.0.0.1:3030/` for the workspace UI.
 

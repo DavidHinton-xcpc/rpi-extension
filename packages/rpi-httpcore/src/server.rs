@@ -1,4 +1,4 @@
-use crate::{access::Admission, security::Security};
+use crate::{access::Admission, security::Security, transport::ConnectionRegistry};
 use axum::{middleware::from_fn_with_state, Router};
 use rpi_extcore::{
     external_tools::ClientTools,
@@ -34,6 +34,7 @@ struct AppState {
     security: Arc<Security>,
     admission: Admission,
     shutdown: watch::Receiver<bool>,
+    event_sockets: ConnectionRegistry,
     service_name: &'static str,
     service_version: Option<&'static str>,
     /// Mirrors the configured idle timeout so clients can keep a session alive
@@ -172,6 +173,7 @@ async fn serve_with_native(
     let state = AppState {
         backend,
         security: security.clone(),
+        event_sockets: events::socket_registry(&security),
         admission,
         shutdown: receiver,
         service_name: config.service_name,
@@ -236,13 +238,20 @@ async fn graceful_stop(
     grace: Duration,
 ) -> std::io::Result<()> {
     state.admission.begin_drain().await;
+    state.event_sockets.begin_drain().await;
     shutdown.send_replace(true);
     let deadline = tokio::time::Instant::now() + grace;
     // Keep polling the listener through transport cleanup while the backend
     // drains admitted operations. The HTTP deadline cannot cancel native cleanup.
     let ((), transport) = tokio::join!(
         async {
-            let _ = tokio::time::timeout_at(deadline, state.admission.wait_drained()).await;
+            let _ = tokio::time::timeout_at(deadline, async {
+                tokio::join!(
+                    state.admission.wait_drained(),
+                    state.event_sockets.wait_drained()
+                );
+            })
+            .await;
             state.backend.shutdown().await;
         },
         serving,
@@ -295,6 +304,7 @@ fn app_state(
     ));
     AppState {
         backend,
+        event_sockets: events::socket_registry(&security),
         security,
         admission: Admission::new(config.admission_limit)
             .expect("the configured HTTP admission limit must be non-zero"),

@@ -1,10 +1,12 @@
 import { createPortal } from "react-dom";
 import { BrandLogo } from "./BrandLogo";
+import { startVisibleInterval } from "./visibleInterval";
 import {
   memo,
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -147,6 +149,13 @@ import { LoginScreen } from "./LoginScreen";
 import { ZoomableImage } from "./ZoomableImage";
 import { ProjectImageContext, projectImageSource } from "./projectImages";
 import { useTranscriptViewport } from "./useTranscriptViewport";
+import { openSessionEventStream } from "./sessionEventStream";
+import {
+  coalesceRefresh,
+  isPushInvalidation,
+  isRetryablePushRead,
+  SESSION_PUSH_EVENTS,
+} from "./sessionPush";
 import { restoreRowsWithNotes } from "./localNotes";
 import {
   useRunTimings,
@@ -797,6 +806,8 @@ export default function App() {
     );
   }
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
+  const [sessionSelectionInitialized, setSessionSelectionInitialized] = useState(false);
+  const sessionPush = capabilities?.sessionPush === true;
   const [nativeMessageQueries, setNativeMessageQueries] = useState(false);
   // `/capabilities` describes the Web service's static command surface, not the
   // native host that happens to be running under it. A session snapshot carries
@@ -2212,7 +2223,7 @@ export default function App() {
   const queueDraftRevision = useRef(0);
   const metadataQueues = useRef(new Map<string, Promise<void>>());
   const metadataRevisions = useRef(new Map<string, number>());
-  const source = useRef<EventSource | null>(null);
+  const source = useRef<ReturnType<typeof openSessionEventStream> | null>(null);
 
   const supported = useMemo(
     () => new Set(capabilities?.supportedCommands ?? []),
@@ -3012,16 +3023,24 @@ export default function App() {
   }, [clearDrafts, clearTrace, patchCompacting]);
 
   const refreshSessions = useCallback(
-    (force = true) => {
+    (
+      force = true,
+      scope?: { signal: AbortSignal; isCurrent: () => boolean },
+    ) => {
+      const obsolete = () =>
+        scope && (scope.signal.aborted || !scope.isCurrent());
+      if (obsolete()) return Promise.resolve(null);
       if (!force && sessionListRequest.current)
         return sessionListRequest.current;
       const revision = ++sessionListRevision.current;
       const latest = () =>
         sessionListRequest.current ?? sessionListValue.current;
+      let transientError: unknown;
       const pending = api
-        .listSessions()
+        .listSessions({}, scope?.signal)
         .then(
           ({ sessions: list }) => {
+            if (obsolete()) return null;
             if (revision !== sessionListRevision.current) return latest();
             const previous = sessionListValue.current;
             if (sessionListInitialized.current) {
@@ -3094,7 +3113,12 @@ export default function App() {
             return list;
           },
           (cause) => {
+            if (obsolete()) return null;
             if (revision !== sessionListRevision.current) return latest();
+            if (scope && isRetryablePushRead(cause)) {
+              transientError = cause;
+              return null;
+            }
             sessionListValue.current = null;
             if (cause instanceof ApiError && cause.status === 401)
               clearAccess();
@@ -3107,7 +3131,12 @@ export default function App() {
             sessionListRequest.current = null;
         });
       sessionListRequest.current = pending;
-      return pending;
+      // Navigation can await the shared request. Only the push caller retries.
+      if (!scope) return pending;
+      return pending.then((list) => {
+        if (transientError && !obsolete()) throw transientError;
+        return list;
+      });
     },
     [clearAccess, notifySessionCompletion],
   );
@@ -3252,13 +3281,13 @@ export default function App() {
   }, [createSession, authChecked, authRequired, authenticated, sessionId]);
 
   useEffect(() => {
-    if (!authChecked || (authRequired && !authenticated)) return;
-    const timer = window.setInterval(() => void refreshSessions(false), 5000);
-    return () => window.clearInterval(timer);
-  }, [authChecked, authRequired, authenticated, refreshSessions]);
+    if (!capabilities || sessionPush || !authChecked || (authRequired && !authenticated))
+      return;
+    return startVisibleInterval(5000, () => void refreshSessions(false));
+  }, [capabilities, sessionPush, authChecked, authRequired, authenticated, refreshSessions]);
 
   /**
-   * Keep the selected session's native host alive while the user is composing.
+   * Keep the selected host alive on legacy servers without push subscriptions.
    *
    * The bridge retires an idle host after `sessionIdleTimeoutSeconds` measured
    * from requests that *target the session*; the session-list poll above does
@@ -3270,7 +3299,8 @@ export default function App() {
    */
   const idleTimeoutSeconds = capabilities?.sessionIdleTimeoutSeconds ?? null;
   useEffect(() => {
-    if (!sessionId || !idleTimeoutSeconds || idleTimeoutSeconds <= 0) return;
+    if (sessionPush || !sessionId || !idleTimeoutSeconds || idleTimeoutSeconds <= 0)
+      return;
     if (!authChecked || (authRequired && !authenticated)) return;
     const probe = () => {
       if (document.hidden) return;
@@ -3289,7 +3319,7 @@ export default function App() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", probe);
     };
-  }, [sessionId, idleTimeoutSeconds, authChecked, authRequired, authenticated]);
+  }, [sessionId, sessionPush, idleTimeoutSeconds, authChecked, authRequired, authenticated]);
 
   useEffect(() => {
     saveLanguage(language);
@@ -3326,6 +3356,7 @@ export default function App() {
     if (!authChecked || (authRequired && !authenticated)) return;
     let cancelled = false;
     let availableProjects: Project[] = [];
+    setSessionSelectionInitialized(false);
     setLoadingSession(true);
     void (async () => {
       try {
@@ -3467,6 +3498,8 @@ export default function App() {
         setAuthenticated(false);
         setAuthRequired(true);
         setCapabilities(null);
+      } finally {
+        if (!cancelled) setSessionSelectionInitialized(true);
       }
     })();
     return () => {
@@ -3478,6 +3511,69 @@ export default function App() {
     authenticated,
     createSession,
     refreshSessions,
+  ]);
+
+  const sessionWebSocket = capabilities?.sessionWebSocket === true;
+  const needsInventoryStream = !sessionId || connectionFailed || status === "closed";
+  useEffect(() => {
+    if (!sessionPush || !sessionSelectionInitialized || !needsInventoryStream) return;
+    if (!authChecked || (authRequired && !authenticated)) return;
+    const requests = new AbortController();
+    const navigation = navigationRevision.current;
+    const isCurrent = () => navigation === navigationRevision.current;
+    const invalidate = coalesceRefresh(requests.signal, () =>
+      refreshSessions(true, { signal: requests.signal, isCurrent }),
+    );
+    let accessProbed = false;
+    const probeAccess = coalesceRefresh(requests.signal, async () => {
+      if (!isCurrent()) return;
+      try {
+        const access = await api.auth(requests.signal);
+        if (
+          !requests.signal.aborted &&
+          isCurrent() &&
+          access.required &&
+          !access.authenticated
+        )
+          clearAccess();
+      } catch (error) {
+        if (requests.signal.aborted || !isCurrent()) return;
+        if (error instanceof ApiError && error.status === 401) clearAccess();
+        else throw error;
+      }
+    });
+    const stream = openSessionEventStream({
+      push: true,
+      useWebSocket: sessionWebSocket,
+      signal: requests.signal,
+      events: ["sessions_changed"],
+      onEvent: (event) => {
+        if (isCurrent() && isPushInvalidation(event)) invalidate();
+      },
+      onOpen: () => {
+        accessProbed = false;
+      },
+      onError: () => {
+        if (accessProbed) return;
+        accessProbed = true;
+        probeAccess();
+      },
+    });
+    return () => {
+      requests.abort();
+      stream.close();
+    };
+  }, [
+    authChecked,
+    authRequired,
+    authenticated,
+    clearAccess,
+    needsInventoryStream,
+    refreshSessions,
+    sessionId,
+    sessionPush,
+    sessionSelectionInitialized,
+    sessionWebSocket,
   ]);
 
   useEffect(() => {
@@ -3566,9 +3662,17 @@ export default function App() {
       navigation === navigationRevision.current &&
       activeSessionRef.current === sessionId &&
       sessionReadsAbort.current === requests;
-    let stream: EventSource | null = null;
+    let stream: ReturnType<typeof openSessionEventStream> | null = null;
     let refreshingTranscript = false;
-    let bufferedEvents: MessageEvent[] = [];
+    let bufferedEvents: MessageEvent<string>[] = [];
+    const stopStreamReads = () => {
+      bufferedEvents = [];
+      requests.abort();
+    };
+    const resyncStream = () => {
+      stopStreamReads();
+      setConnectionRevision((value) => value + 1);
+    };
     const reportConnectionError = (message: string) => {
       if (!isCurrent()) return;
       setStatus("error");
@@ -3673,9 +3777,7 @@ export default function App() {
           snapshot.eventEpoch &&
           connectedEpoch !== snapshot.eventEpoch
         ) {
-          stream?.close();
-          bufferedEvents = [];
-          setConnectionRevision((value) => value + 1);
+          resyncStream();
           return;
         }
         traceSnapshot(snapshot, "refresh");
@@ -3737,42 +3839,11 @@ export default function App() {
       }
     };
 
-    const connect = (after: number, eventEpoch?: string) => {
+    const connect = (eventEpoch?: string) => {
       connectedEpoch = eventEpoch;
-      const query = new URLSearchParams({ after: String(after) });
-      if (eventEpoch) query.set("eventEpoch", eventEpoch);
-      const next = new EventSource(
-        `/api/v1/sessions/${sessionId}/events?${query}`,
-      );
-      stream = next;
-      source.current = next;
       let rearmPending = false;
-      const stopTerminalReads = () => {
-        bufferedEvents = [];
-        requests.abort();
-      };
-      next.addEventListener("resync_required", (raw) => {
-        if (!isCurrent()) return;
-        let terminal = false;
-        try {
-          const hint = JSON.parse((raw as MessageEvent<string>).data) as {
-            terminal?: boolean;
-          } | null;
-          terminal = hint?.terminal === true;
-        } catch {
-          // Older services may omit the recovery details.
-        }
-        if (terminal) {
-          const seq = lastSeq.current;
-          applyEvent({ type: "host_closed", seq }, seq);
-          stopTerminalReads();
-        } else {
-          next.close();
-          setConnectionRevision((value) => value + 1);
-        }
-      });
       let priorStatus = "ready";
-      next.onopen = () => {
+      const onOpen = () => {
         if (!isCurrent()) return;
         // A stream that opens proves the host is healthy again; refill the budget
         // so a later genuine retirement still gets its own recovery attempt.
@@ -3781,52 +3852,79 @@ export default function App() {
           previous === "reconnecting" ? priorStatus : previous,
         );
       };
-      for (const name of EVENT_TYPES)
-        next.addEventListener(name, (raw) => {
-          if (!isCurrent()) return;
-          const event = raw as MessageEvent;
-          if (name === "host_closed") {
-            handleEvent(event);
-            if (hostClosedRef.current) stopTerminalReads();
-            return;
+      const scope = { signal: requests.signal, isCurrent };
+      const invalidateSessions = coalesceRefresh(requests.signal, () =>
+        refreshSessions(true, scope),
+      );
+      const invalidateQueue = coalesceRefresh(requests.signal, () =>
+        refreshPushedQueue(sessionId, requests.signal),
+      );
+      const onEvent = (event: MessageEvent<string>) => {
+        if (!isCurrent()) return;
+        const name = event.type;
+        // EventSource may carry the preceding native ID on an id-less frame.
+        if (name === "sessions_changed" || name === "queue_changed") {
+          if (isPushInvalidation(event)) {
+            if (name === "sessions_changed") invalidateSessions();
+            else invalidateQueue();
           }
-          if (refreshingTranscript) {
-            // Dialogs and delegate cards remain interactive during a slow
-            // snapshot. Keep frames for ordered replay without advancing the cursor.
-            const dialog =
-              name === "ui_dialog_request" || name === "ui_dialog_closed";
-            const seq = Number(event.lastEventId);
-            if (
-              seq > lastSeq.current &&
-              (dialog || name.startsWith("tool_execution_"))
-            ) {
-              try {
-                const update = JSON.parse(event.data) as SeqEvent;
-                if (update.type === name) {
-                  if (dialog) applyEvent(update, seq);
-                  else if (
-                    typeof update.toolName === "string" &&
-                    isDelegationTool(update.toolName)
-                  )
-                    applyToolExecution(update, seq);
-                }
-              } catch {
-                // Malformed frames are ignored by the normal event reader too.
-              }
-            }
-            bufferedEvents.push(event);
-            if (bufferedEvents.length > 512) {
-              next.close();
-              setConnectionRevision((value) => value + 1);
-            }
-            return;
+          return;
+        }
+        if (name === "resync_required") {
+          let terminal = false;
+          try {
+            const hint = JSON.parse(event.data) as { terminal?: boolean } | null;
+            terminal = hint?.terminal === true;
+          } catch {
+            // Older services may omit the recovery details.
           }
-          if (Number(event.lastEventId) <= lastSeq.current) return;
+          if (terminal) {
+            const seq = lastSeq.current;
+            applyEvent({ type: "host_closed", seq }, seq);
+            stopStreamReads();
+          } else {
+            resyncStream();
+          }
+          return;
+        }
+        if (name === "host_closed") {
           handleEvent(event);
-          if (name === "agent_start" || name === "agent_settled")
-            void refreshTranscript();
-        });
-      next.onerror = () => {
+          if (hostClosedRef.current) stopStreamReads();
+          return;
+        }
+        const seq = Number(event.lastEventId);
+        if (seq <= lastSeq.current) return;
+        if (refreshingTranscript) {
+          // A resumed stream can replay frames already buffered during this read.
+          if (seq <= Number(bufferedEvents.at(-1)?.lastEventId ?? 0)) return;
+          // Dialogs and delegate cards remain interactive during a slow
+          // snapshot. Keep frames for ordered replay without advancing the cursor.
+          const dialog =
+            name === "ui_dialog_request" || name === "ui_dialog_closed";
+          if (dialog || name.startsWith("tool_execution_")) {
+            try {
+              const update = JSON.parse(event.data) as SeqEvent;
+              if (update.type === name) {
+                if (dialog) applyEvent(update, seq);
+                else if (
+                  typeof update.toolName === "string" &&
+                  isDelegationTool(update.toolName)
+                )
+                  applyToolExecution(update, seq);
+              }
+            } catch {
+              // Malformed frames are ignored by the normal event reader too.
+            }
+          }
+          bufferedEvents.push(event);
+          if (bufferedEvents.length > 512) resyncStream();
+          return;
+        }
+        handleEvent(event);
+        if (name === "agent_start" || name === "agent_settled")
+          void refreshTranscript();
+      };
+      const onError = () => {
         if (!isCurrent()) return;
         // `host_closed` is the native host shutting down on purpose, not an idle
         // retirement. Reviving it here would silently undo that decision.
@@ -3863,6 +3961,23 @@ export default function App() {
           }
         })();
       };
+      stream = openSessionEventStream({
+        sessionId,
+        eventEpoch,
+        useWebSocket: sessionWebSocket,
+        push: sessionPush,
+        getAfter: () => lastSeq.current,
+        signal: requests.signal,
+        events: [
+          ...EVENT_TYPES,
+          "resync_required",
+          ...(sessionPush ? SESSION_PUSH_EVENTS : []),
+        ],
+        onEvent,
+        onOpen,
+        onError,
+      });
+      source.current = stream;
     };
 
     // Only remembered offline sessions can supply a saved preview. The list
@@ -3899,7 +4014,7 @@ export default function App() {
       try {
         await api.openSession(sessionId, requests.signal);
         if (!isCurrent()) return;
-        void refreshSessions();
+        if (!sessionPush) void refreshSessions();
       } catch (cause) {
         failConnection(cause);
         return;
@@ -3928,7 +4043,6 @@ export default function App() {
         return state;
       };
       let stateLoaded = false;
-      let after = 0;
       let eventEpoch: string | undefined;
       try {
         const snapshot = capabilities.supportedCommands.includes("get_messages")
@@ -3979,7 +4093,6 @@ export default function App() {
         if (snapshot) {
           restoreSnapshotStatus(snapshot);
           replaySnapshot(snapshot);
-          after = snapshot.lastSeq;
           eventEpoch = snapshot.eventEpoch;
           setSeen(snapshot.events.length);
         }
@@ -3991,7 +4104,7 @@ export default function App() {
       previewRequest.abort();
       setPreviewRows(null);
       if (!hostClosedRef.current) {
-        connect(after, eventEpoch);
+        connect(eventEpoch);
         liveConnection.current = {
           sessionId,
           navigation,
@@ -4078,6 +4191,9 @@ export default function App() {
     connectionRevision,
     showNextDialog,
     traceSnapshot,
+    refreshSessions,
+    sessionPush,
+    sessionWebSocket,
   ]);
 
   useEffect(() => {
@@ -4095,13 +4211,19 @@ export default function App() {
 
   /** Server truth for the waiting queue; the host owns delivery. */
   const refreshQueue = useCallback(
-    async (id: string) => {
-      if (!supported.has("get_queue")) return;
+    async (id: string, signal?: AbortSignal) => {
+      if (signal?.aborted || !supported.has("get_queue")) return;
       if (activeSessionRef.current !== id) return;
       queueAbort.current?.abort();
       const navigation = navigationRevision.current;
       const controller = new AbortController();
       queueAbort.current = controller;
+      const abort = () => controller.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      const isCurrent = () =>
+        !controller.signal.aborted &&
+        activeSessionRef.current === id &&
+        navigation === navigationRevision.current;
       try {
         const tracked = sendNowPendingRef.current;
         const readDelivery =
@@ -4111,12 +4233,7 @@ export default function App() {
           showQueueHistory || readDelivery,
           controller.signal,
         );
-        if (
-          controller.signal.aborted ||
-          activeSessionRef.current !== id ||
-          navigation !== navigationRevision.current
-        )
-          return;
+        if (!isCurrent()) return;
         const items = value.items ?? [];
         // Keep deferred transcript writes and Goal-owned turns out of the
         // composer queue and its history.
@@ -4146,22 +4263,28 @@ export default function App() {
           }
         }
       } catch (cause) {
-        // A revoked session must log out exactly like any other read.
-        if (cause instanceof ApiError && cause.status === 401) {
+        // A revoked session must log out exactly like any other current read.
+        if (isCurrent() && cause instanceof ApiError && cause.status === 401) {
           controller.abort();
           clearAccess();
           return;
         }
-        // Any other failure keeps the last known list; the next poll retries.
+        if (signal && isCurrent() && isRetryablePushRead(cause)) throw cause;
+        // Keep the last known list until a refresh succeeds.
       } finally {
+        signal?.removeEventListener("abort", abort);
         if (queueAbort.current === controller) queueAbort.current = null;
       }
     },
     [clearAccess, language, showQueueHistory, supported, trackQueuedSend],
   );
 
+  const refreshPushedQueue = useEffectEvent((id: string, signal: AbortSignal) =>
+    refreshQueue(id, signal),
+  );
+
   const refreshDiagnostics = useCallback(
-    async (id: string) => {
+    async (id: string, includeQueue = true) => {
       if (activeSessionRef.current !== id) return;
       diagnosticsAbort.current?.abort();
       const controller = new AbortController();
@@ -4172,7 +4295,7 @@ export default function App() {
         activeSessionRef.current === id &&
         diagnosticsRevision.current === revision;
       const jobs: Array<() => Promise<void>> = [];
-      if (supported.has("get_queue")) {
+      if (includeQueue && supported.has("get_queue")) {
         jobs.push(async () => {
           if (!current()) return;
           await refreshQueue(id);
@@ -4249,7 +4372,6 @@ export default function App() {
     [
       supported,
       actions,
-      showQueueHistory,
       clearAccess,
       runActive,
       runClockBinding,
@@ -4257,17 +4379,17 @@ export default function App() {
     ],
   );
 
-  // A queued message leaves the list the moment the host hands it to the run.
-  // User-message events cover the common case; this bounded poll covers the
-  // remaining deliveries (tool-batch steering) while work is active.
+  // Older servers only expose the current queue as a read. Modern streams
+  // invalidate it after native acceptance and delivery.
   useEffect(() => {
-    if (!sessionId || (!runActive && !pendingSend) || !sessionHydrated) return;
+    if (sessionPush || !sessionId || (!runActive && !pendingSend) || !sessionHydrated)
+      return;
     if (!supported.has("get_queue")) return;
-    const timer = window.setInterval(() => {
-      void refreshQueue(sessionId);
-    }, 1500);
-    return () => window.clearInterval(timer);
+    return startVisibleInterval(1500, () => {
+      if (!queueAbort.current) void refreshQueue(sessionId);
+    });
   }, [
+    sessionPush,
     sessionId,
     runActive,
     pendingSend,
@@ -4279,7 +4401,7 @@ export default function App() {
   useEffect(() => {
     if (!sessionId || loadingSession || !sessionHydrated) return;
     const timer = window.setTimeout(() => {
-      void refreshDiagnostics(sessionId);
+      void refreshDiagnostics(sessionId, !sessionPush);
     }, 450);
     return () => {
       window.clearTimeout(timer);
@@ -4288,6 +4410,7 @@ export default function App() {
   }, [
     refreshDiagnostics,
     sessionId,
+    sessionPush,
     settleTick,
     loadingSession,
     sessionHydrated,
@@ -4341,7 +4464,7 @@ export default function App() {
     // A remembered settlement tick is not a new settlement on session switch.
     if (lastRuntimeSettlement.current === settleTick) return;
     lastRuntimeSettlement.current = settleTick;
-    void refreshSessions();
+    if (!sessionPush) void refreshSessions();
     if (!sessionId) return;
     const controller = new AbortController();
     const clearStaleStats = compactSettlement.current;
@@ -4376,7 +4499,7 @@ export default function App() {
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [refreshSessions, sessionId, settleTick]);
+  }, [refreshSessions, sessionId, sessionPush, settleTick]);
 
   function note(text: string) {
     noteSeq.current += 1;
@@ -8370,8 +8493,7 @@ function useDialogCountdown(dialog: UiDialog) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!seconds) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return startVisibleInterval(1000, () => setNow(Date.now()));
   }, [seconds]);
   if (!seconds) return null;
   const remaining = Math.max(
@@ -9537,8 +9659,7 @@ function ToolElapsed({
   const [, tick] = useState(0);
   useEffect(() => {
     if (!timing.running) return;
-    const interval = window.setInterval(() => tick((value) => value + 1), 100);
-    return () => window.clearInterval(interval);
+    return startVisibleInterval(100, () => tick((value) => value + 1));
   }, [timing]);
   const milliseconds = elapsedMs(timing);
   const seconds = milliseconds / 1000;

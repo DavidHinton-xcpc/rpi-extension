@@ -14,6 +14,8 @@ pub(super) async fn health(State(state): State<AppState>) -> Json<Value> {
 }
 pub(super) async fn capabilities(State(state): State<AppState>) -> Json<Value> {
     let mut value = protocol::capabilities();
+    value["sessionPush"] = json!(true);
+    value["sessionWebSocket"] = json!(state.security.enabled());
     // Clients cannot infer this from the command list, and the idle timeout is
     // measured server-side only: browser-local typing is invisible to it. A
     // client that knows the value can keep the selected session alive instead

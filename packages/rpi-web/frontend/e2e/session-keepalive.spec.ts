@@ -1,4 +1,10 @@
-import { test as base, expect, type Page, type Route } from "@playwright/test";
+import {
+  test as base,
+  devices,
+  expect,
+  type Page,
+  type Route,
+} from "@playwright/test";
 
 // The bridge retires an idle native host after `sessionIdleTimeoutSeconds`,
 // measured from requests that target the session. The session-list poll does
@@ -62,6 +68,9 @@ function snapshot(id: string): Json {
 class KeepaliveHost {
   sessionReads: string[] = [];
   listReads = 0;
+  queueReads = 0;
+  running = false;
+  queueItems: Json[] = [];
   /** `sessionIdleTimeoutSeconds` as advertised by `/capabilities`. */
   idleTimeout: number | null = 6;
 
@@ -112,24 +121,29 @@ class KeepaliveHost {
       const id = match[1];
       const kind = match[2];
       if (kind === "open") return json(summary(id, "Session"));
-      if (kind === "snapshot") return json(snapshot(id));
+      if (kind === "snapshot")
+        return json({
+          ...snapshot(id),
+          status: this.running ? "running" : "ready",
+        });
       if (kind === "events")
         return route.fulfill({
           contentType: "text/event-stream",
           body: "retry: 60000\n\n",
         });
       const body = request.postDataJSON() as Json;
+      if (body.type === "get_queue") this.queueReads++;
       const data: Record<string, unknown> = {
         get_state: {
           sessionId: id,
           modelId: "mock-model",
           provider: "offline",
           thinkingLevel: "off",
-          activeOperation: null,
+          activeOperation: this.running ? { runId: "mock-run" } : null,
           activeTools: [],
           queue: { steeringCount: 0, followUpCount: 0 },
         },
-        get_queue: { items: [], count: 0 },
+        get_queue: { items: this.queueItems, count: this.queueItems.length },
         get_stats: {
           messageCount: 2,
           totalTokens: 1,
@@ -231,4 +245,81 @@ test("no keepalive is run when the server retains hosts until explicit close", a
   const before = host.sessionReads.length;
   await page.clock.runFor(30_000);
   expect(host.sessionReads.length - before).toBeLessThanOrEqual(1);
+});
+
+test.describe("mobile polling", () => {
+  const { viewport, isMobile, hasTouch, deviceScaleFactor, userAgent } =
+    devices["Pixel 7"];
+  test.use({ viewport, isMobile, hasTouch, deviceScaleFactor, userAgent });
+
+  test("pauses both polls while hidden and refreshes once on return", async ({
+    page,
+    host,
+  }) => {
+    host.idleTimeout = null;
+    host.running = true;
+    host.queueItems = [
+      {
+        entryId: "follow-up",
+        text: "Waiting follow-up",
+        queue: "followUp",
+        status: "queued",
+      },
+    ];
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+    await page.goto(`/?session=${A}`);
+    await expect(page.getByText("Hello", { exact: true })).toBeVisible();
+    await expect(page.locator(".working-indicator")).toBeVisible();
+    const queued = page
+      .locator(".composer-queue-item")
+      .filter({ hasText: "Waiting follow-up" });
+    // Wait for either initial diagnostics or the first foreground poll.
+    await expect.poll(async () => {
+      await page.clock.runFor(500);
+      return await queued.count();
+    }).toBe(1);
+    await expect(queued).toBeVisible();
+    const counts = () => ({ list: host.listReads, queue: host.queueReads });
+    const before = counts();
+    const changeVisibility = (hidden: boolean, notify = true) =>
+      page.evaluate(
+        ({ hidden, notify }) => {
+          Object.defineProperty(document, "hidden", {
+            value: hidden,
+            configurable: true,
+          });
+          if (notify) document.dispatchEvent(new Event("visibilitychange"));
+        },
+        { hidden, notify },
+      );
+
+    // A scheduled tick may observe hidden before the visibility event runs.
+    await changeVisibility(true, false);
+    await page.clock.runFor(5000);
+    await changeVisibility(true);
+    host.queueItems = [];
+    await page.clock.runFor(6000);
+    expect(counts()).toEqual(before);
+    await expect(queued).toBeVisible();
+
+    await changeVisibility(false);
+    await changeVisibility(false);
+    const resumed = { list: before.list + 1, queue: before.queue + 1 };
+    await expect.poll(counts).toEqual(resumed);
+    await expect(queued).toHaveCount(0);
+    await expect(page.locator(".working-indicator")).toBeVisible();
+
+    await page.clock.runFor(1499);
+    expect(counts()).toEqual(resumed);
+    await page.clock.runFor(1);
+    await expect.poll(counts).toEqual({ ...resumed, queue: resumed.queue + 1 });
+    await page.clock.runFor(1500);
+    await expect.poll(counts).toEqual({ ...resumed, queue: resumed.queue + 2 });
+    await page.clock.runFor(1500);
+    await expect.poll(counts).toEqual({ ...resumed, queue: resumed.queue + 3 });
+    await page.clock.runFor(500);
+    await expect
+      .poll(counts)
+      .toEqual({ list: resumed.list + 1, queue: resumed.queue + 3 });
+  });
 });
