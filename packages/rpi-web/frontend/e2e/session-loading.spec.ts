@@ -727,7 +727,7 @@ test("open finishes before a bounded snapshot, and snapshot paints/connects befo
   await hydrated(page, host);
 });
 
-test("hydration precedes catalog warmups, then diagnostics wait 450ms and serialize queue/stats/history/auth", async ({
+test("hydration precedes catalog warmups, then diagnostics wait 450ms and serialize queue, stats, and auth", async ({
   page,
   host,
 }) => {
@@ -737,7 +737,8 @@ test("hydration precedes catalog warmups, then diagnostics wait 450ms and serial
   const metadata = host.hold(A, "get_state");
   const models = host.hold(A, catalogs[0]);
   const thinking = host.hold(A, catalogs[1]);
-  const stages = diagnostics.map((kind) => host.hold(A, kind));
+  const idleDiagnostics = ["get_queue", "get_stats", "get_auth_status"];
+  const stages = idleDiagnostics.map((kind) => host.hold(A, kind));
   await start(page, host);
   await expect(rows(page)).toBeVisible();
   await received(host, A, "get_state");
@@ -768,13 +769,14 @@ test("hydration precedes catalog warmups, then diagnostics wait 450ms and serial
     [],
   );
   await page.clock.runFor(1);
-  for (let index = 0; index < diagnostics.length; index++) {
-    await received(host, A, diagnostics[index]);
+  for (let index = 0; index < idleDiagnostics.length; index++) {
+    await received(host, A, idleDiagnostics[index]);
     expect(host.kinds(A).filter((kind) => diagnostics.includes(kind))).toEqual(
-      diagnostics.slice(0, index + 1),
+      idleDiagnostics.slice(0, index + 1),
     );
     stages[index].release();
   }
+  expect(host.count(A, "get_history")).toBe(0);
 });
 
 test("known snapshot status replays captured events immediately, without late state clearing busy", async ({

@@ -1,15 +1,34 @@
-// Which readouts the composer footer shows.
-//
-// The footer is a fixed row of cache hit, context and session work. A narrow
-// window or a phone cannot fit all three beside the details jump, and some
-// users simply never look at one of them, so the visible set is a browser-local
-// preference. Native state stays the source of truth for the values themselves.
-export const FOOTER_METRICS = ["cache", "context", "work"] as const;
+import type { MessageKey } from "./i18n";
+
+type FooterMetricLabels = { label: MessageKey; shortLabel?: MessageKey };
+
+export const FOOTER_METRICS = [
+  "input",
+  "output",
+  "cached",
+  "cache",
+  "context",
+  "total",
+  "tools",
+  "runs",
+] as const;
 export type FooterMetric = (typeof FOOTER_METRICS)[number];
+
+export const FOOTER_METRIC_LABELS: Record<FooterMetric, FooterMetricLabels> = {
+  input: { label: "inputTokens" },
+  output: { label: "outputTokens" },
+  cached: { label: "cachedTokens" },
+  cache: { label: "cacheHit" },
+  context: { label: "context" },
+  total: { label: "totalTokens", shortLabel: "footerTotal" },
+  tools: { label: "footerLoadedToolCalls", shortLabel: "toolCalls" },
+  runs: { label: "footerRunCount", shortLabel: "footerRuns" },
+};
+
 export type FooterMetricPreference = FooterMetric[];
 
 const STORAGE_KEY = "rpi-web-footer-metrics";
-const DEFAULT_PREFERENCE: FooterMetricPreference = [...FOOTER_METRICS];
+const DEFAULT_PREFERENCE: FooterMetricPreference = ["cache", "context"];
 export const FOOTER_METRICS_STORAGE_KEY = STORAGE_KEY;
 
 let fallback: FooterMetricPreference | null = null;

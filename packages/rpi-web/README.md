@@ -558,9 +558,11 @@ Sessions are grouped by project. New sessions use the selected project as the to
 
 ### Composer footer and runtime details
 
-Expand **Settings → Footer readouts / 底部指标显示** to toggle **Cache hit**,
-**Context** and **Session work**. The browser remembers the selection and keeps
-the **details / 明细** button available even when every readout is hidden.
+Expand **Settings → Footer readouts / 底部指标显示** to choose which metrics
+appear under the composer. Cache hit and context are visible by default. Input,
+output, total and cached tokens, tool calls and agent runs are optional. Tool
+calls count the messages currently loaded in the chat. The browser remembers
+the selection and keeps the **details / 明细** button available.
 
 Context shows estimated tokens used and the model window. Web refreshes the
 native estimate with a `get_state` read after each assistant `message_end`.

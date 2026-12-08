@@ -10724,7 +10724,7 @@ test("mobile composer footer keeps model picker usable beside session metrics", 
   ).toContainText("129k / 227k");
   await expect(metrics.getByLabel(/^Cache hit:/)).toBeVisible();
   await expect(metrics.getByLabel(/^Cache hit: 20%$/)).toBeVisible();
-  await expect(metrics.getByLabel(/^Session work:/)).toBeVisible();
+  await expect(metrics.getByLabel(/^Session work:/)).toHaveCount(0);
   await expect(metrics.getByRole("button", { name: "details" })).toBeVisible();
   expect(
     await metrics.evaluate(
@@ -10739,7 +10739,7 @@ test("mobile composer footer keeps model picker usable beside session metrics", 
 
   for (const width of [320, 375, 390]) {
     await page.setViewportSize({ width, height: 844 });
-    await expect(metrics.locator(".composer-metric")).toHaveCount(3);
+    await expect(metrics.locator(".composer-metric")).toHaveCount(2);
     const layout = await metrics.evaluate((element) => {
       const tops = Array.from(
         element.querySelectorAll(".composer-metric"),
@@ -12291,14 +12291,7 @@ test.describe("run timing regressions", () => {
     totalBytes: 100,
     ...extra,
   });
-  // The footer asks for `{all:true}` (the whole session) independently of the
-  // per-row `entryIds` lookup. Assertions about row lookups must ignore the
-  // session-total request instead of assuming every request carries entryIds.
   type TimingQuery = { entryIds?: string[]; all?: boolean; cursor?: string };
-  const rowQueries = (queries: TimingQuery[]) =>
-    queries.filter((query) => !query.all);
-  const sessionQueries = (queries: TimingQuery[]) =>
-    queries.filter((query) => query.all === true);
   const gate = () => {
     let release!: () => void;
     const promise = new Promise<void>((resolve) => {
@@ -12313,216 +12306,6 @@ test.describe("run timing regressions", () => {
       }),
     );
   }
-
-  test("composer footer totals all native run durations in metric order", async ({
-    page,
-  }) => {
-    await mockHost(page);
-    // Only the newest round is in the loaded transcript. The footer must
-    // still add the older native run discovered by the all-session lookup.
-    await history(page, [finalMessage("work-final", "Worked")]);
-    const queries: unknown[] = [];
-    await page.route(timingRoute, (route) => {
-      const body = route.request().postDataJSON();
-      queries.push(body);
-      return route.fulfill({
-        json: timingPage(
-          body.all
-            ? [
-                nativeTiming("older-final", "older-run", "completed", 60_000),
-                nativeTiming("work-final", "work-run-1", "completed", 138_000),
-                nativeTiming("work-final", "work-run-2", "failed", 2_000),
-              ]
-            : [
-                nativeTiming("work-final", "work-run-1", "completed", 138_000),
-                nativeTiming("work-final", "work-run-2", "failed", 2_000),
-              ],
-        ),
-      });
-    });
-    await page.goto("/");
-    const metrics = page.locator(".composer-metrics.slim-metrics");
-    // The older run has no row in the loaded transcript, so summing the
-    // per-row timings would report only the most recent round.
-    await expect(
-      metrics.getByLabel("Session work: 3m 20s", { exact: true }),
-    ).toContainText("3m 20s");
-    expect(queries).toContainEqual({ all: true });
-    expect(queries).toContainEqual({
-      entryIds: ["work-final"],
-    });
-    const labels = await metrics
-      .locator(".composer-metric")
-      .evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute("aria-label")?.split(":")[0]),
-      );
-    expect(labels).toEqual(["Cache hit", "Context", "Session work"]);
-    await chooseLanguage(page, "zh");
-    await expect(
-      metrics.getByLabel("会话工作时长: 3m 20s", { exact: true }),
-    ).toBeVisible();
-  });
-
-  test("composer footer ticks during an active run and settles to recorded time", async ({
-    page,
-  }) => {
-    await mockHost(page);
-    const messages = [finalMessage()];
-    const liveRun = "current-run";
-    const now = new Date("2026-11-27T12:00:00Z");
-    const historyData = {
-      records: [],
-      hasMore: false,
-      openOperations: [
-        {
-          id: liveRun,
-          lane: "main",
-          intent: { kind: "run" },
-          timestamp: now.getTime() - 20_000,
-        },
-      ],
-    };
-    const nativeStart = gate();
-    const refresh = gate();
-    const completion = gate();
-    let refreshed = false;
-    let settled = false;
-    await page.clock.install({ time: now });
-    await page.route(snapshotRoute, (route) =>
-      route.fulfill({
-        json: {
-          sessionId,
-          messages: refreshed
-            ? [...messages, finalMessage("refreshed", "Refreshed transcript")]
-            : messages,
-          events: [],
-          lastSeq: settled ? 6 : refreshed ? 5 : 4,
-          status: settled ? "ready" : "running",
-        },
-      }),
-    );
-    await page.route(`**/api/v1/sessions/${sessionId}/open`, (route) =>
-      route.fulfill({ json: session }),
-    );
-    await page.route(
-      `**/api/v1/sessions/${sessionId}/commands`,
-      async (route) => {
-        if (route.request().postDataJSON().type !== "get_history")
-          return route.fallback();
-        await nativeStart.promise;
-        return route.fulfill({ json: response(historyData) });
-      },
-    );
-    await page.route(timingRoute, (route) =>
-      route.fulfill({
-        json: timingPage([
-          nativeTiming(undefined, "previous-run", "completed", 2_000),
-          ...(settled
-            ? [nativeTiming(undefined, liveRun, "completed", 36_000)]
-            : []),
-        ]),
-      }),
-    );
-    await page.route(
-      `**/api/v1/sessions/${sessionId}/events?*`,
-      async (route) => {
-        if (!refreshed) {
-          await refresh.promise;
-          refreshed = true;
-          return route.fulfill({
-            contentType: "text/event-stream",
-            body: 'retry: 100\nid: 5\nevent: agent_start\ndata: {"type":"agent_start"}\n\n',
-          });
-        }
-        await completion.promise;
-        const event = {
-          type: "agent_settled",
-          runId: liveRun,
-          outcome: "completed",
-        };
-        return route.fulfill({
-          contentType: "text/event-stream",
-          body: `retry: 60000\nid: 6\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
-        });
-      },
-    );
-
-    try {
-      await page.goto(`/?session=${sessionId}`);
-      const metric = page.getByLabel(/^Session work:/);
-      await expect(metric).toHaveAttribute(
-        "title",
-        "Recorded work time plus time since this page detected the current run",
-      );
-      nativeStart.release();
-      await expect(metric).toHaveAttribute(
-        "title",
-        "Recorded work time plus the current run",
-      );
-      refresh.release();
-      await expect(page.getByText("Refreshed transcript")).toBeVisible();
-      await expect(metric).toHaveAttribute(
-        "title",
-        "Recorded work time plus the current run",
-      );
-      const elapsedSeconds = async () => {
-        const text = await metric.innerText();
-        const part = (unit: string) =>
-          Number(text.match(new RegExp(`(\\d+)${unit}`))?.[1] ?? 0);
-        return part("h") * 3600 + part("m") * 60 + part("s");
-      };
-      await expect.poll(elapsedSeconds).toBeGreaterThanOrEqual(22);
-      const before = await elapsedSeconds();
-      await page.clock.runFor(2500);
-      await expect.poll(elapsedSeconds).toBeGreaterThanOrEqual(before + 2);
-      settled = true;
-      completion.release();
-      await expect(metric).toHaveText("38s");
-      await page.clock.runFor(3000);
-      await expect(metric).toHaveText("38s");
-    } finally {
-      nativeStart.release();
-      refresh.release();
-      completion.release();
-    }
-  });
-
-  test("composer footer shows unknown work when native timings are unavailable", async ({
-    page,
-  }) => {
-    await mockHost(page);
-    await history(page, [finalMessage()]);
-    await page.route(timingRoute, (route) =>
-      route.fulfill({ status: 501, json: { error: "unsupported" } }),
-    );
-    await page.goto("/");
-    const metrics = page.locator(".composer-metrics.slim-metrics");
-    await expect(metrics.getByLabel(/^Cache hit:/)).toBeVisible();
-    // Unknown is not zero: an unavailable lookup must not claim the agent did
-    // no work, so the metric reads exactly like the other unknown metrics.
-    await expect(
-      metrics.getByLabel("Session work: —", { exact: true }),
-    ).toContainText("—");
-  });
-
-  test("composer footer keeps a recorded zero-work session at zero", async ({
-    page,
-  }) => {
-    await mockHost(page);
-    await history(page, [finalMessage("zero-final", "Nothing to do")]);
-    await page.route(timingRoute, (route) =>
-      route.fulfill({
-        json: timingPage([
-          nativeTiming("zero-final", "zero-run", "completed", 0),
-        ]),
-      }),
-    );
-    await page.goto("/");
-    const metrics = page.locator(".composer-metrics.slim-metrics");
-    await expect(
-      metrics.getByLabel("Session work: 0s", { exact: true }),
-    ).toContainText("0s");
-  });
 
   test("run elapsed history attaches once after the final projected row and survives reload", async ({
     page,
@@ -12582,18 +12365,14 @@ test.describe("run timing regressions", () => {
       ).toHaveCount(0);
       await expect(page.locator(".tool-card .run-elapsed")).toHaveCount(0);
     }
-    const rows = rowQueries(requests);
-    expect(rows.length).toBeGreaterThanOrEqual(2);
-    for (const request of rows)
+    expect(requests.length).toBeGreaterThanOrEqual(2);
+    for (const request of requests) {
+      expect(request.all).toBeUndefined();
       expect(request.entryIds).toContain("elapsed-final");
+    }
     expect(
-      rows.filter((request) => !request.cursor).length,
+      requests.filter((request) => !request.cursor).length,
     ).toBeGreaterThanOrEqual(2);
-    // The session-total lookup is asked once per binding, not once per reload
-    // of the row list, and never reuses a row cursor.
-    expect(sessionQueries(requests).length).toBeGreaterThanOrEqual(1);
-    for (const request of sessionQueries(requests))
-      expect(request.cursor).toBeUndefined();
   });
 
   test("run elapsed live completion refreshes native snapshot before attaching the footer", async ({
@@ -17858,12 +17637,7 @@ test.describe("todo update grouping", () => {
       await history.locator(":scope > summary").click();
       await expect(originals.first()).toBeHidden();
       await readonly(page);
-      // The existing 450ms diagnostics timer may read get_history once per load.
-      // Expanding cards must not fetch message pages or submit mutations.
-      expect(reads.filter((body) => body.type !== "get_history")).toEqual([]);
-      expect(
-        reads.filter((body) => body.type === "get_history").length,
-      ).toBeLessThanOrEqual(snapshots);
+      expect(reads).toEqual([]);
       expect(snapshots).toBe(1);
       expect(
         await page.evaluate(
@@ -18126,9 +17900,6 @@ test.describe("todo update grouping", () => {
     try {
       await page.goto("/");
       await expect(topCards(page)).toHaveCount(1);
-      // Startup diagnostics are independent of transcript paging. Wait for and
-      // account for their one history read instead of racing the deferred task.
-      await expect.poll(() => requests).toEqual([{ type: "get_history" }]);
       await scrollPagingTo(page, 120);
       await expect
         .poll(
@@ -18160,7 +17931,6 @@ test.describe("todo update grouping", () => {
       await expect(latest.locator(".todo-history .todo-card")).toHaveCount(2);
       await expect(page.locator(".message.user")).toHaveCount(20);
       expect(requests).toMatchObject([
-        { type: "get_history" },
         { type: "get_messages", beforeId: "group-latest-call", limit: 48 },
       ]);
     } finally {
@@ -20510,8 +20280,8 @@ test("settings hide a footer readout without touching the values or the details 
     page.getByRole("heading", { name: "Mock session" }),
   ).toBeVisible();
   const metrics = page.locator(".slim-metrics .composer-metric");
-  // The default row keeps all three readouts beside the details jump.
-  await expect(metrics).toHaveCount(3);
+  // The default row keeps both readouts beside the details jump.
+  await expect(metrics).toHaveCount(2);
   await expect(metrics.filter({ hasText: /^20%$/ })).toHaveCount(1);
   await expect(page.locator(".slim-metrics .slim-metrics-more")).toBeVisible();
 
@@ -20535,8 +20305,8 @@ test("settings hide a footer readout without touching the values or the details 
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  // Only the toggled readout disappears; the rest and the jump stay.
-  await expect(metrics).toHaveCount(2);
+  await expect(metrics).toHaveCount(1);
+  await expect(metrics).toHaveAttribute("aria-label", /^Context:/);
   await expect(metrics.filter({ hasText: /^20%$/ })).toHaveCount(0);
   await expect(page.locator(".slim-metrics .slim-metrics-more")).toBeVisible();
   await expect
@@ -20545,17 +20315,122 @@ test("settings hide a footer readout without touching the values or the details 
         JSON.parse(localStorage.getItem("rpi-web-footer-metrics") ?? "null"),
       ),
     )
-    .toEqual(["context", "work"]);
+    .toEqual(["context"]);
 
   // The choice survives a reload instead of resetting to the default row.
   await page.reload();
   await expect(
     page.getByRole("heading", { name: "Mock session" }),
   ).toBeVisible();
-  await expect(page.locator(".slim-metrics .composer-metric")).toHaveCount(2);
+  await expect(metrics).toHaveCount(1);
   await expect(
     page.locator(".slim-metrics .composer-metric").filter({ hasText: /^20%$/ }),
   ).toHaveCount(0);
+});
+
+test("optional footer readouts use existing session data and fit on mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await mockHost(page, { contextUsage: { tokens: 129_000, window: 227_000 } });
+  await page.route(snapshotRoute, (route) =>
+    route.fulfill({
+      json: {
+        sessionId,
+        lastSeq: 4,
+        events: [],
+        messages: [
+          {
+            role: "assistant",
+            entryId: "footer-call-entry",
+            content: [
+              {
+                type: "toolCall",
+                id: "footer-call",
+                name: "read",
+                arguments: { path: "README.md" },
+              },
+            ],
+          },
+          {
+            role: "toolResult",
+            toolCallId: "footer-call",
+            content: [{ type: "text", text: "File read" }],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(`**/api/v1/sessions/${sessionId}/commands`, (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type !== "get_stats") return route.fallback();
+    return route.fulfill({
+      json: response(
+        {
+          inputTokens: 12_000,
+          outputTokens: 500,
+          totalTokens: 12_500,
+          cachedTokens: 2_500,
+          operationCounts: { run: 3 },
+        },
+        body.type,
+      ),
+    });
+  });
+  const statsReady = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/commands") &&
+      response.request().postDataJSON()?.type === "get_stats",
+  );
+  await page.goto("/");
+  await statsReady;
+  const strip = page.locator(".composer-metrics.slim-metrics");
+  await expect(strip.locator(".composer-metric")).toHaveCount(2);
+  await expect(strip.getByLabel("Context: 129k / 227k")).toBeVisible();
+
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog");
+  await settings.locator(".footer-metric-summary").click();
+  const readouts = [
+    ["Input tokens", "12k"],
+    ["Output tokens", "500"],
+    ["Total tokens", "13k"],
+    ["Cached tokens", "2.5k"],
+    ["Tool calls (loaded messages)", "1"],
+    ["Agent runs", "3"],
+  ];
+  for (const [label] of readouts) {
+    const option = settings.getByRole("checkbox", { name: label, exact: true });
+    await expect(option).not.toBeChecked();
+    await option.check();
+  }
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  for (const [label, value] of readouts) {
+    await expect(
+      strip.getByLabel(`${label}: ${value}`, { exact: true }),
+    ).toBeVisible();
+  }
+  const readoutsWithIcons = [
+    ["Input tokens", "12k", "arrow-down-to-line"],
+    ["Output tokens", "500", "arrow-up-from-line"],
+    ["Cached tokens", "2.5k", "database-zap"],
+  ];
+  const metrics = strip.locator(".composer-metric");
+  for (const [index, [label, value, icon]] of readoutsWithIcons.entries()) {
+    const metric = metrics.nth(index);
+    await expect(metric).toHaveAttribute("aria-label", `${label}: ${value}`);
+    await expect(metric).toHaveText(value);
+    await expect(metric.locator(`svg.lucide-${icon}`)).toBeVisible();
+  }
+  await expect(strip.getByRole("button", { name: "details" })).toBeVisible();
+  expect(
+    await strip.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+
+  await page.reload();
+  await expect(strip.getByLabel("Agent runs: 3", { exact: true })).toBeVisible();
+  await expect(strip.locator(".composer-metric")).toHaveCount(8);
 });
 
 test("settings describe the default service with smart names off", async ({

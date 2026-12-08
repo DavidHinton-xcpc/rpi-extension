@@ -539,17 +539,14 @@ test("closed by default; loaded user, LLM, correlated tool and native run timing
   await open(page, host);
   await expect(pane(page)).toHaveCount(0);
   await expect(detailsJump(page)).toBeVisible();
-  // Two independent readers share the endpoint: the per-row lookup keyed by the
-  // visible entry IDs, and the composer footer's session-total `{all:true}`
-  // lookup. Opening the pane must not add a third request.
-  await expect.poll(() => host.count(A, "run-timings/query")).toBe(2);
+  // The transcript reads timings for its loaded entry IDs.
+  await expect.poll(() => host.count(A, "run-timings/query")).toBe(1);
   const timingBodies = host.calls
     .filter((call) => call.kind === "run-timings/query")
     .map((call) => call.body);
-  expect(timingBodies).toContainEqual({
-    entryIds: [`${A}-user`, `${A}-assistant`, `${A}-result`],
-  });
-  expect(timingBodies).toContainEqual({ all: true });
+  expect(timingBodies).toEqual([
+    { entryIds: [`${A}-user`, `${A}-assistant`, `${A}-result`] },
+  ]);
   // Initial diagnostics are deliberately deferred; finish them before measuring
   // whether opening the local projection itself causes another request.
   await expect.poll(() => host.count(A, "get_auth_status")).toBe(1);

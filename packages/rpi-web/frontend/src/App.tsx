@@ -19,13 +19,16 @@ import {
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowDownToLine,
   ArrowUp,
+  ArrowUpFromLine,
   Bot,
   Check,
   ChevronDown,
   Code2,
   Copy,
   Database,
+  DatabaseZap,
   Download,
   Files,
   Gauge,
@@ -53,6 +56,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import { useInstallApp } from "./installApp";
 import {
@@ -83,9 +87,11 @@ import {
 import { rememberConnectionError } from "./connectionErrors";
 import {
   FOOTER_METRICS,
+  FOOTER_METRIC_LABELS,
   normalizeFooterMetrics,
   readFooterMetricPreference,
   writeFooterMetricPreference,
+  type FooterMetric,
   type FooterMetricPreference,
 } from "./footerMetrics";
 import {
@@ -157,14 +163,9 @@ import {
   SESSION_PUSH_EVENTS,
 } from "./sessionPush";
 import { restoreRowsWithNotes } from "./localNotes";
-import {
-  useRunTimings,
-  useSessionRunTimings,
-  timingByRow,
-} from "./useRunTimings";
+import { useRunTimings, timingByRow } from "./useRunTimings";
 import { groupTodoUpdates, isTodoTool } from "./todoGroups";
 import { RunElapsed } from "./RunElapsed";
-import { SessionWork } from "./SessionWork";
 import { ExecutionTrace } from "./ExecutionTracePanel";
 import {
   ToolProgramChildren,
@@ -588,6 +589,18 @@ function formatTokens(value: number) {
   if (value >= 1_000)
     return `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}k`;
   return String(Math.round(value));
+}
+
+const FOOTER_METRIC_ICONS: Partial<Record<FooterMetric, LucideIcon>> = {
+  input: ArrowDownToLine,
+  output: ArrowUpFromLine,
+  cached: DatabaseZap,
+  cache: Database,
+  context: Gauge,
+};
+
+function formatFooterTokens(value: number | null) {
+  return value == null ? "—" : formatTokens(value);
 }
 
 function statNumber(
@@ -1448,6 +1461,15 @@ export default function App() {
   const traceBinding = `${sessionId}:${connectionRevision}:${navigationRevision.current}`;
   const historical = useHistoricalMessages(sessionId, traceBinding);
   const displayedRows = historical.active ? historical.rows : rows;
+  const showToolCallCount = footerMetrics.includes("tools");
+  const loadedToolCallCount = useMemo(() => {
+    if (!showToolCallCount || loadingSession) return null;
+    const calls = new Set<string>();
+    for (const row of displayedRows) {
+      if (row.kind === "tool") calls.add(row.nativeToolCallId ?? row.id);
+    }
+    return calls.size;
+  }, [displayedRows, loadingSession, showToolCallCount]);
   const [messageSearchOpen, setMessageSearchOpen] = useState(false);
   const [messageSearchQuery, setMessageSearchQuery] = useState("");
   const [messageSearchHistory, setMessageSearchHistory] = useState<
@@ -1483,37 +1505,6 @@ export default function App() {
   const displayedTimings = historical.active
     ? historicalRunTimings
     : runTimings;
-  // The footer totals every finished native run in the session. Per-row
-  // timing queries are limited to the visible transcript window, which can
-  // exclude all but the newest round in history views.
-  const sessionTimings = useSessionRunTimings(
-    sessionId,
-    `${connectionRevision}:${navigationRevision.current}`,
-    !loadingSession && Boolean(capabilities),
-    settleTick,
-  );
-  // A missing or unsupported timing lookup is unknown, not zero work: the
-  // footer shows "—" exactly like cache hit and context, and only an actually
-  // recorded run can produce "0s".
-  const sessionWorkMs = useMemo(
-    () =>
-      sessionTimings.length
-        ? sessionTimings.reduce(
-            (total, timing) =>
-              total +
-              (Number.isFinite(timing.elapsedMs) ? timing.elapsedMs : 0),
-            0,
-          )
-        : null,
-    [sessionTimings],
-  );
-  // Fast transcript refreshes omit native history. Keep the start tied to the
-  // selected session and run boundary independently of the diagnostics page.
-  const runClockBinding = `${traceBinding}:${settleTick}`;
-  const [nativeRunStart, setNativeRunStart] = useState<{
-    binding: string;
-    timestamp: number;
-  }>();
   const runFooters = useMemo(
     () => timingByRow(displayedRows, displayedTimings),
     [displayedRows, displayedTimings],
@@ -1742,6 +1733,20 @@ export default function App() {
       messageStats?.sessionId === sessionId ? messageStats.stats : null,
       activeModel?.contextWindow ?? null,
     );
+  const footerCacheHit = cacheHitRatio(displayStats);
+  const operationCounts = displayStats?.operationCounts;
+  const footerValues: Record<FooterMetric, string> = {
+    cache: footerCacheHit == null ? "—" : `${Math.round(footerCacheHit * 100)}%`,
+    context: displayContext
+      ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)}`
+      : "—",
+    input: formatFooterTokens(inputTokenCount(displayStats)),
+    output: formatFooterTokens(outputTokenCount(displayStats)),
+    total: formatFooterTokens(totalTokenCount(displayStats)),
+    cached: formatFooterTokens(cachedTokenCount(displayStats)),
+    tools: loadedToolCallCount == null ? "—" : String(loadedToolCallCount),
+    runs: operationCounts ? String(operationCounts.run ?? 0) : "—",
+  };
   const [levels, setLevels] = useState<string[]>([]);
   const [modelPending, setModelPending] = useState(false);
   const [, setModelPreferenceRevision] = useState(0);
@@ -4344,25 +4349,6 @@ export default function App() {
             );
         });
       }
-      if (supported.has("get_history")) {
-        jobs.push(async () => {
-          const value = await api.history(id, {}, controller.signal);
-          if (!current()) return;
-          if (runActive) {
-            const timestamp = value.openOperations?.find((record) => {
-              const intent = record.intent as
-                { kind?: unknown } | null | undefined;
-              return record.lane === "main" && intent?.kind === "run";
-            })?.timestamp;
-            if (
-              typeof timestamp === "number" &&
-              Number.isSafeInteger(timestamp) &&
-              timestamp > 0
-            )
-              setNativeRunStart({ binding: runClockBinding, timestamp });
-          }
-        });
-      }
       if (actions.has("provider_auth") && supported.has("get_auth_status")) {
         jobs.push(async () => {
           await api.authStatus(id, controller.signal);
@@ -4389,14 +4375,7 @@ export default function App() {
           diagnosticsAbort.current = null;
       }
     },
-    [
-      supported,
-      actions,
-      clearAccess,
-      runActive,
-      runClockBinding,
-      refreshQueue,
-    ],
+    [supported, actions, clearAccess, refreshQueue],
   );
 
   // Older servers only expose the current queue as a read. Modern streams
@@ -6757,13 +6736,7 @@ export default function App() {
                   <div className="settings-row" key={metric}>
                     <div className="settings-row-label">
                       <label htmlFor={`settings-footer-${metric}`}>
-                        {t(
-                          metric === "cache"
-                            ? "cacheHit"
-                            : metric === "context"
-                              ? "context"
-                              : "sessionWork",
-                        )}
+                        {t(FOOTER_METRIC_LABELS[metric].label)}
                       </label>
                     </div>
                     <span className="settings-switch">
@@ -8050,58 +8023,33 @@ export default function App() {
                 <div
                   className="composer-metrics slim-metrics"
                   aria-label={footerMetrics
-                    .map((metric) =>
-                      metric === "cache"
-                        ? t("cacheHit")
-                        : metric === "context"
-                          ? t("context")
-                          : t("sessionWork"),
-                    )
+                    .map((metric) => t(FOOTER_METRIC_LABELS[metric].label))
                     .join(", ")}
                 >
-                  {footerMetrics.includes("cache") && (
-                    <span
-                      className="composer-metric"
-                      title={t("cacheHit")}
-                      aria-label={`${t("cacheHit")}: ${cacheHitRatio(displayStats) == null ? "—" : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}`}
-                    >
-                      <Database size={12} aria-hidden="true" />
-                      <strong>
-                        {cacheHitRatio(displayStats) == null
-                          ? "—"
-                          : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
-                      </strong>
-                    </span>
-                  )}
-                  {footerMetrics.includes("context") && (
-                    <span
-                      className="composer-metric"
-                      title={`${t("context")}: ${displayContext ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)} (${displayContext.percent}%)` : "—"}`}
-                      aria-label={`${t("context")}: ${displayContext ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)}` : "—"}`}
-                    >
-                      <Gauge size={12} aria-hidden="true" />
-                      <strong>
-                        {displayContext
-                          ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)}`
-                          : "—"}
-                      </strong>
-                    </span>
-                  )}
-                  {footerMetrics.includes("work") && (
-                    <SessionWork
-                      key={runClockBinding}
-                      completedMs={sessionWorkMs}
-                      running={
-                        runActive && !loadingSession && !connectionFailed
-                      }
-                      startedAt={
-                        nativeRunStart?.binding === runClockBinding
-                          ? nativeRunStart.timestamp
-                          : undefined
-                      }
-                      language={language}
-                    />
-                  )}
+                  <div className="slim-metrics-readouts">
+                    {footerMetrics.map((metric) => {
+                      const { label, shortLabel } = FOOTER_METRIC_LABELS[metric];
+                      const value = footerValues[metric];
+                      const name = `${t(label)}: ${value}`;
+                      const Icon = FOOTER_METRIC_ICONS[metric];
+                      return (
+                        <span
+                          className="composer-metric"
+                          key={metric}
+                          title={
+                            metric === "context" && displayContext
+                              ? `${name} (${displayContext.percent}%)`
+                              : name
+                          }
+                          aria-label={name}
+                        >
+                          {Icon && <Icon size={12} aria-hidden="true" />}
+                          {shortLabel && <span>{t(shortLabel)}</span>}
+                          <strong>{value}</strong>
+                        </span>
+                      );
+                    })}
+                  </div>
                   <button
                     type="button"
                     className="slim-metrics-more"
