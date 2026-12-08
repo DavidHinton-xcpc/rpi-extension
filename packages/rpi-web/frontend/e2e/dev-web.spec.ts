@@ -5201,6 +5201,9 @@ test("streamed assistant text keeps a monotonic transcript height", async ({
   const transcript = page.locator(".transcript");
   const body = page.locator(".message.assistant .markdown-body");
   await expect(body).toContainText("Here is the plan");
+  // Let the fixture's initial queue read settle the composer geometry before
+  // measuring the effect of streamed Markdown on the transcript.
+  await expect(page.locator(".composer-queue-panel")).toBeVisible();
   await transcript.evaluate((node) => {
     node.scrollTop = node.scrollHeight;
   });
@@ -8972,6 +8975,7 @@ for (const target of ["chat", "project"]) {
     await page.goto("/");
     const composer = page.locator(".composer textarea");
     await composer.fill("Recover this draft");
+    await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
     await composer.press("Enter");
     await expect.poll(() => pending).toBe(true);
     if (target === "chat")
@@ -10448,7 +10452,7 @@ for (const mode of [
   });
 }
 
-test("composer omits the redundant project path and branch strip", async ({
+test("composer starts with the text box on desktop and mobile", async ({
   page,
 }) => {
   await mockHost(page);
@@ -10465,11 +10469,23 @@ test("composer omits the redundant project path and branch strip", async ({
   );
   await page.goto("/");
 
-  // The empty layout placeholder remains mounted so the composer keeps its
-  // original height; the visible path/branch strip itself is gone.
-  await expect(page.locator(".composer-workspace")).toBeEmpty();
-  await expect(page.locator(".composer-context-line")).toHaveCount(0);
-  await expect(page.locator(".composer textarea")).toBeVisible();
+  const composer = page.locator(".composer");
+  const textarea = composer.locator("textarea");
+  await expect(
+    composer.locator(".composer-workspace, .composer-context-line"),
+  ).toHaveCount(0);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(textarea).toBeVisible();
+    const topInset = await textarea.evaluate((input) =>
+      input.getBoundingClientRect().top -
+      input.parentElement!.getBoundingClientRect().top,
+    );
+    expect(topInset).toBeLessThanOrEqual(2);
+    await expect(
+      composer.getByRole("button", { name: "Send message", exact: true }),
+    ).toBeVisible();
+  }
   await expect(page.getByText("codex/a-long-worktree-branch")).toHaveCount(0);
   await expect(page.getByText("worktree", { exact: true })).toHaveCount(0);
 });

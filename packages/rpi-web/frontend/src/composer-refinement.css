@@ -1,81 +1,7 @@
-/* Composer refinement: keep context, writing area, tools, and send action
-   visually separate instead of letting every control compete in one row. */
+/* Composer layout for the writing area, tools, and send action. */
 .workspace .composer {
   padding: 0 0 7px;
   background: var(--surface);
-}
-.workspace .composer-workspace {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 3px;
-  padding: 7px 14px 8px;
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--soft) 48%, transparent);
-}
-.composer-context-line,
-.composer-runtime-meta {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-.composer-context-line {
-  gap: 12px;
-}
-.workspace .composer-workspace-path {
-  flex: 1 1 auto;
-  width: auto;
-  padding: 3px 0;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 500;
-}
-@media (hover: hover) {
-  .workspace .composer-workspace-path:hover:not(:disabled) {
-    color: var(--text);
-    background: transparent;
-  }
-}
-.workspace .composer-workspace-meta {
-  width: auto;
-  flex: 0 1 auto;
-  justify-content: flex-end;
-  gap: 5px;
-}
-.workspace .composer-workspace-branch,
-.workspace .composer-workspace-worktree {
-  max-width: 150px;
-  padding: 3px 2px;
-  font-size: 10px;
-}
-.composer-runtime-meta {
-  gap: 6px;
-  justify-content: flex-start;
-  overflow: hidden;
-}
-.composer-runtime-meta > .dropdown-anchor {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: min(250px, 42vw);
-}
-.composer-runtime-meta > .dropdown-anchor > button {
-  min-height: 27px;
-  max-width: 100%;
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 10.5px;
-}
-@media (hover: hover) {
-  .composer-runtime-meta > .dropdown-anchor > button:hover:not(:disabled) {
-    border-color: var(--text);
-    background: var(--hover);
-  }
-}
-.composer-runtime-meta > .dropdown-anchor > button[aria-expanded="true"] {
-  border-color: var(--text);
-  background: var(--hover);
 }
 .workspace .composer-attachments {
   margin: 9px 14px 0;
@@ -344,45 +270,6 @@
 @media (max-width: 767px) {
   .workspace .composer-runtime-controls {
     padding-left: 0;
-  }
-  .workspace .composer-workspace {
-    gap: 3px;
-    padding: 7px 12px 6px;
-  }
-  .composer-context-line {
-    flex-wrap: nowrap;
-    gap: 3px 8px;
-    overflow: hidden;
-  }
-  .workspace .composer-workspace-path {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
-  }
-  .workspace .composer-workspace-meta {
-    flex: 0 0 auto;
-    width: auto;
-    max-width: 48%;
-    justify-content: flex-end;
-    overflow: hidden;
-  }
-  .workspace .composer-workspace-branch {
-    max-width: 32vw;
-  }
-  .workspace .composer-workspace-worktree {
-    max-width: none;
-  }
-  .composer-runtime-meta {
-    width: 100%;
-    gap: 5px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .composer-runtime-meta::-webkit-scrollbar {
-    display: none;
-  }
-  .composer-runtime-meta > .dropdown-anchor {
-    max-width: min(220px, 58vw);
   }
   .workspace .composer textarea {
     min-height: 92px;

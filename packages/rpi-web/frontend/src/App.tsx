@@ -7649,11 +7649,6 @@ export default function App() {
                 onDragLeave={onComposerDragLeave}
                 onDrop={onComposerDrop}
               >
-                {/* Keep the historical context mount as an empty placeholder:
-                    its CSS reserves one composer row, and removing the element
-                    changes the transcript scroll extent while a run streams.
-                    The path/branch strip itself is gone for good. */}
-                <div className="composer-workspace" aria-hidden="true" />
                 <input
                   ref={fileInputRef}
                   type="file"
