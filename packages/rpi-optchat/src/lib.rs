@@ -179,134 +179,135 @@ struct Hydrated {
     profile: String,
 }
 
-/// Reload the log from the current session branch. Only `optchat-entry` entries
-/// are requested, and a host that cannot filter them is refused rather than
-/// reading the whole branch.
-fn hydrate() -> Result<Hydrated, String> {
-    let mut mark = BranchMark::default();
-    let mut entries: Vec<memory::Entry> = Vec::new();
-    let mut nodes: Vec<(u32, u64, String)> = Vec::new();
-    let mut compact: Option<bool> = None;
-    let mut profile: Option<String> = None;
-    let mut view: Option<(Vec<(u32, u64)>, bool)> = None;
-    let mut after: Option<u64> = None;
-    for _ in 0..(MAX_ENTRIES / HYDRATE_PAGE + 4) {
-        let mut args = json!({
-            "customTypes": [
-                ENTRY_TYPE,
-                compact::NODE_TYPE,
-                compact::CONFIG_TYPE,
-                PROFILE_TYPE,
-                VIEW_TYPE,
-            ],
-            "limit": HYDRATE_PAGE,
-            "order": "oldestFirst",
-        });
-        if let Some(seq) = after {
-            args["afterSeq"] = json!(seq);
-        }
-        let value = call_runtime(RuntimeActionId::GetSessionBranch, args)?;
-        if value.get("filtered").and_then(Value::as_bool) != Some(true) {
-            return Err(
-                "This rpi host answered GetSessionBranch without `filtered: true`; upgrade rpi so \
-                 OptChat reads only its own entries."
-                    .into(),
+/// Keep each page and its metadata on the same branch when the host supplies
+/// a branch identity. Hosts that omit it still use the cache's lifecycle guard.
+#[derive(Default)]
+struct BranchReader {
+    scope: Option<(Option<String>, Option<String>)>,
+}
+
+impl BranchReader {
+    /// Visit entries newest first. Returning false stops the scan.
+    fn scan(
+        &mut self,
+        custom_type: &str,
+        mut visit: impl FnMut(&Value, &Value) -> bool,
+    ) -> Result<(), String> {
+        let mut after = None;
+        for _ in 0..(MAX_ENTRIES / HYDRATE_PAGE + 4) {
+            let value = branch_page(custom_type, HYDRATE_PAGE, after)?;
+            let scope = (
+                value["sessionId"].as_str().map(str::to_owned),
+                value["leafId"].as_str().map(str::to_owned),
             );
-        }
-        mark.session = value["sessionId"].as_str().map(str::to_owned);
-        let page = value
-            .get("entries")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if page.is_empty() {
-            break;
-        }
-        for record in &page {
-            if record.get("type").and_then(Value::as_str) != Some("custom") {
-                continue;
+            if self.scope.get_or_insert_with(|| scope.clone()) != &scope {
+                return Err("OptChat branch changed while loading memory".into());
             }
-            let Some(custom_type) = record.get("customType").and_then(Value::as_str) else {
-                continue;
+            let Some(page) = value["entries"].as_array() else {
+                break;
             };
-            if custom_type != ENTRY_TYPE
-                && custom_type != compact::NODE_TYPE
-                && custom_type != compact::CONFIG_TYPE
-                && custom_type != PROFILE_TYPE
-                && custom_type != VIEW_TYPE
-            {
-                continue;
-            }
-            let Some(data) = record.get("data") else {
-                continue;
-            };
-            match custom_type {
-                ENTRY_TYPE => {
-                    if let Ok(entry) = serde_json::from_value::<memory::Entry>(data.clone()) {
-                        mark.observe_entry(record, entry.i);
-                        entries.push(entry);
+            for record in page {
+                if record["type"] == "custom" && record["customType"] == custom_type {
+                    if let Some(data) = record.get("data") {
+                        if !visit(record, data) {
+                            return Ok(());
+                        }
                     }
-                }
-                compact::NODE_TYPE => {
-                    let l = data.get("l").and_then(Value::as_u64).unwrap_or(0) as u32;
-                    let i = data.get("i").and_then(Value::as_u64).unwrap_or(0);
-                    if let Some(text) = data.get("text").and_then(Value::as_str) {
-                        nodes.push((l, i, text.to_string()));
-                    }
-                }
-                compact::CONFIG_TYPE => {
-                    if let Some(enabled) = data.get("compact").and_then(Value::as_bool) {
-                        compact = Some(enabled);
-                    }
-                }
-                PROFILE_TYPE => {
-                    if let Some(name) = data.get("name").and_then(Value::as_str) {
-                        profile = Some(name.to_string());
-                    }
-                }
-                _ => {
-                    let parts: Vec<(u32, u64)> = data
-                        .get("parts")
-                        .and_then(Value::as_array)
-                        .map(|parts| {
-                            parts
-                                .iter()
-                                .filter_map(|part| {
-                                    let part = part.as_array()?;
-                                    Some((
-                                        u32::try_from(part.first()?.as_u64()?).ok()?,
-                                        part.get(1)?.as_u64()?,
-                                    ))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let merging = data
-                        .get("merging")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    view = Some((parts, merging));
                 }
             }
+            if page.len() < HYDRATE_PAGE {
+                break;
+            }
+            // The host uses an exclusive lower cursor in newest-first order.
+            let next = page
+                .last()
+                .and_then(|record| record["seq"].as_u64())
+                .filter(|&seq| after.is_none_or(|cursor| seq < cursor))
+                .ok_or("OptChat branch pagination did not advance")?;
+            after = Some(next);
         }
-        let last = page
-            .iter()
-            .filter_map(|record| record.get("seq").and_then(Value::as_u64))
-            .max();
-        match last {
-            Some(seq) if page.len() >= HYDRATE_PAGE => after = Some(seq),
-            _ => break,
-        }
+        Ok(())
     }
+
+    fn newest<T>(
+        &mut self,
+        custom_type: &str,
+        mut parse: impl FnMut(&Value) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        let mut newest = None;
+        self.scan(custom_type, |_, data| {
+            newest = parse(data);
+            newest.is_none()
+        })?;
+        Ok(newest)
+    }
+}
+
+/// Load the newest memory window. Scan the other record types independently so
+/// view updates cannot displace messages, and settings can predate the window.
+fn hydrate() -> Result<Hydrated, String> {
+    let mut reader = BranchReader::default();
+    let mut mark = BranchMark::default();
+    let mut entries = Vec::new();
+    let mut oldest_message_seq = None;
+    reader.scan(ENTRY_TYPE, |record, data| {
+        if let Ok(entry) = serde_json::from_value::<memory::Entry>(data.clone()) {
+            if mark.newest.is_none() {
+                mark.observe_entry(record, entry.i);
+            }
+            oldest_message_seq = record["seq"].as_u64();
+            entries.push(entry);
+        }
+        entries.len() < MAX_ENTRIES
+    })?;
+    mark.session = reader
+        .scope
+        .as_ref()
+        .and_then(|(session, _)| session.clone());
+    entries.reverse();
     let mut memory = Memory::load(entries);
-    memory.trim_to(MAX_ENTRIES);
-    for (l, i, text) in nodes {
-        memory.install_node(l, i, text);
+
+    if memory.len() > 0 {
+        let mut nodes = Vec::new();
+        reader.scan(compact::NODE_TYPE, |record, data| {
+            // A summary is written after the messages it covers.
+            if record["seq"]
+                .as_u64()
+                .zip(oldest_message_seq)
+                .is_some_and(|(seq, oldest)| seq < oldest)
+            {
+                return false;
+            }
+            let l = data.get("l").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let i = data.get("i").and_then(Value::as_u64).unwrap_or(0);
+            if let Some(text) = data.get("text").and_then(Value::as_str) {
+                nodes.push((l, i, text.to_owned()));
+            }
+            true
+        })?;
+        for (l, i, text) in nodes.into_iter().rev() {
+            memory.install_node(l, i, text);
+        }
     }
-    if let Some((parts, merging)) = view {
-        // A shape saved before a trim may no longer tile the window; then the
-        // log is folded afresh instead of refusing the session.
-        memory.restore_view(&parts, merging);
+    let compact = reader.newest(compact::CONFIG_TYPE, |data| data["compact"].as_bool())?;
+    let profile = reader.newest(PROFILE_TYPE, |data| {
+        data["name"].as_str().map(str::to_owned)
+    })?;
+    if let Some(view) = reader.newest(VIEW_TYPE, |data| Some(data.clone()))? {
+        let parts = view["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| {
+                let part = part.as_array()?;
+                Some((
+                    u32::try_from(part.first()?.as_u64()?).ok()?,
+                    part.get(1)?.as_u64()?,
+                ))
+            })
+            .collect::<Vec<_>>();
+        // A saved shape that no longer tiles the window is folded afresh.
+        memory.restore_view(&parts, view["merging"].as_bool().unwrap_or(false));
     }
     Ok(Hydrated {
         mark,
@@ -327,16 +328,22 @@ fn default_profile() -> String {
         .unwrap_or_else(|| "default".to_string())
 }
 
-/// Read one latest entry and the host's branch identity for this session.
-fn latest(custom_type: &str) -> Result<Value, String> {
-    let value = call_runtime(
-        RuntimeActionId::GetSessionBranch,
-        json!({"customTypes": [custom_type], "limit": 1, "order": "newestFirst"}),
-    )?;
+/// Read a filtered new-to-old page from the host's active branch.
+fn branch_page(custom_type: &str, limit: usize, after: Option<u64>) -> Result<Value, String> {
+    let mut args = json!({"customTypes": [custom_type], "limit": limit, "order": "newestFirst"});
+    if let Some(seq) = after {
+        args["afterSeq"] = json!(seq);
+    }
+    let value = call_runtime(RuntimeActionId::GetSessionBranch, args)?;
     if value["filtered"].as_bool() != Some(true) {
         return Err("This rpi host answered GetSessionBranch without `filtered: true`".into());
     }
     Ok(value)
+}
+
+/// Read one latest entry and the host's branch identity for this session.
+fn latest(custom_type: &str) -> Result<Value, String> {
+    branch_page(custom_type, 1, None)
 }
 
 fn memory_mark(value: &Value) -> BranchMark {
@@ -418,12 +425,7 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Result<T, String> {
             }
         }
 
-        let Hydrated {
-            mark,
-            memory,
-            compact,
-            profile,
-        } = hydrate()?;
+        let hydrated = hydrate();
         let mut cache = registration
             .state
             .lock()
@@ -431,6 +433,12 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Result<T, String> {
         if cache.revision != revision {
             continue;
         }
+        let Hydrated {
+            mark,
+            memory,
+            compact,
+            profile,
+        } = hydrated?;
         cache.revision += 1;
         registration.invalidate_compaction();
         let state = cache.state.insert(State {

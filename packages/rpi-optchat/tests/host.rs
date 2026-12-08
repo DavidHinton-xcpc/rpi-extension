@@ -27,6 +27,7 @@ static EVENTS: Mutex<Vec<(EventTag, EventHandlerFn)>> = Mutex::new(Vec::new());
 
 /// The fake branch: ordered `(seq, record)` pairs, exactly as a host reports them.
 static BRANCH: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+static BRANCH_GENERATION: Mutex<u64> = Mutex::new(0);
 /// Every `AppendEntry` the plugin made, in call order.
 static APPENDED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 /// Every `SetStatus`, in call order.
@@ -49,6 +50,7 @@ static PROJECT_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 fn lock() -> MutexGuard<'static, ()> {
     let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     *BRANCH.lock().unwrap() = Vec::new();
+    *BRANCH_GENERATION.lock().unwrap() = 0;
     *APPENDED.lock().unwrap() = Vec::new();
     *STATUS.lock().unwrap() = Vec::new();
     *QUERIES.lock().unwrap() = Vec::new();
@@ -100,6 +102,7 @@ fn runtime_action(action, args, out, _user_data) {
             };
             if switch {
                 BRANCH.lock().unwrap().clear();
+                *BRANCH_GENERATION.lock().unwrap() += 1;
                 seed(&[(0, "user", "new branch")]);
                 emit(EventTag::SessionTree, StablePluginEvent::empty(EventTag::SessionTree));
             }
@@ -129,9 +132,9 @@ fn runtime_action(action, args, out, _user_data) {
 
 fn get_session_branch(args: &Value) -> Value {
     QUERIES.lock().unwrap().push(args.clone());
-    let records = BRANCH.lock().unwrap().clone();
+    let records = BRANCH.lock().unwrap();
     if !*HONORS_FILTER.lock().unwrap() {
-        return json!({"entries": records});
+        return json!({"entries": &*records});
     }
     let types: Vec<String> = args
         .get("customTypes")
@@ -143,29 +146,31 @@ fn get_session_branch(args: &Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    let after = args.get("afterSeq").and_then(Value::as_u64).unwrap_or(0);
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(200)
-        .max(1) as usize;
-    let newest_first = args.get("order").and_then(Value::as_str) == Some("newestFirst");
-    let selected: Vec<Value> = records
-        .iter()
-        .filter(|record| {
-            record.get("seq").and_then(Value::as_u64).unwrap_or(0) > after
-                && types
-                    .iter()
-                    .any(|want| record.get("customType").and_then(Value::as_str) == Some(want))
-        })
-        .cloned()
-        .collect();
-    let page: Vec<Value> = if newest_first {
-        selected.into_iter().rev().take(limit).collect()
-    } else {
-        selected.into_iter().take(limit).collect()
+    let after = args["afterSeq"].as_u64();
+    let limit = args["limit"].as_u64().unwrap_or(200).max(1) as usize;
+    let newest_first = args["order"].as_str() == Some("newestFirst");
+    let matches = |record: &&Value| {
+        let seq = record["seq"].as_u64().unwrap();
+        after.is_none_or(|cursor| {
+            if newest_first {
+                seq < cursor
+            } else {
+                seq > cursor
+            }
+        }) && types
+            .iter()
+            .any(|want| record["customType"].as_str() == Some(want))
     };
-    json!({"entries": page, "count": page.len(), "filtered": true})
+    let page: Vec<&Value> = if newest_first {
+        records.iter().rev().filter(matches).take(limit).collect()
+    } else {
+        records.iter().filter(matches).take(limit).collect()
+    };
+    let leaf_id = (!records.is_empty()).then(|| {
+        let generation = *BRANCH_GENERATION.lock().unwrap();
+        format!("{generation}:{}", records.len())
+    });
+    json!({"entries": page, "count": page.len(), "filtered": true, "sessionId": "test", "leafId": leaf_id})
 }
 
 fn append_entry(args: &Value) -> Value {
@@ -368,6 +373,66 @@ fn hydrate_reads_entries_nodes_view_and_settings_from_the_branch() {
 }
 
 #[test]
+fn a_long_branch_keeps_its_tail_and_tool_events_append_without_reloading() {
+    let _guard = start();
+    const MESSAGES: u64 = 21_324;
+    BRANCH.lock().unwrap().push(json!({
+        "seq": 1,
+        "type": "custom",
+        "customType": "optchat-profile",
+        "data": {"name": "old-profile"},
+    }));
+    let entries: Vec<_> = (0..MESSAGES).map(|id| (id, "user", "hello")).collect();
+    seed(&entries);
+    for _ in 0..900 {
+        append_entry(&json!({"customType": "optchat-view", "data": {"parts": []}}));
+    }
+    APPENDED.lock().unwrap().clear();
+
+    let status = text("status");
+    assert!(
+        status.contains("20000 messages (ids 1324..21324)"),
+        "{status}"
+    );
+    assert!(status.contains("profile `old-profile`"), "{status}");
+    QUERIES.lock().unwrap().clear();
+
+    emit(
+        EventTag::ToolExecutionStart,
+        StablePluginEvent::tool_call(
+            EventTag::ToolExecutionStart,
+            StbString::from_string("call-1".into()),
+            StbString::from_string("write".into()),
+            StbString::from_string(r#"{"path":"example.txt"}"#.into()),
+        ),
+    );
+    emit(
+        EventTag::ToolExecutionEnd,
+        StablePluginEvent::tool_result(
+            EventTag::ToolExecutionEnd,
+            StbString::from_string("call-1".into()),
+            StbString::from_string("write".into()),
+            StbString::from_string("wrote the file".into()),
+            false,
+        ),
+    );
+
+    let appended = APPENDED.lock().unwrap();
+    assert_eq!(appended.len(), 2, "{appended:?}");
+    assert_eq!(appended[0]["data"]["i"], MESSAGES);
+    assert_eq!(appended[0]["data"]["kind"], "tool");
+    assert_eq!(appended[1]["data"]["i"], MESSAGES + 1);
+    assert_eq!(appended[1]["data"]["kind"], "echo");
+    for entry in appended.iter() {
+        assert_eq!(entry["data"]["receipt"], "call-1");
+    }
+    for query in QUERIES.lock().unwrap().iter() {
+        assert_eq!(query["customTypes"], json!(["optchat-entry"]));
+        assert_eq!(query["limit"], 1, "tool event reloaded history: {query}");
+    }
+}
+
+#[test]
 fn a_new_message_on_the_branch_reloads_the_log_instead_of_appending_past_it() {
     let _guard = start();
     seed(&[(0, "user", "first")]);
@@ -399,7 +464,7 @@ fn a_tree_move_during_the_cached_branch_probe_reloads_the_new_branch() {
 fn a_tree_move_during_hydration_discards_the_stale_snapshot() {
     let _guard = start();
     seed(&[(0, "user", "old branch")]);
-    *SWITCH_ON_QUERY.lock().unwrap() = Some("oldestFirst");
+    *SWITCH_ON_QUERY.lock().unwrap() = Some("newestFirst");
 
     let view = text("view 5");
     assert!(view.contains("new branch"), "{view}");
