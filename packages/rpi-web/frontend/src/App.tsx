@@ -17,6 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowDownToLine,
@@ -1350,16 +1351,10 @@ export default function App() {
   const [connectionError, setConnectionError] = useState("");
   const reportedConnectionErrors = useRef(new Set<string>());
   const [sidebar, setSidebar] = useState(() => window.innerWidth >= 768);
-  // The right-hand slot owns three mutually exclusive sheets: the runtime
-  // settings panel (adjustable options only), the read-only session details
-  // panel (usage, injection, tools, diagnostics and the execution trace) and
-  // the full-height execution trace pane opened from details.
+  // The right-hand slot owns three mutually exclusive sheets: runtime settings,
+  // the session details sheet and the standalone execution trace pane.
   type PanelView = false | "settings" | "details" | "trace";
   const [panel, setPanel] = useState<PanelView>(false);
-  // The details sheet embeds the execution trace; its own Close only hides the
-  // trace section (the sheet itself stays). Reset whenever the sheet reopens or
-  // the session/navigation binding changes.
-  const [traceHidden, setTraceHidden] = useState(false);
   // Deep link: open the provider manager from the details sheet (hosts without
   // set_model hide the composer model menu, so this is their only entry).
   const [providersRequested, setProvidersRequested] = useState(false);
@@ -4088,7 +4083,7 @@ export default function App() {
             const restored = rowsFromMessages(snapshot.messages);
             return restoreRowsWithNotes(restored, previous);
           });
-            setLeafId(snapshot.leafId ?? "");
+          setLeafId(snapshot.leafId ?? "");
           setInterrupted(Boolean(snapshot.pendingResume));
           setFailedRun(
             ["failed", "error", "interrupted", "aborted", "stopped"].includes(
@@ -5945,7 +5940,7 @@ export default function App() {
   function select(
     id: string,
     selectedProjectId?: string,
-    options: { keepSidebarOpen?: boolean } = {},
+    options: { keepSidebarOpen?: boolean; panel?: PanelView } = {},
   ) {
     pendingNotificationContinue.current = null;
     // refreshSessions publishes this ref before React renders: URL initialization
@@ -5965,7 +5960,7 @@ export default function App() {
       activeSessionRef.current === id &&
       (!nextProject || projectRef.current === nextProject)
     ) {
-      setPanel(false);
+      setPanel(options.panel ?? false);
       if (!options.keepSidebarOpen && window.innerWidth < 768)
         setSidebar(false);
       return;
@@ -5993,7 +5988,7 @@ export default function App() {
     followingRef.current = true;
     setFollowing(true);
     setSessionId(id);
-    setPanel(false);
+    setPanel(options.panel ?? false);
     if (!options.keepSidebarOpen && window.innerWidth < 768) setSidebar(false);
     const url = new URL(location.href);
     if (id) url.searchParams.set("session", id);
@@ -7129,6 +7124,21 @@ export default function App() {
             >
               <ListOrdered size={17} aria-hidden="true" />
             </button>
+            {sessionId && (
+              <button
+                type="button"
+                className={`icon-button ${panel === "trace" ? "selected" : ""}`}
+                aria-label={t("executionTrace")}
+                aria-pressed={panel === "trace"}
+                title={t("executionTrace")}
+                onClick={() => {
+                  setWorkbenchOpen(false);
+                  setPanel(panel === "trace" ? false : "trace");
+                }}
+              >
+                <Activity size={17} aria-hidden="true" />
+              </button>
+            )}
             {project && actions.has("files") && (
               <button
                 className={`icon-button ${workbenchOpen && !panel ? "selected" : ""}`}
@@ -8014,7 +8024,6 @@ export default function App() {
                           onSelect={(entry) => void selectModel(entry)}
                           onRuntime={() => {
                             setWorkbenchOpen(false);
-                            setTraceHidden(false);
                             setPanel("settings");
                           }}
                         />
@@ -8131,7 +8140,6 @@ export default function App() {
                     className="slim-metrics-more"
                     onClick={() => {
                       setWorkbenchOpen(false);
-                      setTraceHidden(false);
                       setPanel("details");
                     }}
                   >
@@ -8252,15 +8260,6 @@ export default function App() {
                     {t("queue")}
                   </button>
                 </div>
-              )}
-              {traceHidden ? null : (
-                <ExecutionTrace
-                  key={traceBinding}
-                  view={executionTrace}
-                  language={language}
-                  variant="embedded"
-                  onClose={() => setTraceHidden(true)}
-                />
               )}
               {panel === "details" && project && sessionId ? (
                 <ResourcePanel
@@ -10124,8 +10123,13 @@ function SessionDetailsPanel({
           <X size={15} />
         </button>
       </div>
-      <button type="button" className="provider-manager-entry" onClick={onManageProviders}>
-        <ShieldCheck size={14} aria-hidden="true" /> {language === "zh" ? "管理供应商" : "Manage providers"}
+      <button
+        type="button"
+        className="provider-manager-entry"
+        onClick={onManageProviders}
+      >
+        <ShieldCheck size={14} aria-hidden="true" />{" "}
+        {language === "zh" ? "管理供应商" : "Manage providers"}
       </button>
       {children}
     </aside>

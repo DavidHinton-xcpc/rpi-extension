@@ -33,7 +33,10 @@ export async function chooseMenuOption(
  * composer's "details" jump (always present).
  */
 export async function openRuntimePanel(page: Page) {
-  await page.locator(".slim-metrics").getByRole("button").click();
+  await page
+    .locator(".slim-metrics")
+    .getByRole("button", { name: /^(details|明细)$/ })
+    .click();
   await expect(
     page
       .locator("aside.inspector")

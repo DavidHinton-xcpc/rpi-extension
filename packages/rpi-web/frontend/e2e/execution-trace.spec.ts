@@ -47,7 +47,7 @@ const reads = [
   "get_available_thinking_levels",
   // The composer model menu is the only entry to the runtime settings sheet;
   // advertising support (without allowing set_model POSTs) makes that entry
-  // render in tests that drive the settings/details/trace sheet swap.
+  // render in tests that drive the details and settings sheets.
   "set_model",
 ];
 const envelope = (command: string, data: unknown) => ({
@@ -252,7 +252,8 @@ class MockHost {
             supportedCommands: reads,
             supportedActions: [
               "projects",
-              "session_metadata",
+              "session_organization",
+              "clone",
               "history",
               "queue",
               "stats",
@@ -369,7 +370,6 @@ class MockHost {
               },
             ],
           },
-          get_available_thinking_levels: { levels: ["high"] },
         };
         return await route.fulfill({ json: envelope(kind, data[kind]) });
       } catch (error) {
@@ -449,6 +449,17 @@ const detailsJump = (page: Page, zh = false) =>
     name: zh ? "明细" : "details",
     exact: true,
   });
+async function openTraceFromSidebar(
+  page: Page,
+  zh = false,
+  _id: typeof A | typeof B = A,
+) {
+  await page
+    .getByRole("button", { name: zh ? "执行轨迹" : "Execution trace" })
+    .click();
+  await expect(pane(page)).toBeVisible();
+  await rendered(page);
+}
 const nodes = (page: Page, name: string) =>
   pane(page)
     .locator(".trace-node")
@@ -485,10 +496,8 @@ async function open(page: Page, host: MockHost, id = A) {
   await page.goto(`/?session=${id}`, { waitUntil: "domcontentloaded" });
   await ready(page, host, id);
 }
-async function show(page: Page, zh = false) {
-  await detailsJump(page, zh).click();
-  await expect(pane(page)).toBeVisible();
-  await rendered(page);
+async function show(page: Page, zh = false, id: typeof A | typeof B = A) {
+  await openTraceFromSidebar(page, zh, id);
 }
 const details = (page: Page) => page.getByTestId("trace-details");
 async function expand(node: Locator) {
@@ -506,6 +515,11 @@ function value(node: Locator, label: string) {
     .locator("dd");
 }
 async function select(page: Page, id: string) {
+  await page
+    .getByRole("button", {
+      name: new RegExp(`^${titles[id as keyof typeof titles]} `),
+    })
+    .click();
   await page
     .getByRole("button", {
       name: new RegExp(`^${titles[id as keyof typeof titles]}`),
@@ -732,17 +746,10 @@ test("pane-scoped Escape and Close restore focus; outside Escape does not close 
   await expect(pane(page)).toBeVisible();
   await pane(page).getByRole("button", { name: "Close", exact: true }).focus();
   await page.keyboard.press("Escape");
-  // The embedded trace's Close only hides the trace section; the details
-  // sheet stays mounted. Its "details" jump is the way back.
-  await expect(
-    page
-      .locator("aside.inspector")
-      .getByRole("heading", { name: "Session details", exact: true }),
-  ).toBeVisible();
+  // The independent trace closes back to the plain workspace; the details
+  // jump is still available if the user wants the session sheet.
   await expect(pane(page)).toHaveCount(0);
   await detailsJump(page).click();
-  await expect(pane(page)).toBeVisible();
-  await pane(page).getByRole("button", { name: "Close", exact: true }).click();
   await expect(pane(page)).toHaveCount(0);
   await expect(
     page
@@ -751,7 +758,7 @@ test("pane-scoped Escape and Close restore focus; outside Escape does not close 
   ).toBeVisible();
 });
 
-test("details sheet, execution trace pane and settings are mutually exclusive", async ({
+test("details sheet has no execution trace; trace and settings replace it", async ({
   page,
   host,
 }) => {
@@ -766,96 +773,61 @@ test("details sheet, execution trace pane and settings are mutually exclusive", 
   });
   await openRuntimePanel(page);
   await expect(details).toBeVisible();
-  // The embedded trace is part of the details sheet: it is visible as soon as
-  // the sheet opens, and the sheet stays mounted above the composer footer
-  // (same right-hand slot as before).
-  await expect(pane(page)).toBeVisible();
-  await expect(details).toBeVisible();
-  // Closing the embedded trace leaves the details sheet mounted.
-  await pane(page).getByRole("button", { name: "Close", exact: true }).click();
   await expect(pane(page)).toHaveCount(0);
-  await expect(details).toBeVisible();
   // The settings entry replaces the details sheet entirely.
   await openRuntimeSettings(page);
   await expect(settings).toBeVisible();
   await expect(details).toHaveCount(0);
   await expect(pane(page)).toHaveCount(0);
+  // The trace entry from the session menu replaces either sheet.
+  await openTraceFromSidebar(page);
+  await expect(pane(page)).toBeVisible();
+  await expect(details).toHaveCount(0);
+  await expect(settings).toHaveCount(0);
   // Files capability is intentionally absent: no Workbench filesystem reads.
 });
 
-test("embedded trace stays inside the details sheet, never overlays it", async ({
+test("execution trace is a full-height pane, not part of the details sheet", async ({
   page,
   host,
 }) => {
   await open(page, host);
-  await detailsJump(page).click();
-  const details = page.getByRole("heading", {
-    name: "Session details",
-    exact: true,
-  });
+  await openTraceFromSidebar(page);
   const trace = pane(page);
-  await expect(details).toBeVisible();
   await expect(trace).toBeVisible();
-  // Desktops: a bounded block in the sheet's scroll flow — never a fixed
-  // overlay above the composer footer.
-  await expect(trace).toHaveCSS("position", "static");
-  // The trace carries `inspector` itself, so `closest("aside.inspector")`
-  // returns the trace: an inside-check against it would be a tautology. Use the
-  // enclosing details sheet, which is a different element.
+  // Desktops: the independent pane owns the right-hand slot instead of being
+  // a bounded block nested inside the details sheet.
+  await expect(trace).toHaveClass(/inspector execution-trace/);
+  expect(
+    await trace.evaluate((el) => el.closest("aside.inspector") === el),
+  ).toBe(true);
   const bounds = await trace.evaluate((el) => {
-    const panel = el.parentElement?.closest("aside.inspector");
-    if (!panel || panel === el) return null;
-    // The sheet scrolls, so a block below the fold legitimately sits outside
-    // the panel's visible box. Bring it into view first, then measure.
-    el.scrollIntoView({ block: "nearest" });
     const rect = el.getBoundingClientRect();
-    const panelRect = panel.getBoundingClientRect();
     return {
-      nested: panel.contains(el),
-      inside:
-        rect.top >= panelRect.top - 1 && rect.bottom <= panelRect.bottom + 1,
       height: rect.height,
-      capped: rect.height <= panelRect.height,
-      maxHeight: getComputedStyle(el).maxHeight,
-      // A bounded block must scroll internally, not stretch the sheet.
-      panelScrolls: ["auto", "scroll"].includes(
-        getComputedStyle(panel).overflowY,
-      ),
+      viewport: window.innerHeight,
+      overflowY: getComputedStyle(el).overflowY,
     };
   });
-  expect(bounds).not.toBeNull();
-  expect(bounds!.nested).toBe(true);
-  expect(bounds!.inside).toBe(true);
-  expect(bounds!.capped).toBe(true);
-  expect(bounds!.height).toBeGreaterThan(0);
-  // The bound is what keeps the open sheet from being swallowed by the trace.
-  expect(bounds!.maxHeight).not.toBe("none");
-  expect(bounds!.panelScrolls).toBe(true);
-  // Mobile: the old rule pinned the embedded trace fixed over the whole
-  // screen above the panel; it must still scroll inside the details sheet.
+  expect(bounds.height).toBeGreaterThan(0);
+  expect(bounds.height).toBeLessThanOrEqual(bounds.viewport);
+  expect(["auto", "scroll", "hidden"]).toContain(bounds.overflowY);
+  // Mobile: the same pane remains a bounded, scrollable inspector.
   await page.setViewportSize({ width: 480, height: 800 });
   await page.waitForTimeout(300);
-  await expect(trace).toHaveCSS("position", "static");
+  await expect(trace).toBeVisible();
   const mobile = await trace.evaluate((el) => {
     const cs = getComputedStyle(el);
-    const panel = el.parentElement?.closest("aside.inspector");
-    if (!panel || panel === el) return null;
-    el.scrollIntoView({ block: "nearest" });
-    const rect = el.getBoundingClientRect();
-    const panelRect = panel.getBoundingClientRect();
     return {
-      nested: panel.contains(el),
-      inside:
-        rect.top >= panelRect.top - 1 && rect.bottom <= panelRect.bottom + 1,
-      zIndex: cs.zIndex,
-      maxHeight: cs.maxHeight,
+      nested: el.closest("aside.inspector") === el,
+      position: cs.position,
+      height: el.getBoundingClientRect().height,
+      viewport: window.innerHeight,
     };
   });
-  expect(mobile).not.toBeNull();
-  expect(mobile!.nested).toBe(true);
-  expect(mobile!.inside).toBe(true);
-  expect(mobile!.zIndex).not.toBe("30");
-  expect(mobile!.maxHeight).not.toBe("none");
+  expect(mobile.nested).toBe(true);
+  expect(mobile.position).not.toBe("static");
+  expect(mobile.height).toBeLessThanOrEqual(mobile.viewport);
 });
 
 test("details are inert plain text with secrets, thinking and image data removed", async ({
@@ -1298,15 +1270,7 @@ test("explicit older pagination merges stable identities; opening the pane never
   expect(host.count(A, "get_messages")).toBe(0);
   await show(page);
   expect(host.count(A, "get_messages")).toBe(0);
-  // The embedded trace starts compact; expand to the pane over the transcript,
-  // then return to its compact form to use the existing explicit paging control.
-  await pane(page)
-    .getByRole("button", { name: "Expand trace", exact: true })
-    .click();
-  await pane(page)
-    .getByRole("button", { name: "Compact trace", exact: true })
-    .click();
-  expect(host.count(A, "get_messages")).toBe(0);
+  await pane(page).getByRole("button", { name: "Close", exact: true }).click();
   // Scrub to a loaded question first: scrolling the paging button into view
   // otherwise starts automatic paging and can remove it before pointer-down.
   await page
@@ -1325,6 +1289,7 @@ test("explicit older pagination merges stable identities; opening the pane never
     .getByRole("button", { name: "Load earlier messages", exact: true })
     .click();
   await expect.poll(() => host.count(A, "get_messages")).toBe(1);
+  await openTraceFromSidebar(page);
   await expect(pane(page).locator(".trace-node")).toHaveCount(13);
   await expect(nodes(page, "LLM response")).toHaveCount(2);
   await expect(nodes(page, "User message \\(loaded excerpt\\)")).toHaveCount(
@@ -1478,6 +1443,18 @@ const comparison = (page: Page, zh = false) =>
     name: zh ? "耗时对比" : "Duration comparison",
     exact: true,
   });
+async function setWide(page: Page, wide: boolean) {
+  const expanded = await pane(page).evaluate((el) =>
+    el.classList.contains("execution-trace--wide"),
+  );
+  if (expanded !== wide)
+    await pane(page)
+      .getByRole("button", {
+        name: wide ? "Expand trace" : "Compact trace",
+        exact: true,
+      })
+      .click();
+}
 async function openRanking(page: Page) {
   const ranking = pane(page).locator("details.trace-ranking");
   if ((await ranking.getAttribute("open")) === null)
@@ -1710,7 +1687,7 @@ test("duration comparison shows only five ranked steps and keeps missing coverag
   );
   await select(page, B);
   await ready(page, host, B);
-  await show(page);
+  await show(page, false, B);
   await openRanking(page);
   await expect(comparison(page).locator(".trace-duration-step")).toHaveCount(1);
   await expect(comparison(page)).not.toContainText("tool-7");
@@ -2069,29 +2046,23 @@ test("wide desktop uses two columns, compact stacks, and long later roots stay s
   await page.setViewportSize({ width: 1440, height: 1000 });
   await open(page, host);
   await show(page);
-  // Embedded starts compact inside the details sheet; expand to the full pane
-  // to exercise the two-column workbench layout.
-  await pane(page)
-    .getByRole("button", { name: "Expand trace", exact: true })
-    .click();
+  // The trace already owns the full right-hand workbench slot in its compact
+  // form; exercise the wide form to check the two-column layout.
+  await setWide(page, true);
   const outline = pane(page).locator(".trace-outline");
   const wide = await pane(page).boundingBox();
   const left = await outline.boundingBox();
   const right = await details(page).boundingBox();
   expect(right!.x).toBeGreaterThan(left!.x + left!.width - 2);
   expect(Math.abs(right!.y - left!.y)).toBeLessThan(2);
-  await pane(page)
-    .getByRole("button", { name: "Compact trace", exact: true })
-    .click();
+  await setWide(page, false);
   await expect(pane(page)).not.toHaveClass(/execution-trace--wide/);
   const compact = await pane(page).boundingBox();
   expect(compact!.width).toBeLessThan(wide!.width);
   const top = await outline.boundingBox();
   const bottom = await details(page).boundingBox();
   expect(bottom!.y).toBeGreaterThanOrEqual(top!.y + top!.height - 1);
-  await pane(page)
-    .getByRole("button", { name: "Expand trace", exact: true })
-    .click();
+  await setWide(page, true);
   await page.setViewportSize({ width: 390, height: 844 });
   // Below 768px the desktop-width sidebar stays open; its own close button
   // sits above the backdrop, so dismiss through it (what a real user taps).
