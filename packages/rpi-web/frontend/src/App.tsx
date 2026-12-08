@@ -7855,21 +7855,6 @@ export default function App() {
                     void uploadFiles(files);
                   }}
                 />
-                {uploadProgress !== null && (
-                  <div
-                    className="composer-upload"
-                    role="progressbar"
-                    aria-label={t("uploading")}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(uploadProgress * 100)}
-                  >
-                    <span
-                      className="composer-upload-fill"
-                      style={{ width: `${Math.round(uploadProgress * 100)}%` }}
-                    />
-                  </div>
-                )}
                 {dropping && (
                   <div className="composer-drop-hint" aria-hidden="true">
                     <Paperclip size={14} />
@@ -7978,28 +7963,45 @@ export default function App() {
                 />
                 <div className="composer-footer">
                   <div className="composer-options">
-                    <button
-                      type="button"
-                      className="composer-attach"
-                      aria-label={t("attachFiles")}
-                      title={t("attachFiles")}
-                      disabled={
-                        Boolean(visiblePreview) ||
-                        !sessionId ||
-                        !projectId ||
-                        uploading
-                      }
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      {uploading ? (
-                        <Loader2 className="spin" size={14} />
-                      ) : (
-                        <Paperclip size={14} />
+                    <div className="composer-attachment-control">
+                      <button
+                        type="button"
+                        className="composer-attach"
+                        aria-label={t("attachFiles")}
+                        title={t("attachFiles")}
+                        disabled={
+                          Boolean(visiblePreview) ||
+                          !sessionId ||
+                          !projectId ||
+                          uploading
+                        }
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        {uploading ? (
+                          <Loader2 className="spin" size={14} />
+                        ) : (
+                          <Paperclip size={14} />
+                        )}
+                        <span className="sr-only">
+                          {uploading ? t("uploading") : t("attachFiles")}
+                        </span>
+                      </button>
+                      {uploadProgress !== null && (
+                        <div
+                          className="composer-upload"
+                          role="progressbar"
+                          aria-label={t("uploading")}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(uploadProgress * 100)}
+                        >
+                          <span
+                            className="composer-upload-fill"
+                            style={{ width: `${Math.round(uploadProgress * 100)}%` }}
+                          />
+                        </div>
                       )}
-                      <span className="sr-only">
-                        {uploading ? t("uploading") : t("attachFiles")}
-                      </span>
-                    </button>
+                    </div>
                     <div className="composer-runtime-controls">
                       {supported.has("set_model") && (
                         <ModelPicker

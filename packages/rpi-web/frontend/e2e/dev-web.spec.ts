@@ -3816,9 +3816,10 @@ test("a dropped image uploads once, reports byte progress and opens in the viewe
   await expect(card.locator(".attachment-name")).toHaveText("chart.png");
 });
 
-test("a slow upload keeps a byte progress bar on screen and never hangs the composer", async ({
+test("a slow upload shows progress at the attachment control without moving the draft", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await mockHost(page);
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -3832,12 +3833,14 @@ test("a slow upload keeps a byte progress bar on screen and never hangs the comp
       json: { name, path: `.rpi/uploads/${name}`, size: 5 },
     });
   });
-  await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: "Mock session" }),
-  ).toBeVisible();
+  await page.goto(`/?session=${sessionId}`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("button", { name: "Attach files" })).toBeEnabled();
   // The progress rail is absent at rest and appears only while bytes move.
   await expect(page.locator(".composer-upload")).toHaveCount(0);
+  const composer = page.locator(".composer");
+  const draft = composer.locator("textarea");
+  const offset = () => draft.evaluate((node) => node.offsetTop);
+  const draftOffset = await offset();
   const upload = page.locator('input[type="file"]').setInputFiles({
     name: "big.bin",
     mimeType: "application/octet-stream",
@@ -3845,6 +3848,11 @@ test("a slow upload keeps a byte progress bar on screen and never hangs the comp
   });
   const bar = page.locator(".composer-upload");
   await expect(bar).toBeVisible();
+  await expect(
+    composer.locator(".composer-attachment-control > .composer-upload"),
+  ).toBeVisible();
+  expect(await offset()).toBe(draftOffset);
+  await expect(bar).toHaveCSS("height", "2px");
   await expect(bar).toHaveAttribute("role", "progressbar");
   await expect(bar).toHaveAttribute("aria-valuenow", /^\d+$/);
   // A half-sent file cannot be submitted.
@@ -3855,6 +3863,10 @@ test("a slow upload keeps a byte progress bar on screen and never hangs the comp
   await upload;
   await expect(bar).toHaveCount(0);
   await expect(page.locator(".composer-attachment")).toContainText("big.bin");
+  await expect(composer.locator(".composer-attachments")).toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
 });
 
 test("a file drag shows the drop target and a text drag never captures the composer", async ({

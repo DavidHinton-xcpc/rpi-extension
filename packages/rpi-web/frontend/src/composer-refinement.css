@@ -5,10 +5,6 @@
 }
 .workspace .composer-attachments {
   margin: 9px 14px 0;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--soft);
 }
 .workspace .composer-attachment {
   border-radius: 6px;

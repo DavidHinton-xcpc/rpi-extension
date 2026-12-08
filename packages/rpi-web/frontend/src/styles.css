@@ -918,10 +918,17 @@ code {
   color: var(--blue-text);
   font-size: 12px;
 }
-/* Byte progress for the file on the wire; 0% is still a visible rail. */
+/* Show upload progress under the attachment control without moving the draft. */
+.composer-attachment-control {
+  position: relative;
+  flex: none;
+  display: flex;
+}
 .composer-upload {
-  height: 3px;
-  margin-bottom: 10px;
+  position: absolute;
+  inset-inline: 6px;
+  bottom: 2px;
+  height: 2px;
   border-radius: 999px;
   background: var(--line);
   overflow: hidden;
@@ -930,7 +937,7 @@ code {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--blue);
+  background: var(--green);
   transition: width 0.12s linear;
 }
 .composer-attachments {
