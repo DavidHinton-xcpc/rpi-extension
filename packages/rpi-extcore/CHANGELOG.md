@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.25](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.24...rpi-extcore-v0.2.25) - 2026-12-08
+
+### Added
+
+- *(web)* push session and queue updates over WebSocket ([#405](https://github.com/pi-rust/rpi-extension/pull/405))
+
 ## [0.2.24](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.23...rpi-extcore-v0.2.24) - 2026-12-07
 
 ### Added

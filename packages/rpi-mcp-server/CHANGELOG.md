@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.10](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-server-v0.1.9...rpi-mcp-server-v0.1.10) - 2026-12-08
+
+### Other
+
+- updated the following local packages: rpi-extcore
+
 ## [0.1.9](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-server-v0.1.8...rpi-mcp-server-v0.1.9) - 2026-12-07
 
 ### Other

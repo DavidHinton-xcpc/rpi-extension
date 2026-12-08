@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.1.117](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.116...rpi-web-v0.1.117) - 2026-12-08
+
+### Added
+
+- *(web)* push session and queue updates over WebSocket ([#405](https://github.com/pi-rust/rpi-extension/pull/405))
+
+### Fixed
+
+- *(web)* remove the empty composer header ([#404](https://github.com/pi-rust/rpi-extension/pull/404))
+- *(web)* remove the session runtime restore warning ([#401](https://github.com/pi-rust/rpi-extension/pull/401))
+
 ## [0.1.116](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.115...rpi-web-v0.1.116) - 2026-12-07
 
 ### Added
