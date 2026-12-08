@@ -26,7 +26,8 @@ def select_tags(metadata, catalog, selection, repository):
     workspace = set(metadata["workspace_members"])
     packages = {p["name"]: p for p in metadata["packages"] if p["id"] in workspace}
     eligible = {entry["name"] for entry in catalog if entry.get("prebuilt_manifest")}
-    names = sorted(eligible) if selection.strip() == "all" else sorted(set(
+    select_all = selection.strip() == "all"
+    names = sorted(eligible) if select_all else sorted(set(
         filter(None, re.split(r"[\s,]+", selection.strip()))))
     if not names or set(names) - eligible:
         raise ValueError("Select 'all' or catalog packages with prebuilt manifests")
@@ -38,11 +39,12 @@ def select_tags(metadata, catalog, selection, repository):
         if package["repository"].rstrip("/").removesuffix(".git") != f"https://github.com/{repository}":
             raise ValueError(f"Repository metadata mismatch: {name}")
         version = package["version"]
-        # Preview-only bumps point the catalog at an unreleased preview tag and
-        # must not be treated as stable GitHub extension releases. Leave them
-        # to the dedicated Web preview workflow.
         if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-            continue
+            if name == "rpi-web" and re.fullmatch(r"\d+\.\d+\.\d+-preview", version):
+                if select_all:
+                    continue
+                raise ValueError(f"Use the dedicated Web preview workflow for {name} {version}")
+            raise ValueError(f"Expected a stable package version: {name} {version}")
         tags.append(f"{name}-v{version}")
     return tags
 
@@ -78,6 +80,8 @@ def release(repository, tag):
 
 
 def prepare(repository, tags, source):
+    if not tags:
+        raise ValueError("No stable extension releases selected")
     existing = check_tags(repository, tags, source)
     for tag in tags:
         if tag not in existing:

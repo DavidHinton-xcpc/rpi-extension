@@ -16,9 +16,9 @@ unpublished changes, regenerates changelogs and synchronizes
 request and publishes the crates with per-package `<package>-v<version>` tags
 and GitHub Releases. Publish mode needs the `CARGO_REGISTRY_TOKEN` secret.
 `dry-run` validates the candidate metadata, workspace tests and crate packages
-in the runner checkout. Version PRs, release tags, uploads, and the
-cross-platform asset jobs require `publish`. Versions already on crates.io are
-skipped.
+in the runner checkout. `prepare` runs the same checks and opens a version PR
+for review. `publish` uploads crates and starts the cross-platform asset jobs.
+Versions already on crates.io are skipped.
 
 Prebuilt assets are built from the exact release commit for Windows x64, Linux
 GNU x64/ARM64, Linux x64 musl and macOS Intel/Apple Silicon. Each package
@@ -190,34 +190,35 @@ triple and the archive slug.
 
 When manually dispatched on `main`, the release workflow prepares versions and
 changelogs, synchronizes the catalog, runs tests and Cargo publishing preflight,
-and opens and squash-merges a PR containing the tested release metadata. It never pushes
-directly to protected `main`. The repository must allow Actions to create PRs.
-Because the required `require-issue` context only starts after the PR exists, the
-workflow waits up to 20 minutes for that check to report success before merging
-(`RELEASE_REQUIRED_CHECK` and `RELEASE_CHECK_TIMEOUT_SECONDS` override the
-context and the bound). A failing or timed-out check ends the run and leaves
-the version PR open. The workflow checks `main` again after the required check
-passes. If `main` advanced while waiting, rerun the release on the new commit
-to regenerate and validate the version metadata.
-If approval or additional required checks are added later, merge that PR
-through the normal review flow
-and rerun the release workflow on `main`. The comparison checkout uses the newest
-stable `rpi-web-v*` tag reachable from the current commit and no newer than the
-manifest version. A merged but unpublished version therefore compares against
-its previous release; retries do not require creating or moving a version tag.
+and uses a PR for any version metadata changes. The repository must allow
+Actions to create PRs. Use either of these paths on protected `main`:
+
+- With `mode=prepare`, open the PR linked in the run summary. Approve the
+  policy workflow from the PR if GitHub requests approval. If no check appears,
+  edit the PR description as a maintainer to trigger the policy workflow.
+  Once the required checks pass, merge normally. Run `mode=publish` with the
+  full merge SHA as `source_ref`. If preparation reports no metadata changes,
+  use the tested main SHA to publish any versions already prepared there.
+- With `mode=publish` and an empty `source_ref`, set `RELEASE_GITHUB_TOKEN`
+  for unattended PR creation and merge. The workflow waits up to 20 minutes
+  for `require-issue` to succeed, then checks that `main` still matches the
+  tested base before merging. A failing check, timeout, or changed base stops
+  publication. `RELEASE_REQUIRED_CHECK` and `RELEASE_CHECK_TIMEOUT_SECONDS`
+  configure the check name and wait bound.
+
+release-plz compares each crate with its published registry version when
+preparing metadata. A merged but unpublished version can be released directly
+from its exact commit.
 
 The workflow then publishes crates, creates per-package tags/Releases, and
 calls the cross-platform build workflow directly. This direct call is needed
 because pushes/releases made with `GITHUB_TOKEN` do not trigger another
 workflow automatically (see [GitHub's token event behavior](https://docs.github.com/en/actions/concepts/security/github_token)).
-For unattended version PRs, set `RELEASE_GITHUB_TOKEN` to a repository-scoped
-fine-grained personal access token with Pull requests write permission, or a
-GitHub App installation token supplied at execution time. The built-in
-`GITHUB_TOKEN` can create the PR when repository settings allow it, but does
-not trigger the `pull_request_target` workflow that supplies `require-issue`.
-With the built-in token, a maintainer must update the reviewed version PR to
-trigger the check before the workflow's wait expires. Both paths use the same
-protected merge.
+For unattended version PRs, `RELEASE_GITHUB_TOKEN` must be a repository-scoped
+fine-grained token with Pull requests write and Contents write permissions,
+or an equivalent GitHub App installation token. GitHub may hold checks for
+PRs opened with the built-in `GITHUB_TOKEN` for manual approval, so use
+`prepare` for that credential.
 
 To resume a partial Cargo release after `main` has advanced, dispatch
 `release-cargo.yml` on `main` with `mode=publish` and `source_ref` set to the

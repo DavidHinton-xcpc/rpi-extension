@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'dry-run validates versions, changelogs, packages and catalog without publishing; publish uploads to crates.io'
+        description: 'dry-run validates; prepare opens a version PR for review; publish uploads the approved source'
         type: choice
-        options: [dry-run, publish]
+        options: [dry-run, prepare, publish]
         default: dry-run
         required: true
       source_ref:
@@ -101,9 +101,15 @@ jobs:
         if: inputs.mode == 'publish'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          RELEASE_GITHUB_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN }}
+          SOURCE_REF: ${{ inputs.source_ref }}
         run: |
           if [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
             echo "::error::Set the CARGO_REGISTRY_TOKEN repository secret with permission to publish all package crates."
+            exit 1
+          fi
+          if [[ -z "$SOURCE_REF" && -z "$RELEASE_GITHUB_TOKEN" ]]; then
+            echo '::error::Unattended publication requires RELEASE_GITHUB_TOKEN. Use mode=prepare, merge the version PR after its required checks, then publish with source_ref set to the merge SHA.'
             exit 1
           fi
 
@@ -233,12 +239,13 @@ jobs:
       - name: Verify crate packages before publishing
         run: cargo publish --workspace --dry-run --allow-dirty --locked
 
-      - name: Select release source and merge new metadata through a version PR
-        if: inputs.mode == 'publish'
+      - name: Prepare the version PR or select reviewed source
+        if: inputs.mode == 'prepare' || inputs.mode == 'publish'
         id: version
         env:
           GH_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN || github.token }}
           SOURCE_REF: ${{ inputs.source_ref }}
+          RELEASE_MODE: ${{ inputs.mode }}
         run: |
           if [[ -n "$SOURCE_REF" ]]; then
             if [[ "$(git rev-parse HEAD)" != "$SOURCE_REF" ]] || ! git diff --quiet HEAD; then
@@ -260,7 +267,7 @@ jobs:
         run: release-plz release
 
       - name: Report dry-run
-        if: inputs.mode != 'publish'
+        if: inputs.mode == 'dry-run'
         run: |
           echo "- dry-run: release metadata, the catalog and \`cargo publish --dry-run\` succeeded. No version PR, release tag or asset was published." >> "$GITHUB_STEP_SUMMARY"
           git --no-pager diff --stat || true

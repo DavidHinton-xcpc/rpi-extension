@@ -67,7 +67,7 @@ esac
 
 @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "git and bash required")
 class ReleaseVersionPrTests(unittest.TestCase):
-    def run_script(self, root, check_state="SUCCESS", *, advance_main=False):
+    def run_script(self, root, check_state="SUCCESS", *, advance_main=False, mode="publish", changed=True):
         repository = root / "checkout"
         repository.mkdir()
         git(repository, "init", "--initial-branch=main")
@@ -85,7 +85,8 @@ class ReleaseVersionPrTests(unittest.TestCase):
         subprocess.run(["git", "clone", "--bare", str(repository), str(remote)], check=True, capture_output=True)
         git(repository, "remote", "add", "origin", str(remote))
         original_main = git(repository, "rev-parse", "HEAD")
-        (repository / "Cargo.toml").write_text('[workspace.package]\nversion = "1.0.1"\n')
+        if changed:
+            (repository / "Cargo.toml").write_text('[workspace.package]\nversion = "1.0.1"\n')
 
         binary = root / "bin"
         binary.mkdir()
@@ -96,6 +97,7 @@ class ReleaseVersionPrTests(unittest.TestCase):
         script = pathlib.Path(__file__).with_name("release-version-pr.sh")
         environment = dict(os.environ, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
                            GITHUB_OUTPUT=shell_path(output), RUNNER_TEMP=shell_path(root),
+                           GITHUB_STEP_SUMMARY=shell_path(root / "summary.md"), RELEASE_MODE=mode,
                            FAKE_MERGED=shell_path(root / "merged.txt"),
                            FAKE_POLLS=shell_path(root / "polls.txt"),
                            CHECK_STATE=check_state, ADVANCE_MAIN="1" if advance_main else "",
@@ -144,6 +146,30 @@ class ReleaseVersionPrTests(unittest.TestCase):
             self.assertEqual(git(remote, "branch", "--list", "codex/release-*"), "codex/release-123-1")
 
 
+    def test_prepare_preserves_the_pr_without_polling_or_publishing(self):
+        with tempfile.TemporaryDirectory(prefix="rpi-release-pr-prepare-") as temporary:
+            root = pathlib.Path(temporary)
+            _, remote, output, original_main, result = self.run_script(root, mode="prepare")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(git(remote, "rev-parse", "refs/heads/main"), original_main)
+            self.assertEqual(git(remote, "branch", "--list", "codex/release-*"), "codex/release-123-1")
+            self.assertFalse((root / "polls.txt").exists())
+            self.assertFalse(output.exists())
+            summary = (root / "summary.md").read_text()
+            self.assertIn("https://github.com/example/repo/pull/1", summary)
+            self.assertIn("`source_ref`", summary)
+
+    def test_prepare_with_no_changes_leaves_main_and_release_outputs_alone(self):
+        with tempfile.TemporaryDirectory(prefix="rpi-release-pr-no-changes-") as temporary:
+            root = pathlib.Path(temporary)
+            _, remote, output, original_main, result = self.run_script(root, mode="prepare", changed=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(git(remote, "rev-parse", "refs/heads/main"), original_main)
+            self.assertEqual(git(remote, "branch", "--list", "codex/release-*"), "")
+            self.assertFalse(output.exists())
+            self.assertIn("no version metadata changes", (root / "summary.md").read_text())
+
+
 class ReleaseModeTests(unittest.TestCase):
     def test_crate_dry_run_excludes_remote_release_changes(self):
         workflow = pathlib.Path(__file__).parents[1] / "workflows/release-cargo.yml"
@@ -151,7 +177,9 @@ class ReleaseModeTests(unittest.TestCase):
         self.assertRegex(text, r"(?m)^        default: dry-run$")
         release = text.split("\n  release:\n", 1)[1].split("\n  assets:\n", 1)[0]
         steps = re.split(r"^      - ", release, flags=re.MULTILINE)
-        for marker in ("id: version", "run: release-plz release", "id: tags"):
+        version, = [block for block in steps if "\n        id: version\n" in block]
+        self.assertIn("if: inputs.mode == 'prepare' || inputs.mode == 'publish'", version)
+        for marker in ("run: release-plz release", "id: tags"):
             with self.subTest(step=marker):
                 step, = [block for block in steps if f"\n        {marker}\n" in block]
                 self.assertRegex(step, r"(?m)^        if: inputs\.mode == 'publish'$")

@@ -59,6 +59,15 @@ EOF
   pr="$(gh pr create --base main --head "$branch" \
     --title 'chore(release): update versions and changelogs' --body-file "$body")"
   require_validated_main
+  if [[ "${RELEASE_MODE:-publish}" == prepare ]]; then
+    printf 'Version PR: %s\n' "$pr"
+    {
+      printf -- '- Version PR: %s\n' "$pr"
+      echo '- If GitHub queues the policy workflow for approval, approve it on the PR. If no check appears, a maintainer can edit the PR description to trigger it.'
+      echo '- After the required checks pass, merge normally. Run this workflow with `mode=publish` and `source_ref` set to the full merge SHA.'
+    } >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+  fi
   # Branch protection requires `require-issue`, which starts after the PR exists.
   # Merging immediately races that check and GitHub rejects the merge as blocked.
   wait_for_required_checks "$pr"
@@ -74,4 +83,8 @@ EOF
   git push origin --delete "$branch"
 fi
 
-echo "source_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+if [[ "${RELEASE_MODE:-publish}" == prepare ]]; then
+  echo '- The candidate produced no version metadata changes. To publish versions already prepared on main, use `mode=publish` with the tested commit as `source_ref`.' >> "$GITHUB_STEP_SUMMARY"
+else
+  echo "source_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+fi

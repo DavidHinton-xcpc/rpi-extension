@@ -29,6 +29,25 @@ class GitHubReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.select_tags(metadata, catalog, "all", self.repository)
 
+    def test_web_preview_is_skipped_in_all_and_rejected_when_requested(self):
+        fields = dict(repository=f"https://github.com/{self.repository}", targets=[{"crate_types": ["cdylib"]}])
+        web = dict(id="web", name="rpi-web", version="0.1.112-preview", **fields)
+        demo = dict(id="demo", name="demo", version="1.2.3", **fields)
+        metadata = dict(packages=[web, demo], workspace_members=["web", "demo"])
+        catalog = [dict(name=p["name"], prebuilt_manifest="manifest") for p in metadata["packages"]]
+        self.assertEqual(release.select_tags(metadata, catalog, "all", self.repository), [self.tag])
+        with self.assertRaisesRegex(ValueError, "Web preview workflow"):
+            release.select_tags(metadata, catalog, "demo,rpi-web", self.repository)
+        demo["version"] = "1.2.3-invalid"
+        with self.assertRaisesRegex(ValueError, "Expected a stable package version"):
+            release.select_tags(metadata, catalog, "all", self.repository)
+
+    def test_empty_prepare_fails_without_touching_github(self):
+        with mock.patch.object(release, "api") as api:
+            with self.assertRaisesRegex(ValueError, "No stable extension releases selected"):
+                release.prepare(self.repository, [], self.source)
+            api.assert_not_called()
+
     def test_reject_tag_collision_before_any_mutation(self):
         with mock.patch.object(release, "api", return_value={"object": {"type": "commit", "sha": "b" * 40}}), \
                 mock.patch.object(release.subprocess, "run") as run:

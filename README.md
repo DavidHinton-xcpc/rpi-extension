@@ -379,12 +379,12 @@ synchronizes `catalog/packages.json`, tests the workspace, dry-runs
 request, publishes the crates and creates the `<package>-v<version>` tags and
 GitHub Releases. The workflow then builds the cross-platform assets.
 
-- The `mode` input defaults to `dry-run`. It generates candidate versions and
-  changelogs in the runner checkout, tests the workspace and checks crate
-  packaging. Version PRs, crate publication, release tags and cross-platform
-  asset workflows require `publish`.
-- Publishing needs the `CARGO_REGISTRY_TOKEN` repository secret with permission
-  for every crate in the workspace.
+- `dry-run` validates candidate versions, workspace tests and crate packaging.
+- `prepare` validates the same candidate and opens a version PR. Merge it after
+  the required checks pass, then run `publish` with the merge SHA as `source_ref`.
+- `publish` needs `CARGO_REGISTRY_TOKEN` with publishing permission for the
+  workspace crates. Unattended publication without `source_ref` also needs
+  `RELEASE_GITHUB_TOKEN` to create and merge the version PR.
 - Versions already on crates.io are skipped; only unpublished changes release.
 - Package tags are created by the release and are immutable.
 

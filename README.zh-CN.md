@@ -344,9 +344,11 @@ rpi --im-message-server --im-profile feishu-main
 `cargo publish --workspace` 干跑，经版本 PR 合入元数据后发布 crate，并创建
 `<package>-v<version>` 标签与 GitHub Release，随后构建跨平台产物。
 
-- `mode` 输入默认 `dry-run`，在运行器内生成候选版本和 changelog，运行工作区测试并
-  检查 crate 打包。版本 PR、crate 发布、发布标签和跨平台产物工作流均要求 `publish`。
-- 真正发布需要 `CARGO_REGISTRY_TOKEN` 仓库密钥，并具备工作区内全部 crate 的发布权限。
+- `mode` 默认使用 `dry-run`，验证候选版本、工作区测试和 crate 打包。
+- `prepare` 验证后创建版本 PR。通过必需检查并合并后，用完整合并 SHA 作为
+  `source_ref` 运行 `publish`。
+- `publish` 需要有权发布工作区 crate 的 `CARGO_REGISTRY_TOKEN`。留空 `source_ref`
+  进行无人值守发布时，还需要 `RELEASE_GITHUB_TOKEN` 创建和合并版本 PR。
 - crates.io 上已存在的版本会被跳过，只有未发布的改动才会发版。
 - 包标签由发布流程创建，且不可变更。
 
