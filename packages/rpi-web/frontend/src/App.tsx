@@ -1670,6 +1670,26 @@ export default function App() {
   );
   useLayoutEffect(() => {
     const node = transcriptRef.current;
+    if (!node || !capabilities || historical.active) return;
+
+    const followCollapsedTail = (event: Event) => {
+      if (
+        followingRef.current ||
+        !(event.target instanceof HTMLDetailsElement) ||
+        event.target.open ||
+        node.scrollHeight > node.clientHeight + 1
+      )
+        return;
+      // Collapsing can reveal the entire live tail without a scroll event.
+      followingRef.current = true;
+      setFollowing(true);
+      rememberTranscriptPosition();
+    };
+    node.addEventListener("toggle", followCollapsedTail, true);
+    return () => node.removeEventListener("toggle", followCollapsedTail, true);
+  }, [capabilities, historical.active, rememberTranscriptPosition]);
+  useLayoutEffect(() => {
+    const node = transcriptRef.current;
     if (!node || !historical.page) return;
     const anchorId =
       historical.cursor && "anchorId" in historical.cursor
@@ -7316,6 +7336,9 @@ export default function App() {
                 className="transcript"
                 ref={transcriptRef}
                 data-history-window={historical.active ? "true" : undefined}
+                data-live-tail={
+                  !historical.active && rows.length > 0 ? "true" : undefined
+                }
                 aria-busy={historical.active && historical.loading}
                 onClickCapture={(event) => {
                   if (
@@ -8898,11 +8921,7 @@ const RowView = memo(function RowView({
     return <ImagePreview image={row.image} language={language} />;
   }
   if (row.kind === "thinking") {
-    // A streamed thinking block is replaced on every message_update. Letting
-    // its Markdown reflow in normal flow makes scrollHeight move up and down,
-    // which makes the followed transcript jitter. Pin the body to a fixed
-    // height while the assistant message is streaming; the completed block
-    // keeps the existing disclosure behavior.
+    // Let short text use its natural height and scroll long output in place.
     if (thinkingStreaming)
       return <StreamingThinkingRow text={row.text} language={language} t={t} />;
     return (
@@ -8970,7 +8989,7 @@ function StreamingThinkingRow({
             node.scrollHeight - node.scrollTop - node.clientHeight < 24;
         }}
       >
-        <MarkdownBody text={text} language={language} streaming />
+        <MarkdownBody text={text} language={language} />
       </div>
     </div>
   );

@@ -5233,7 +5233,66 @@ test("streamed assistant text keeps a monotonic transcript height", async ({
   expect(Math.max(...heights)).toBeGreaterThan(heights[0]);
 });
 
-test("streaming thinking does not resize the transcript", async ({ page }) => {
+test("a short live transcript returns to the composer after closing a disclosure", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockHost(page);
+  await page.route(snapshotRoute, (route) =>
+    route.fulfill({
+      json: {
+        sessionId,
+        status: "running",
+        lastSeq: 4,
+        events: [],
+        messages: [
+          {
+            role: "assistant",
+            entryId: "short-live-tool",
+            content: [{
+              type: "toolCall",
+              id: "compact-call",
+              name: "bash",
+              arguments: { command: "echo short" },
+            }],
+          },
+          {
+            role: "toolResult",
+            toolCallId: "compact-call",
+            content: [{ type: "text", text: "short" }],
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/");
+  const transcript = page.locator(".transcript");
+  const indicator = transcript.locator(".working-indicator");
+  const disclosure = transcript.locator("details.tool-card");
+  const summary = disclosure.locator(":scope > summary");
+  const jump = page.locator(".jump-to-bottom");
+  await expect(summary).toBeVisible();
+  await expect(indicator).toBeVisible();
+  await summary.press("Enter");
+  await expect(disclosure).toHaveJSProperty("open", true);
+  await expect(jump).toBeVisible();
+  await summary.press("Enter");
+  await expect(disclosure).toHaveJSProperty("open", false);
+  await expect(jump).toHaveCount(0);
+  await expect
+    .poll(async () => {
+      const tail = await indicator.boundingBox();
+      const viewport = await transcript.boundingBox();
+      return tail && viewport
+        ? viewport.y + viewport.height - tail.y - tail.height
+        : Infinity;
+    })
+    .toBeLessThan(48);
+});
+
+test("streaming thinking grows up to a bounded scrollable height", async ({
+  page,
+}) => {
   await mockHost(page);
   await page.route(snapshotRoute, (route) =>
     route.fulfill({
@@ -5257,7 +5316,11 @@ test("streaming thinking does not resize the transcript", async ({ page }) => {
   const readyForUpdate = new Promise<void>((resolve) => {
     releaseUpdate = resolve;
   });
-  const shortThinking = "**检查思路**\n\n- 确认段落";
+  let releaseShort!: () => void;
+  const readyForShort = new Promise<void>((resolve) => {
+    releaseShort = resolve;
+  });
+  const shortThinking = "**Checking the settings UI**";
   const longThinking = `**检查思路**\n\n- 确认段落\n\n\`\`\`typescript\nconst line = "${"long_line_".repeat(60)}";\n\`\`\`\n`;
   const message = (text: string) =>
     JSON.stringify({
@@ -5285,10 +5348,11 @@ test("streaming thinking does not resize the transcript", async ({ page }) => {
             `id: 7\nevent: message_update\ndata: ${message(shortThinking)}\n\n`,
           headers: { "cache-control": "no-store" },
         });
-      await readyForUpdate;
+      const firstGrowth = streams === 3;
+      await (firstGrowth ? readyForUpdate : readyForShort);
       return route.fulfill({
         contentType: "text/event-stream",
-        body: `id: 8\nevent: message_update\ndata: ${message(longThinking)}\n\n`,
+        body: `id: ${firstGrowth ? 8 : 9}\nevent: message_update\ndata: ${message(firstGrowth ? longThinking : shortThinking)}\n\n`,
         headers: { "cache-control": "no-store" },
       });
     },
@@ -5309,21 +5373,17 @@ test("streaming thinking does not resize the transcript", async ({ page }) => {
     "auto",
   );
   const firstHeight = await transcript.evaluate((node) => node.scrollHeight);
-  const viewportHeight = await row
-    .locator(".thinking-row-viewport")
-    .evaluate((node) => node.clientHeight);
+  const viewport = row.locator(".thinking-row-viewport");
+  const viewportHeight = await viewport.evaluate((node) => node.clientHeight);
+  expect(viewportHeight).toBeGreaterThan(0);
+  expect(viewportHeight).toBeLessThan(112);
   releaseUpdate();
   await expect(row.locator(".thinking-row-viewport")).toContainText(
     "long_line_long_line",
   );
   const secondHeight = await transcript.evaluate((node) => node.scrollHeight);
   expect(secondHeight).toBe(firstHeight);
-  expect(
-    await row
-      .locator(".thinking-row-viewport")
-      .evaluate((node) => node.clientHeight),
-  ).toBe(viewportHeight);
-  const viewport = row.locator(".thinking-row-viewport");
+  expect(await viewport.evaluate((node) => node.clientHeight)).toBe(112);
   expect(
     await viewport.evaluate((node) => node.scrollHeight > node.clientHeight),
   ).toBe(true);
@@ -5352,6 +5412,11 @@ test("streaming thinking does not resize the transcript", async ({ page }) => {
       ),
     )
     .toBeLessThan(24);
+  releaseShort();
+  await expect(viewport).toHaveText("Checking the settings UI");
+  await expect
+    .poll(() => viewport.evaluate((node) => node.clientHeight))
+    .toBe(viewportHeight);
 });
 
 // The indicator is out of flow, so the only thing keeping it off the transcript

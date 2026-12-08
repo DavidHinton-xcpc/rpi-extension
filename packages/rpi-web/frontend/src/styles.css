@@ -763,6 +763,15 @@ code {
   padding: 38px 35px 20px;
   scrollbar-gutter: stable;
 }
+.workspace .transcript[data-live-tail] {
+  display: flex;
+  flex-direction: column;
+}
+.workspace .transcript[data-live-tail] > .message-list {
+  flex: none;
+  width: 100%;
+  margin-block-start: auto;
+}
 .virtual-transcript {
   overflow-anchor: none;
   position: relative;
@@ -4128,7 +4137,7 @@ details[open] > summary:before {
   padding: 6px 12px 10px;
 }
 .thinking-row-streaming .thinking-row-viewport {
-  height: 112px;
+  max-height: 112px;
   margin-top: 4px;
   padding-right: 6px;
   overflow-y: auto;
