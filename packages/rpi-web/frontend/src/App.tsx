@@ -1457,7 +1457,9 @@ export default function App() {
     beforeId: string;
   } | null>(null);
   const autoEarlierCursor = useRef<string | null>(null);
+  const failedEarlierCursor = useRef<string | null>(null);
   const continueEarlier = useRef<number | null>(null);
+  const viewportFill = useRef({ navigation: -1, pages: 0 });
   const traceBinding = `${sessionId}:${connectionRevision}:${navigationRevision.current}`;
   const historical = useHistoricalMessages(sessionId, traceBinding);
   const displayedRows = historical.active ? historical.rows : rows;
@@ -5171,7 +5173,8 @@ export default function App() {
       earlierRequest.current = request;
       continueEarlier.current = null;
       // A failed/no-progress cursor is retried only after leaving the top or by button.
-      autoEarlierCursor.current = `${navigation}:${sessionId}:${firstId}`;
+      const cursor = `${navigation}:${sessionId}:${firstId}`;
+      autoEarlierCursor.current = cursor;
       setLoadingEarlier(true);
       try {
         const page = await api.messages(sessionId, {
@@ -5183,6 +5186,8 @@ export default function App() {
           earlierRequest.current !== request
         )
           return;
+        if (failedEarlierCursor.current === cursor)
+          failedEarlierCursor.current = null;
         traceSnapshot(page, "older");
         const older = rowsFromMessages(page.messages);
         const nextId = page.firstId ?? "";
@@ -5211,6 +5216,7 @@ export default function App() {
           earlierRequest.current !== request
         )
           return;
+        failedEarlierCursor.current = cursor;
         setError(errorText(cause));
       } finally {
         if (earlierRequest.current === request) {
@@ -5249,6 +5255,70 @@ export default function App() {
       void loadEarlier(true);
     }
   }, [loadEarlier, loadingEarlier, rows, connectionFailed]);
+
+  const hasLiveRows = rows.length > 0;
+  useEffect(() => {
+    const node = transcriptRef.current;
+    const list = node?.querySelector(".message-list");
+    if (
+      !node ||
+      !list ||
+      !sessionHydrated ||
+      !hasLiveRows ||
+      !hasMore ||
+      !firstId ||
+      historical.active ||
+      timelineOpen ||
+      loadingSession ||
+      loadingEarlier ||
+      mutationPending ||
+      connectionFailed ||
+      !supported.has("get_messages")
+    )
+      return;
+    const navigation = navigationRevision.current;
+    const cursor = `${navigation}:${sessionId}:${firstId}`;
+    if (viewportFill.current.navigation !== navigation)
+      viewportFill.current = { navigation, pages: 0 };
+    const fill = () => {
+      if (
+        navigation !== navigationRevision.current ||
+        document.hidden ||
+        earlierRequest.current ||
+        autoEarlierCursor.current === cursor ||
+        viewportFill.current.pages >= 3 ||
+        node.clientHeight === 0 ||
+        node.scrollHeight > node.clientHeight + 1
+      )
+        return;
+      // Keep using the normal cursor and request lock. If several pages
+      // collapse into a few rows, stop after three automatic reads.
+      viewportFill.current.pages++;
+      void loadEarlier();
+    };
+    const observer = new ResizeObserver(fill);
+    observer.observe(node);
+    observer.observe(list);
+    document.addEventListener("visibilitychange", fill);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", fill);
+    };
+  }, [
+    connectionFailed,
+    firstId,
+    hasLiveRows,
+    hasMore,
+    historical.active,
+    loadEarlier,
+    loadingEarlier,
+    loadingSession,
+    mutationPending,
+    sessionHydrated,
+    sessionId,
+    supported,
+    timelineOpen,
+  ]);
 
   async function startOAuth(provider: string) {
     if (!sessionId || !supported.has("oauth")) return;
@@ -7640,6 +7710,10 @@ export default function App() {
                   language={language}
                   hasMore={hasMore}
                   historyCursor={firstId}
+                  transcriptAutoBlocked={
+                    failedEarlierCursor.current ===
+                    `${navigationRevision.current}:${sessionId}:${firstId}`
+                  }
                   loadingEarlier={
                     loadingEarlier || loadingSession || mutationPending
                   }

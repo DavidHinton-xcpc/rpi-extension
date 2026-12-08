@@ -5290,6 +5290,77 @@ test("a short live transcript returns to the composer after closing a disclosure
     .toBeLessThan(48);
 });
 
+for (const stop of ["viewport fills", "cursor stalls", "page limit"]) {
+  test(`short live transcript loads history automatically until ${stop}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockHost(page);
+    await page.route(snapshotRoute, (route) =>
+      route.fulfill({
+        json: {
+          sessionId,
+          firstId: "latest",
+          hasMore: true,
+          lastSeq: 4,
+          status: "ready",
+          events: [],
+          messages: [
+            { role: "user", entryId: "latest", content: "Latest message" },
+          ],
+        },
+      }),
+    );
+    const requests: Array<{ beforeId: string; limit: number }> = [];
+    await page.route(`**/api/v1/sessions/${sessionId}/commands`, (route) => {
+      const body = route.request().postDataJSON();
+      if (body.type !== "get_messages" || !body.beforeId) return route.fallback();
+      requests.push({ beforeId: body.beforeId, limit: body.limit });
+      const firstId =
+        stop === "cursor stalls" ? body.beforeId : `older-${requests.length}`;
+      const messages = stop === "viewport fills"
+        ? Array.from({ length: 12 }, (_, index) => ({
+            role: "user",
+            entryId: `history-${index}`,
+            content: `Earlier message ${index}`,
+          }))
+        : [];
+      return route.fulfill({
+        json: response({ firstId, messages, hasMore: true }, body.type),
+      });
+    });
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.getByText("Latest message", { exact: true })).toBeVisible();
+    const transcript = page.locator(".transcript");
+    const earlier = page.getByRole("button", { name: "Load earlier messages" });
+    if (stop === "viewport fills") {
+      await expect(
+        page.getByText("Earlier message 11", { exact: true }),
+      ).toBeAttached();
+      await expect
+        .poll(() =>
+          transcript.evaluate(
+            (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+          ),
+        )
+        .toBeLessThan(2);
+      await expect(earlier).toBeEnabled();
+    } else if (stop === "cursor stalls") {
+      await expect.poll(() => requests.length).toBe(1);
+      await expect(earlier).toHaveCount(0);
+    } else {
+      await expect.poll(() => requests.length).toBe(3);
+      await expect(earlier).toBeEnabled();
+      await earlier.click();
+      await expect.poll(() => requests.length).toBe(4);
+      await expect(earlier).toBeEnabled();
+    }
+    const cursors =
+      stop === "page limit" ? ["latest", "older-1", "older-2", "older-3"] : ["latest"];
+    expect(requests).toEqual(cursors.map((beforeId) => ({ beforeId, limit: 48 })));
+  });
+}
+
 test("streaming thinking grows up to a bounded scrollable height", async ({
   page,
 }) => {

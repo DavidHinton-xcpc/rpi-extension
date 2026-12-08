@@ -58,11 +58,13 @@ export function useTranscriptViewport(
   useLayoutEffect(restore, [restore, content, status]);
 
   useLayoutEffect(() => {
-    const list = transcript.current?.querySelector(".message-list");
-    if (!ready || !list) return;
-    // Images and expanded tool output can resize long after a page was prepended.
+    const node = transcript.current;
+    const list = node?.querySelector(".message-list");
+    if (!ready || !node || !list) return;
+    // Prepending, images and composer panels can all change the visible tail.
     const observer = new ResizeObserver(restore);
     observer.observe(list);
+    observer.observe(node);
     return () => observer.disconnect();
   }, [transcript, restore, revision, ready]);
 

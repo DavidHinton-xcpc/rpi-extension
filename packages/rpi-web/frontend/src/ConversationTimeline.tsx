@@ -59,6 +59,7 @@ export function ConversationTimeline({
   hasMore: transcriptHasMore,
   loadingEarlier: transcriptLoading,
   historyCursor: transcriptCursor,
+  transcriptAutoBlocked,
   onLoadEarlier: loadTranscriptEarlier,
   onNavigate,
   sessionId = "",
@@ -76,6 +77,7 @@ export function ConversationTimeline({
   hasMore: boolean;
   loadingEarlier: boolean;
   historyCursor: string;
+  transcriptAutoBlocked: boolean;
   onLoadEarlier: () => Promise<void>;
   onNavigate: (target: HTMLElement) => void;
 }) {
@@ -220,6 +222,7 @@ export function ConversationTimeline({
     if (
       entries.length >= 10 ||
       !hasMore ||
+      transcriptAutoBlocked ||
       fill.pages >= 10 ||
       fill.cursor === historyCursor
     ) {
