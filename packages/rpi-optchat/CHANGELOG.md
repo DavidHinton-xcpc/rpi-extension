@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/pi-rust/rpi-extension/compare/rpi-optchat-v0.1.4...rpi-optchat-v0.1.5) - 2026-12-08
+
+### Fixed
+
+- Restore the most recent memory on long session branches so tool calls and
+  results keep appending without repeatedly loading history ([#407](https://github.com/pi-rust/rpi-extension/pull/407)).
+
 ## [0.1.4](https://github.com/pi-rust/rpi-extension/compare/rpi-optchat-v0.1.3...rpi-optchat-v0.1.4) - 2026-12-04
 
 ### Other

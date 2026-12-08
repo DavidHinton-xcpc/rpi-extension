@@ -198,14 +198,14 @@
     "descriptionZh": "持久记录会话，将历史整理为有界摘要，并通过 zoom 和 search 工具检索回忆。",
     "descriptionEn": "Keep persistent conversation memory with bounded summaries and zoom/search tools for recalling history.",
     "description": "Keep persistent conversation memory with bounded summaries and zoom/search tools for recalling history.",
-    "version": "0.1.4",
+    "version": "0.1.5",
     "type": "extension",
     "tool": "zoom + search",
     "inspiredBy": "jonaslsaa/pi-optchat persistent memory",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-optchat --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-optchat-v0.1.4/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-optchat-v0.1.5/rpi-extension.json"
   },
   {
     "name": "rpi-plan-mode",
