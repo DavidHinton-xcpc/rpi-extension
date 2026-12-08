@@ -4784,17 +4784,16 @@ details[open] > summary:before {
      replaces, and growing up keeps its actions at the height the send button
      already occupies. */
   position: absolute;
-  left: var(--composer-pad-x);
-  right: var(--composer-pad-x);
+  inset-inline: var(--composer-pad-x);
   bottom: 17px;
   z-index: 2;
   max-height: calc(100dvh - 24px);
 }
 .dialog-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 9px;
-  width: 100%;
   padding: 13px 15px 12px;
   border: 1px solid var(--line);
   border-radius: 15px;
@@ -4809,6 +4808,7 @@ details[open] > summary:before {
   min-height: 0;
   max-height: min(46dvh, 420px);
   overflow: auto;
+  overflow-wrap: anywhere;
   overscroll-behavior: contain;
 }
 .dialog-body > * + * {
@@ -4832,10 +4832,11 @@ details[open] > summary:before {
   font-size: 13px;
   line-height: 1.5;
 }
-.dialog-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.workspace .dialog-body textarea:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.dialog-card > .dialog-heading {
   gap: 8px;
   padding: 0;
 }
@@ -4857,7 +4858,10 @@ details[open] > summary:before {
   gap: 6px;
 }
 .dialog-header-label {
-  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 11px;
   font-weight: 400;
@@ -4892,7 +4896,7 @@ details[open] > summary:before {
   line-height: 1.45;
 }
 .dialog-context {
-  margin: 0;
+  margin: 8px 0 0;
   max-height: 160px;
   overflow: auto;
   white-space: pre-wrap;
@@ -4944,16 +4948,8 @@ details[open] > summary:before {
 .dialog-answer-row {
   margin-top: 10px;
 }
-.dialog-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+.dialog-card > .dialog-actions {
   padding: 0;
-}
-.dialog-actions button {
-  padding: 6px 12px;
-  font-size: 12px;
 }
 @media (max-width: 767px) {
   .dialog-body {

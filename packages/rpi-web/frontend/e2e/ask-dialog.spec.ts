@@ -173,6 +173,68 @@ test("a question takes the composer slot on one page and takes a typed answer", 
     });
 });
 
+test("mobile Ask fits the composer and wraps long context", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem("rpi-web-language", "zh"));
+  const question = "这次发布需要使用哪个配置？请提供文件路径或条目名称。";
+  await mockAskHost(page, {
+    type: "ui_dialog_request",
+    requestId: "ask-mobile-layout",
+    ui: {
+      purpose: "question",
+      kind: "input",
+      header: "发布配置".repeat(20),
+      question,
+      context: `这里是问题的背景说明。\n${"configuration-path/".repeat(12)}`,
+    },
+  });
+  await page.goto(`/?session=${sessionId}`);
+  const card = page.getByRole("dialog", { name: question });
+  const answer = card.getByRole("textbox", { name: "回答", exact: true });
+  await expect(answer).toBeFocused();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const [panel, composer] = await Promise.all([
+      card.boundingBox(),
+      page.locator(".composer-area-answering > .composer").boundingBox(),
+    ]);
+    expect(panel).not.toBeNull();
+    expect(composer).not.toBeNull();
+    expect(Math.abs(panel!.x - composer!.x)).toBeLessThan(1);
+    expect(Math.abs(panel!.width - composer!.width)).toBeLessThan(1);
+    expect(panel!.x + panel!.width).toBeLessThan(width);
+    await expect(
+      card.getByRole("button", { name: "关闭对话框", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(card.getByRole("button", { name: "取消" })).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(card.getByRole("button", { name: "提交" })).toBeInViewport({
+      ratio: 1,
+    });
+    const layout = await card.evaluate((root) => {
+      const heading = root.querySelector<HTMLElement>(".dialog-heading")!;
+      const body = root.querySelector<HTMLElement>(".dialog-body")!;
+      const context = root.querySelector<HTMLElement>(".dialog-context")!;
+      const actions = root.querySelector<HTMLElement>(".dialog-actions")!;
+      return {
+        headerInset: getComputedStyle(heading).paddingLeft,
+        actionsInset: getComputedStyle(actions).paddingTop,
+        contextFits: context.scrollWidth <= context.clientWidth,
+        bodyFits: body.scrollWidth <= body.clientWidth,
+        contextFont: getComputedStyle(context).fontFamily,
+        bodyFont: getComputedStyle(root).fontFamily,
+      };
+    });
+    expect(layout.headerInset).toBe("0px");
+    expect(layout.actionsInset).toBe("0px");
+    expect(layout.contextFits).toBe(true);
+    expect(layout.bodyFits).toBe(true);
+    expect(layout.contextFont).toBe(layout.bodyFont);
+    await expect(answer).toHaveCSS("outline-offset", "-2px");
+  }
+});
+
 test("Enter sends a typed answer and Shift+Enter breaks the line", async ({
   page,
 }) => {

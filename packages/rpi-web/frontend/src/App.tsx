@@ -8347,7 +8347,7 @@ function DialogDock({
         {ui.message && ui.question && ui.message !== ui.question && (
           <pre className="dialog-context">{ui.message}</pre>
         )}
-        {ui.context && <pre className="dialog-context">{ui.context}</pre>}
+        {ui.context && <div className="dialog-context">{ui.context}</div>}
         {choice && (
           <div
             className="dialog-options"
