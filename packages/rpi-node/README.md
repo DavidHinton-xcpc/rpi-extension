@@ -125,3 +125,21 @@ creation. The Python harness loads the built plugin into the supplied native
 host to check flag handling, readiness, stable identity and EOF shutdown. On
 Unix it also uses a fixture executable to exercise service handoff, readiness
 relay and cleanup. [Rust tests](src/lib.rs) · [Native smoke](tests/native_smoke.py)
+
+## EasyTier forwarding
+
+Build with `--features easy-tier` and opt in with `rpi --node=service --node-easytier`
+or `RPI_NODE_EASYTIER=1`. Set `RPI_NODE_EASYTIER_RELAY` at build or run time (for
+example, `tcp://relay.example:11010`). With no relay, the service uses its LAN path.
+
+Set `RPI_NODE_BUILTIN_EASYTIER` at build time to embed the SDK, or set
+`RPI_NODE_EASYTIER_LIBRARY` to an absolute path to load a local replacement.
+WorkrPi submits its pairing profile in the private control directory. Disabling
+sharing or exiting the host stops the instance. The SDK stays loaded until process
+exit so its background tasks can finish safely. On Windows the bundled DLL is
+cached alongside the node identity, outside the temporary control directory. The
+Windows SDK uses TCP and UDP without requiring a packet capture driver.
+
+Release builds compile the pinned SDK with `protoc`. Archives that include the
+SDK ship `LICENSE-EasyTier` with the LGPL-3.0 and GPL-3.0 texts and a link to the
+[corresponding EasyTier v2.6.4 source](https://github.com/EasyTier/EasyTier/tree/8428a89d2dabc94c97d370ec607c6ca142473626).

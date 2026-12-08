@@ -75,13 +75,23 @@ def platform_slug(target):
     return f"{os_name}-{arch}{suffix}"
 
 
-def archive_library(library, destination):
+def archive_library(library, destination, notice=None):
+    entries = (library,) if notice is None else (library, notice)
     if destination.suffix == ".zip":
         with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.write(library, library.name)
+            for path in entries:
+                archive.write(path, path.name)
     else:
         with tarfile.open(destination, "w:gz") as archive:
-            archive.add(library, arcname=library.name)
+            for path in entries:
+                archive.add(path, arcname=path.name)
+
+
+def package_notice(package_name, target):
+    sdk = os.environ.get("RPI_NODE_BUILTIN_EASYTIER")
+    if package_name == "rpi-node" and target in GNU_TARGETS and sdk:
+        return pathlib.Path(sdk).with_name("LICENSE-EasyTier")
+    return None
 
 
 def package_supported_targets(package):
@@ -183,7 +193,7 @@ def build(args):
             raise ValueError(f"{package['name']} repository metadata does not match the publishing repository")
         found.add(tag)
         archive = output / f"{package['name']}-{package['version']}-{args.target}.{archive_extension}"
-        archive_library(library, archive)
+        archive_library(library, archive, package_notice(package["name"], args.target))
         distribution = asset(archive, args.repository, tag)
         distribution["library"] = record["library"]
         fragment = {

@@ -90,8 +90,19 @@ jobs:
         if: contains(inputs.package_releases, 'rpi-web-v')
         working-directory: packages/rpi-web/frontend
         run: npm ci && npm run build
+      - name: Prepare the EasyTier SDK build
+        if: ${{ contains(inputs.package_releases, 'rpi-node-v') && vars.RPI_NODE_EASYTIER_RELAY != '' && hashFiles('.github/scripts/build-easytier-sdk.sh') != '' }}
+        uses: arduino/setup-protoc@v3
+        with:
+          version: '34.0'
+      - name: Build the EasyTier FFI library
+        if: ${{ contains(inputs.package_releases, 'rpi-node-v') && vars.RPI_NODE_EASYTIER_RELAY != '' && hashFiles('.github/scripts/build-easytier-sdk.sh') != '' }}
+        run: |
+          library=$(bash .github/scripts/build-easytier-sdk.sh "$RUNNER_TEMP/rpi-node-easytier")
+          printf 'RPI_NODE_BUILTIN_EASYTIER=%s\n' "$library" >> "$GITHUB_ENV"
       - name: Build only the requested extension libraries
         env:
+          RPI_NODE_EASYTIER_RELAY: ${{ vars.RPI_NODE_EASYTIER_RELAY }}
           PACKAGE_RELEASES: ${{ inputs.package_releases }}
           TARGET: ${{ matrix.target }}
           SOURCE_REF: ${{ inputs.source_ref }}
@@ -116,6 +127,8 @@ jobs:
               if not any('cdylib' in t['crate_types'] for t in package['targets']):
                   raise ValueError(f'Not an extension: {tag}')
               args.extend(['-p', package['name']])
+              if package['name'] == 'rpi-node' and os.environ.get('RPI_NODE_BUILTIN_EASYTIER'):
+                  args.extend(['--features', 'rpi-node/easy-tier'])
           subprocess.run(args, check=True)
           subprocess.run(['python', '.release-tools/.github/scripts/prebuilt-assets.py', 'build',
                           '--packages-only', '--target', os.environ['TARGET'],

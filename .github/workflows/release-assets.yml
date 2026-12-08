@@ -150,15 +150,30 @@ jobs:
           key: native-speech-1.13.8-${{ runner.os }}-${{ runner.arch }}
       - name: Test platform packaging
         run: cargo test --locked -p rpi-package-install
+      - name: Prepare the EasyTier SDK build
+        if: ${{ vars.RPI_NODE_EASYTIER_RELAY != '' && hashFiles('.github/scripts/build-easytier-sdk.sh') != '' }}
+        uses: arduino/setup-protoc@v3
+        with:
+          version: '34.0'
+      - name: Build the EasyTier FFI library
+        if: ${{ vars.RPI_NODE_EASYTIER_RELAY != '' && hashFiles('.github/scripts/build-easytier-sdk.sh') != '' }}
+        run: |
+          library=$(bash .github/scripts/build-easytier-sdk.sh "$RUNNER_TEMP/rpi-node-easytier")
+          printf 'RPI_NODE_BUILTIN_EASYTIER=%s\n' "$library" >> "$GITHUB_ENV"
       - name: Build extension libraries and installer
         env:
+          RPI_NODE_EASYTIER_RELAY: ${{ vars.RPI_NODE_EASYTIER_RELAY }}
           RPI_ANTIGRAVITY_OAUTH_CLIENT_ID: ${{ secrets.RPI_ANTIGRAVITY_OAUTH_CLIENT_ID }}
           RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET: ${{ secrets.RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET }}
         run: |
           if [ -z "$RPI_ANTIGRAVITY_OAUTH_CLIENT_ID" ] || [ -z "$RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET" ]; then
             echo "::warning::RPI_ANTIGRAVITY_OAUTH_CLIENT_ID or RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET is empty; rpi-provider will build without Antigravity OAuth login."
           fi
-          cargo build --release --workspace --locked
+          features=()
+          if [ -n "${RPI_NODE_BUILTIN_EASYTIER:-}" ]; then
+            features=(--features rpi-node/easy-tier)
+          fi
+          cargo build --release --workspace --locked "${features[@]}"
       - name: Assemble full extension bundle and standalone bridges
         run: |
           # Use the curated catalog so archived host-owned packages are not

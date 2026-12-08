@@ -73,6 +73,7 @@ versions.
 5. Download the selected archive, check its byte length and SHA-256, and
    extract only the declared library. Check the extracted library's SHA-256,
    then install it using the host's normal transactional extension installer.
+   Archives may also carry third-party license notices for bundled code.
 
 The distribution is source-agnostic once discovered: multiple packages can
 resolve to the same repository, and third-party repositories can implement the

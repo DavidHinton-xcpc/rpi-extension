@@ -60,6 +60,29 @@ class PrebuiltAssetsTests(unittest.TestCase):
         fragment.update(changes)
         assets.write_json(path, fragment)
 
+    def test_easytier_archives_include_the_notice_without_changing_the_library(self):
+        sdk = self.root / "easytier_ffi.dll"
+        library = self.root / "rpi_node.dll"
+        library.write_bytes(b"extension")
+        target = "x86_64-pc-windows-msvc"
+        with mock.patch.dict(assets.os.environ, {"RPI_NODE_BUILTIN_EASYTIER": str(sdk)}):
+            notice = assets.package_notice("rpi-node", target)
+            self.assertEqual(notice, self.root / "LICENSE-EasyTier")
+            self.assertIsNone(assets.package_notice("rpi-demo", target))
+            self.assertIsNone(assets.package_notice("rpi-node", "x86_64-unknown-linux-musl"))
+        self.assertIsNotNone(notice)
+        notice.write_bytes(b"upstream license")
+        for suffix in ("zip", "tar.gz"):
+            archive = self.root / f"rpi-node.{suffix}"
+            assets.archive_library(library, archive, notice)
+            if suffix == "zip":
+                with zipfile.ZipFile(archive) as package:
+                    entries = {name: package.read(name) for name in package.namelist()}
+            else:
+                with tarfile.open(archive) as package:
+                    entries = {name: package.extractfile(name).read() for name in package.getnames()}
+            self.assertEqual(entries, {library.name: b"extension", notice.name: b"upstream license"})
+
     def test_platform_slug_keeps_musl_separate_from_gnu(self):
         self.assertEqual(assets.platform_slug("x86_64-unknown-linux-gnu"), "linux-x86_64")
         self.assertEqual(assets.platform_slug("x86_64-unknown-linux-musl"), "linux-x86_64-musl")

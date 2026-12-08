@@ -2922,12 +2922,15 @@ dependencies = [
  "futures-core",
  "futures-util",
  "libc",
+ "libloading",
  "rpi-node-core",
  "rpi-node-discovery",
  "rpi-plugin-sdk",
  "rpi-stdio",
+ "same-file",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "uuid",
@@ -2994,6 +2997,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "tempfile",
  "zip",
 ]
 

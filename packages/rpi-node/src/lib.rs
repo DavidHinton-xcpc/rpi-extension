@@ -3,7 +3,7 @@
 //! The host owns identity, owner generations and extension startup. Discovery
 //! providers such as the mDNS adapter live here as transport-neutral host
 //! integrations; HTTP routing remains in `rpi-httpcore`.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 #[cfg(feature = "plugin")]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]

@@ -53,6 +53,10 @@ pub fn run(opts: &Options) -> Result<Outcome> {
         quiet: true,
     })?;
 
+    if let Some(sdk) = std::env::var_os("RPI_NODE_BUILTIN_EASYTIER") {
+        stage_easytier_notice(Path::new(&sdk), &stage_dir, &installed)?;
+    }
+
     let readme = workspace_root.join("README.md");
     if readme.is_file() {
         std::fs::copy(&readme, stage_dir.join("README.md")).context("cannot stage README.md")?;
@@ -99,6 +103,20 @@ pub fn run(opts: &Options) -> Result<Outcome> {
         archive: Some(archive),
         count: installed.len(),
     })
+}
+
+fn stage_easytier_notice(sdk: &Path, stage_dir: &Path, installed: &[PathBuf]) -> Result<()> {
+    let name = format!(
+        "{}rpi_node{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    if installed.iter().any(|path| path.ends_with(&name)) {
+        let notice = "LICENSE-EasyTier";
+        std::fs::copy(sdk.with_file_name(notice), stage_dir.join(notice))
+            .context("cannot stage the bundled EasyTier license")?;
+    }
+    Ok(())
 }
 
 /// Copy the running executable into the bundle, if we are running from a build
@@ -187,6 +205,28 @@ fn source_dir_inside(extract_dir: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_stages_easytier_notice_when_node_is_included() {
+        let source = tempfile::tempdir().unwrap();
+        let bundle = tempfile::tempdir().unwrap();
+        let sdk = source.path().join("sdk");
+        let notice = "LICENSE-EasyTier";
+        let installed = [bundle.path().join(format!(
+            "{}rpi_node{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        ))];
+
+        stage_easytier_notice(&sdk, bundle.path(), &[]).unwrap();
+        assert!(stage_easytier_notice(&sdk, bundle.path(), &installed).is_err());
+        std::fs::write(source.path().join(notice), b"EasyTier license").unwrap();
+        stage_easytier_notice(&sdk, bundle.path(), &installed).unwrap();
+        assert_eq!(
+            std::fs::read(bundle.path().join(notice)).unwrap(),
+            b"EasyTier license"
+        );
+    }
 
     #[test]
     fn source_dir_inside_finds_the_nested_library_dir() {

@@ -21,9 +21,11 @@ mod client;
 mod service;
 
 const FLAG: &str = "node";
+const EASYTIER_FLAG: &str = "node-easytier";
 const USAGE: &str = "Usage: rpi --node[=discovery|service|browse|connect|help]\n\
 Default: report discovery readiness on stdout and wait for stdin to close.\n\
 Service: supervise the local executable in RPI_NODE_SERVICE_EXECUTABLE.\n\
+EasyTier: add --node-easytier to enable EasyTier in service mode.\n\
 Browse: return LAN node observations as JSONL.\n\
 Connect: provide a private SOCKS5 listener for one outbound node.\n";
 const OTHER_SERVICES: &[&str] = &[
@@ -137,10 +139,20 @@ fn start_owner(token: usize) -> i32 {
             return 0;
         }
     };
+    let easytier = host
+        .flag(EASYTIER_FLAG)
+        .filter(|value| !value.is_null())
+        .map_or_else(
+            || {
+                std::env::var("RPI_NODE_EASYTIER")
+                    .is_ok_and(|value| matches!(value.as_str(), "1" | "true"))
+            },
+            |value| flag_is_on(&value),
+        );
     match thread::Builder::new()
         .name("rpi-node".into())
         .spawn(move || {
-            let result = run_worker(mode, stop);
+            let result = run_worker(mode, easytier, stop);
             if let Err(error) = &result {
                 eprintln!("[rpi-node] {error}");
             }
@@ -157,7 +169,11 @@ fn start_owner(token: usize) -> i32 {
 
 type WorkerError = Box<dyn std::error::Error>;
 
-fn run_worker(mode: Mode, mut stop: watch::Receiver<bool>) -> Result<(), WorkerError> {
+fn run_worker(
+    mode: Mode,
+    easytier: bool,
+    mut stop: watch::Receiver<bool>,
+) -> Result<(), WorkerError> {
     if *stop.borrow() {
         return Ok(());
     }
@@ -167,7 +183,7 @@ fn run_worker(mode: Mode, mut stop: watch::Receiver<bool>) -> Result<(), WorkerE
     runtime.block_on(async {
         match mode {
             Mode::Help => return write_stdout(USAGE, &mut stop).await,
-            Mode::Service => return service::run(&mut stop).await,
+            Mode::Service => return service::run(&mut stop, easytier).await,
             Mode::Browse => return client::browse(&mut stop).await,
             Mode::Connect => return client::connect(&mut stop).await,
             Mode::Discovery => {}
@@ -360,6 +376,10 @@ fn register(api: &PluginApi) -> i32 {
             StbStringRef::from_str(FLAG),
             StbStringRef::from_str("Run local node discovery or supervise a node service"),
         ) != 0
+            || register_flag(
+                StbStringRef::from_str(EASYTIER_FLAG),
+                StbStringRef::from_str("Enable EasyTier for --node=service"),
+            ) != 0
         {
             return 1;
         }

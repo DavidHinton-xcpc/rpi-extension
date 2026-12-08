@@ -11,12 +11,20 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[cfg(feature = "easy-tier")]
+mod easytier;
+
+const EASYTIER_CONTROL_DIRECTORY: &str = "RPI_NODE_EASYTIER_CONTROL_DIR";
+
 const EXECUTABLE_ENV: &str = "RPI_NODE_SERVICE_EXECUTABLE";
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(5);
 const READY_TIMEOUT: Duration = Duration::from_secs(25);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(11);
 
-pub(super) async fn run(stop: &mut watch::Receiver<bool>) -> Result<(), WorkerError> {
+pub(super) async fn run(
+    stop: &mut watch::Receiver<bool>,
+    enable_easytier: bool,
+) -> Result<(), WorkerError> {
     let path = std::env::var_os(EXECUTABLE_ENV)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -35,7 +43,25 @@ pub(super) async fn run(stop: &mut watch::Receiver<bool>) -> Result<(), WorkerEr
         return Ok(());
     };
 
+    #[cfg(feature = "easy-tier")]
+    let tunnel = if enable_easytier {
+        easytier::Supervisor::configured().unwrap_or_else(|error| {
+            eprintln!("rpi-node EasyTier: {error}");
+            None
+        })
+    } else {
+        None
+    };
+    #[cfg(not(feature = "easy-tier"))]
+    if enable_easytier {
+        eprintln!("rpi-node: this build does not include the optional EasyTier SDK");
+    }
     let mut command = Command::new(path);
+    command.env_remove(EASYTIER_CONTROL_DIRECTORY);
+    #[cfg(feature = "easy-tier")]
+    if let Some(tunnel) = &tunnel {
+        command.env(EASYTIER_CONTROL_DIRECTORY, tunnel.directory());
+    }
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = command
@@ -55,10 +81,18 @@ pub(super) async fn run(stop: &mut watch::Receiver<bool>) -> Result<(), WorkerEr
             .ok_or("node service stdout is missing")?,
     );
     let mut output_stop = stop.clone();
+    let supervise_tunnel = async move {
+        #[cfg(feature = "easy-tier")]
+        if let Some(tunnel) = tunnel {
+            tunnel.run().await;
+        }
+        std::future::pending::<()>().await;
+    };
     let result = tokio::select! {
         biased;
         _ = stop.changed() => Ok(()),
         eof = wait_for_stdin_close() => eof,
+        () = supervise_tunnel => Ok(()),
         result = supervise(&mut child, &mut input, &mut output, handoff, &mut output_stop) => result,
     };
     drop(input);
