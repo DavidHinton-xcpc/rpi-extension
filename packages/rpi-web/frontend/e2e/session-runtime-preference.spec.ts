@@ -377,24 +377,33 @@ test("an unchanged session entry triggers no repair writes", async ({
   expect(host.writes("old").length).toBe(writesBefore);
 });
 
-test("a repair failure latches an actionable banner and keeps the memory", async ({
+test("a failed runtime restore keeps the session usable and retries on the next open", async ({
   page,
   host,
 }) => {
   await start(page);
   await choose(page);
-  await expect.poll(() => host.states.old.modelId).toBe("special");
+  await chooseThinking(page, "high");
+  await expect.poll(() => host.states.old.thinkingLevel).toBe("high");
+  const preferences = await stored(page);
+  await page.setViewportSize({ width: 390, height: 844 });
   host.resetHost();
   host.failNext = true;
   await page.reload();
   await ready(page);
-  // The failed model repair surfaces a banner naming the drifted choice.
-  await expect(page.getByRole("alert")).toContainText("special");
-  // The remembered choice is kept for the next entry.
-  await expect
-    .poll(async () => (await stored(page)).length)
-    .toBeGreaterThanOrEqual(2);
-  // A later entry retries the repair and succeeds.
+
+  expect(host.writes("old").map((call) => call.type)).toEqual([
+    "set_model",
+    "set_thinking_level",
+  ]);
+  expect(host.states.old.modelId).toBe("default");
+  expect(host.states.old.thinkingLevel).toBe("high");
+  await expect(page.getByRole("alert").filter({
+    hasText: "Could not restore this session",
+  })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: /Send a prompt/ })).toBeEnabled();
+  expect(await stored(page)).toEqual(preferences);
+
   await page.reload();
   await ready(page);
   await expect.poll(() => host.states.old.modelId).toBe("special");
@@ -499,78 +508,6 @@ test("session memory persists across reload and repairs model-only drift", async
   expect(host.states.old.thinkingLevel).toBe("off");
   const repairs = host.writes("old").map((call) => call.type);
   expect(repairs).toEqual(["set_model"]);
-});
-
-/**
- * An explicit successful model choice repairs the remembered model, so the
- * restore-failure banner must stop advertising the model it just fixed (#56).
- */
-test("an explicit model choice clears the restore-failure banner", async ({
-  page,
-  host,
-}) => {
-  await start(page);
-  await choose(page);
-  await expect.poll(() => stored(page)).toHaveLength(2);
-  host.resetHost();
-  host.failNext = true;
-  await page.reload();
-  await ready(page);
-  const banner = page.locator(".error-banner");
-  await expect(banner).toContainText("Could not restore this session");
-  await expect(banner).toContainText("special");
-  // Choosing a working model satisfies the failure the banner describes.
-  await choose(page);
-  await expect.poll(() => host.states.old.modelId).toBe("special");
-  await expect(banner).toHaveCount(0);
-});
-
-test("the mobile restore-failure banner stays dismissed without tab storage", async ({
-  page,
-  host,
-}) => {
-  await start(page);
-  await choose(page);
-  await expect.poll(() => stored(page)).toHaveLength(2);
-  const preferences = await stored(page);
-  await page.setViewportSize({ width: 390, height: 844 });
-  host.resetHost();
-  host.failNext = true;
-  await page.reload();
-
-  const banner = page.getByRole("alert").filter({
-    hasText: "Could not restore this session",
-  });
-  await expect(
-    banner.getByRole("button", { name: "Runtime settings" }),
-  ).toBeVisible();
-  await banner.getByRole("button", { name: "Dismiss", exact: true }).click();
-  await expect(banner).toHaveCount(0);
-  expect(await stored(page)).toEqual(preferences);
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(390);
-
-  await page.evaluate(() => sessionStorage.clear());
-  host.resetHost();
-  host.failNext = true;
-  await page.reload();
-  await expect.poll(() => host.writes("old").map((call) => call.type)).toEqual([
-    "set_model",
-  ]);
-  await expect(page.getByRole("textbox", { name: /Send a prompt/ })).toBeEnabled();
-  await expect(banner).toHaveCount(0);
-
-  await page.evaluate(() => {
-    for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith("rpi-web-session-runtime:")) continue;
-      const choice = JSON.parse(localStorage.getItem(key)!);
-      localStorage.setItem(key, JSON.stringify({ ...choice, modelId: "another-model" }));
-    }
-  });
-  host.failNext = true;
-  await page.reload();
-  await expect(banner).toContainText("another-model");
 });
 
 /**

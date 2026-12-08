@@ -1768,19 +1768,6 @@ export default function App() {
           delete next[session];
           return next;
         });
-        // A successful explicit model choice repairs the remembered model,
-        // so stop advertising that part of an earlier restore failure.
-        setSessionRuntimeFailures((previous) => {
-          const failure = previous[session];
-          if (!failure) return previous;
-          const remaining = { ...failure };
-          delete remaining.provider;
-          delete remaining.modelId;
-          const next = { ...previous };
-          if (Object.keys(remaining).length) next[session] = remaining;
-          else delete next[session];
-          return next;
-        });
       }
       return current;
     };
@@ -1810,16 +1797,6 @@ export default function App() {
       setThinkingPreferenceFailures((prior) => {
         const next = { ...prior };
         delete next[session];
-        return next;
-      });
-      setSessionRuntimeFailures((previous) => {
-        const failure = previous[session];
-        if (!failure?.thinkingLevel) return previous;
-        const remaining = { ...failure };
-        delete remaining.thinkingLevel;
-        const next = { ...previous };
-        if (Object.keys(remaining).length) next[session] = remaining;
-        else delete next[session];
         return next;
       });
     }
@@ -1878,57 +1855,6 @@ export default function App() {
       });
     setModelPreferenceRevision((value) => value + 1);
   };
-  // Per-session "last used" memory: merged on every explicit successful
-  // choice and reconciled on session entry (see restoreSessionRuntime).
-  const [sessionRuntimeFailures, setSessionRuntimeFailures] = useState<
-    Record<string, SessionRuntimeChoice>
-  >({});
-  const dismissedSessionRuntimeFailures = useRef(new Map<string, string>());
-  const runtimeFailureKey = (session: string) =>
-    `rpi-web-dismissed-runtime-failure:${session}`;
-  const runtimeFailureValue = (failure: SessionRuntimeChoice) =>
-    JSON.stringify([failure.provider, failure.modelId, failure.thinkingLevel]);
-  function dismissSessionRuntimeFailure(
-    session: string,
-    failure: SessionRuntimeChoice,
-  ) {
-    const value = runtimeFailureValue(failure);
-    dismissedSessionRuntimeFailures.current.set(session, value);
-    try {
-      localStorage.setItem(runtimeFailureKey(session), value);
-    } catch {
-      // The dismissal still applies in this tab when storage is unavailable.
-    }
-    dismissRuntimeFailure(setSessionRuntimeFailures, session);
-  }
-  function isSessionRuntimeFailureDismissed(
-    session: string,
-    failure: SessionRuntimeChoice,
-  ) {
-    const remembered = dismissedSessionRuntimeFailures.current.get(session);
-    const value = runtimeFailureValue(failure);
-    if (remembered !== undefined) return remembered === value;
-    const key = runtimeFailureKey(session);
-    try {
-      const saved = localStorage.getItem(key);
-      if (saved !== null) return saved === value;
-    } catch {
-      // Check the previous tab-scoped record if browser storage is blocked.
-    }
-    try {
-      if (sessionStorage.getItem(key) !== value) return false;
-    } catch {
-      return false;
-    }
-    // Preserve dismissals made in the preview before they became browser-wide.
-    dismissedSessionRuntimeFailures.current.set(session, value);
-    try {
-      localStorage.setItem(key, value);
-    } catch {
-      // The tab-scoped record still applies if the migration cannot be saved.
-    }
-    return true;
-  }
   const rememberSessionRuntime = (
     session: string,
     choice: SessionRuntimeChoice,
@@ -1944,8 +1870,8 @@ export default function App() {
   // Entering a session must present the model/thinking its last round used,
   // not the startup default. A reopened native host (idle retirement, crash)
   // restarts with CLI defaults, so compare the freshly read state against the
-  // remembered choice and re-apply what drifted. Failures keep the session
-  // reachable and latch a banner; the preference is kept for the next entry.
+  // remembered choice and re-apply what drifted. Keep the saved preference
+  // for the next entry if the host cannot apply it.
   const restoreSessionRuntime = async (
     session: string,
     remembered: SessionRuntimeChoice | null,
@@ -1966,57 +1892,29 @@ export default function App() {
       const needsThinking =
         Boolean(remembered.thinkingLevel) &&
         state.thinkingLevel !== remembered.thinkingLevel;
-      if (!needsModel && !needsThinking) {
-        setSessionRuntimeFailures((previous) => {
-          if (!previous[session]) return previous;
-          const next = { ...previous };
-          delete next[session];
-          return next;
-        });
-        return;
-      }
-      const failures: SessionRuntimeChoice = {};
-      if (
-        needsModel &&
-        capabilities?.supportedCommands?.includes("set_model")
-      ) {
+      if (!needsModel && !needsThinking) return;
+      if (needsModel && capabilities.supportedCommands.includes("set_model")) {
         try {
           await commandData(session, "set_model", {
             provider: remembered.provider,
             modelId: remembered.modelId,
           });
         } catch {
-          failures.provider = remembered.provider;
-          failures.modelId = remembered.modelId;
+          // Still apply the remembered thinking level to the active model.
         }
       }
       if (
         needsThinking &&
-        capabilities?.supportedCommands?.includes("set_thinking_level")
+        capabilities.supportedCommands.includes("set_thinking_level")
       ) {
         try {
           await commandData(session, "set_thinking_level", {
             level: remembered.thinkingLevel,
           });
         } catch {
-          failures.thinkingLevel = remembered.thinkingLevel;
+          // Read back the level the host is actually using.
         }
       }
-      if (
-        Object.keys(failures).length &&
-        !isSessionRuntimeFailureDismissed(session, failures)
-      )
-        setSessionRuntimeFailures((previous) => ({
-          ...previous,
-          [session]: failures,
-        }));
-      else
-        setSessionRuntimeFailures((previous) => {
-          if (!previous[session]) return previous;
-          const next = { ...previous };
-          delete next[session];
-          return next;
-        });
       if (activeSessionRef.current === session) {
         const refreshed = await api.runtimeState(session);
         if (activeSessionRef.current === session)
@@ -4122,8 +4020,6 @@ export default function App() {
       // defaults, and prompts sent before the repair would run on them.
       try {
         await restoreSessionRuntime(sessionId, rememberedRuntime);
-      } catch {
-        /* restoreSessionRuntime reports its own failures via the banner. */
       } finally {
         if (isCurrent()) setRuntimeRestorePending(false);
       }
@@ -7177,54 +7073,6 @@ export default function App() {
               onClick={() => setRecoveryNoticeDismissed(true)}
             >
               <X size={14} />
-            </button>
-          </div>
-        )}
-
-        {sessionRuntimeFailures[sessionId] && (
-          <div className="error-banner" role="alert">
-            <AlertTriangle size={14} />
-            <span>
-              {language === "zh"
-                ? `未能恢复本会话上次使用的模型或思考深度（${[
-                    sessionRuntimeFailures[sessionId].provider &&
-                      sessionRuntimeFailures[sessionId].modelId &&
-                      `${sessionRuntimeFailures[sessionId].provider}/${sessionRuntimeFailures[sessionId].modelId}`,
-                    sessionRuntimeFailures[sessionId].thinkingLevel,
-                  ]
-                    .filter(Boolean)
-                    .join("、")}）。请在运行时设置中选择可用项后再发送。`
-                : `Could not restore this session's last model or thinking level (${[
-                    sessionRuntimeFailures[sessionId].provider &&
-                      sessionRuntimeFailures[sessionId].modelId &&
-                      `${sessionRuntimeFailures[sessionId].provider}/${sessionRuntimeFailures[sessionId].modelId}`,
-                    sessionRuntimeFailures[sessionId].thinkingLevel,
-                  ]
-                    .filter(Boolean)
-                    .join(
-                      ", ",
-                    )}). Select available ones in Runtime settings before sending.`}
-            </span>
-            <button
-              className="banner-action"
-              onClick={() => {
-                setPanel("settings");
-              }}
-            >
-              {language === "zh" ? "运行时设置" : "Runtime settings"}
-            </button>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={t("dismiss")}
-              onClick={() =>
-                dismissSessionRuntimeFailure(
-                  sessionId,
-                  sessionRuntimeFailures[sessionId],
-                )
-              }
-            >
-              <X size={14} aria-hidden="true" />
             </button>
           </div>
         )}
