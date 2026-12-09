@@ -28,6 +28,7 @@ members = [
     "packages/rpi-server",
     "packages/rpi-acp",
     "packages/rpi-a2a",
+    "packages/rpi-tui-plugin",
     "packages/rpi-a2a-core",
     "packages/rpi-ui-adapter",
     "packages/rpi-permission-gate",

@@ -542,5 +542,21 @@
     "install": "rpi install rpi-http --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
     "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-http-v0.2.14/rpi-extension.json"
+  },
+  {
+    "name": "rpi-tui-plugin",
+    "nameZh": "rpi-tui-plugin",
+    "nameEn": "rpi-tui-plugin",
+    "descriptionZh": "以插件形式复刻 rpi 原生交互式 TUI：同样的欢迎页、同样的编辑器与底栏，模型切换、思考级别、主题与 abort 一应俱全。",
+    "descriptionEn": "A plugin TUI backend that reproduces the native rpi interactive TUI 1:1: same welcome screen, editor and footer, with model cycling, thinking levels, theme picker and real abort.",
+    "description": "A plugin TUI backend that reproduces the native rpi interactive TUI 1:1: same welcome screen, editor and footer, with model cycling, thinking levels, theme picker and real abort.",
+    "version": "0.1.0",
+    "type": "extension",
+    "tool": null,
+    "inspiredBy": null,
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-tui-plugin --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-tui-plugin-v0.1.0/rpi-extension.json"
   }
 ]
