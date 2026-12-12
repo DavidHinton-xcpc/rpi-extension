@@ -982,6 +982,61 @@ export function groupConsecutiveGoalWaits(rows: Row[]): Row[] {
   return grouped ?? rows;
 }
 
+type ToolRow = Extract<Row, { kind: "tool" }>;
+
+export interface ToolGroups {
+  /** Owner row id → the tool rows folded into it (never empty). */
+  groups: Map<string, ToolRow[]>;
+  /** Rows rendered inside an owner; they must not render on their own. */
+  folded: Set<string>;
+}
+
+/**
+ * Display-only grouping of adjacent tool messages.
+ *
+ * A folded tool result leaves a chronological boundary after its card so run
+ * footers stay accurate; that `:end` boundary is not a visual break. Any other
+ * boundary, a non-tool row, an ineligible card, or a row whose run footer
+ * renders beneath it ends the group, so nothing is folded across a real
+ * separation in the transcript.
+ */
+export function groupConsecutiveTools(
+  rows: Row[],
+  groupable: (row: ToolRow) => boolean,
+  footerRows: ReadonlySet<string>,
+): ToolGroups {
+  const groups = new Map<string, ToolRow[]>();
+  const folded = new Set<string>();
+  let current: ToolRow[] = [];
+  const flush = () => {
+    if (current.length >= 2) {
+      groups.set(current[0].id, current.slice(1));
+      for (const row of current.slice(1)) folded.add(row.id);
+    }
+    current = [];
+  };
+  for (const row of rows) {
+    if (row.kind === "boundary") {
+      if (!/:end$/.test(row.id)) flush();
+      continue;
+    }
+    if (row.kind !== "tool" || !groupable(row)) {
+      flush();
+      continue;
+    }
+    // A run footer renders inside this row's own transcript slot. Folding the
+    // row away would drop the footer, and folding later calls above it would
+    // move them before the run boundary, so such a row stays on its own.
+    if (footerRows.has(row.id)) {
+      flush();
+      continue;
+    }
+    current.push(row);
+  }
+  flush();
+  return { groups, folded };
+}
+
 export function prependRows(older: Row[], current: Row[]): Row[] {
   const merged = [...older];
   for (const row of current) {

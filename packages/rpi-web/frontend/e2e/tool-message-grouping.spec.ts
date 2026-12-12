@@ -1,0 +1,191 @@
+import { expect, test, type Page } from "@playwright/test";
+import { openSettings } from "./controls";
+
+// Grouped tool messages: adjacent tool calls in one assistant turn collapse
+// into a single "Tool process · N" card, and the flat layout stays available
+// from Settings. Native rows, arguments and results must survive both modes.
+
+const sessionId = "session-tool-display";
+const capabilities = {
+  protocol: "rpi",
+  version: "9.9.9",
+  piCompatibilityTarget: "1.2.0",
+  supportedCommands: ["get_state", "get_messages", "get_stats", "get_queue"],
+  supportedActions: [],
+  parityComplete: false,
+};
+const session = {
+  sessionId,
+  projectId: "project-a",
+  title: "Tool display fixture",
+  status: "ready",
+  createdAt: 1_800_000_000_000,
+  updatedAt: 1_800_000_000_000,
+};
+const response = (data: unknown, command = "mock") => ({
+  type: "response",
+  command,
+  success: true,
+  data,
+});
+
+const messages = [
+  {
+    entryId: "message-1",
+    role: "user",
+    content: [{ type: "text", text: "Run both checks" }],
+    timestamp: 1,
+  },
+  {
+    entryId: "message-2",
+    role: "assistant",
+    timestamp: 2,
+    content: [
+      {
+        type: "toolCall",
+        id: "call-1",
+        name: "bash",
+        arguments: { command: "npm test" },
+      },
+      {
+        type: "toolCall",
+        id: "call-2",
+        name: "bash",
+        arguments: { command: "npm run lint" },
+      },
+    ],
+  },
+  {
+    entryId: "message-3",
+    role: "toolResult",
+    toolCallId: "call-1",
+    toolName: "bash",
+    isError: false,
+    content: [{ type: "text", text: "tests passed" }],
+    timestamp: 3,
+  },
+  {
+    entryId: "message-4",
+    role: "toolResult",
+    toolCallId: "call-2",
+    toolName: "bash",
+    isError: false,
+    content: [{ type: "text", text: "lint clean" }],
+    timestamp: 4,
+  },
+];
+
+async function mockHost(page: Page) {
+  await page.addInitScript(() =>
+    localStorage.setItem("rpi-web-language", "en"),
+  );
+  await page.route("**/api/v1/**", (route) => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    const json = (data: unknown) => route.fulfill({ json: data });
+    if (pathname === "/api/v1/auth")
+      return json({ required: false, authenticated: true });
+    if (pathname === "/api/v1/capabilities") return json(capabilities);
+    if (pathname === "/api/v1/projects")
+      return json({
+        projects: [{ id: "project-a", name: "pi-rust", path: "/w/pi-rust" }],
+        defaultProjectId: "project-a",
+        projectsRoot: "/w",
+      });
+    if (pathname === "/api/v1/sessions" && request.method() === "GET")
+      return json({ sessions: [session] });
+    if (pathname === `/api/v1/sessions/${sessionId}/open`) return json(session);
+    if (pathname === `/api/v1/sessions/${sessionId}/snapshot`)
+      return json({
+        sessionId,
+        messages,
+        events: [],
+        lastSeq: 4,
+        leafId: "message-4",
+        pendingResume: false,
+      });
+    if (pathname === `/api/v1/sessions/${sessionId}/message-window`)
+      return json({
+        messages,
+        firstId: "message-1",
+        lastId: "message-4",
+        nextBeforeId: null,
+        nextAfterId: null,
+        hasMoreBefore: false,
+        hasMoreAfter: false,
+        leafId: "message-4",
+      });
+    if (pathname === `/api/v1/sessions/${sessionId}/events`)
+      return route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: 'event: ready\ndata: {"type":"ready"}\n\n',
+      });
+    if (pathname === `/api/v1/sessions/${sessionId}/commands`) {
+      const body = request.postDataJSON() as { type?: string };
+      if (body.type === "get_state")
+        return json(response({ modelId: "m", provider: "p" }, body.type));
+      if (body.type === "get_stats")
+        return json(response({ messageCount: 2 }, body.type));
+      if (body.type === "get_queue")
+        return json(response({ items: [], count: 0 }, body.type));
+      return json(response({}, body.type));
+    }
+    return json(response({}));
+  });
+}
+
+test("grouped tool messages collapse adjacent calls and keep every detail", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.goto(`/?session=${sessionId}`);
+
+  // Grouping is the default, so a fresh browser already renders one card.
+  const cards = page.locator(".transcript-row > .tool-card");
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toHaveClass(/grouped-tool-card/);
+
+  const dialog = await openSettings(page);
+  await expect(
+    dialog
+      .getByRole("group", { name: "Tool message display", exact: true })
+      .getByRole("button", { name: "Grouped", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // One card for the run, not one per call.
+  const card = cards.first();
+  await expect(card).toHaveClass(/grouped-tool-card/);
+  await expect(card.locator(":scope > summary .tool-action")).toHaveText(
+    "Tool process · 2",
+  );
+  await expect(card.locator(":scope > summary .tool-target")).toHaveText(
+    "Run command",
+  );
+
+  // The two calls stay individually expandable inside the group.
+  await card.locator(":scope > summary").click();
+  const members = card.locator(".grouped-tool-item .tool-card");
+  await expect(members).toHaveCount(2);
+  await expect(members.nth(0).locator("summary")).toContainText("npm test");
+  await expect(members.nth(1).locator("summary")).toContainText("npm run lint");
+  await members.nth(0).locator(":scope > summary").click();
+  await expect(members.nth(0).locator(".shell-output")).toContainText(
+    "tests passed",
+  );
+
+  // Switching back to the flat layout restores one card per call.
+  const settings = await openSettings(page);
+  await settings
+    .getByRole("group", { name: "Tool message display", exact: true })
+    .getByRole("button", { name: "Flat", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".transcript-row > .tool-card")).toHaveCount(2);
+  await expect(page.locator(".grouped-tool-card")).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("rpi-web-tool-message-display")))
+    .toBe("flat");
+});

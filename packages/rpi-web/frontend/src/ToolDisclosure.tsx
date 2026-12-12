@@ -82,6 +82,7 @@ export type ToolExpansion = ReturnType<typeof useToolExpansion>;
 export function ToolDisclosure({
   expansion,
   toolName,
+  summaryLabel,
   target,
   status,
   doneLabel,
@@ -99,7 +100,10 @@ export function ToolDisclosure({
 }: {
   expansion: ToolExpansion;
   toolName: string;
+  /** Declared for existing callers; the summary shows `toolName`. */
   action?: string;
+  /** Overrides the summary's display name (e.g. a grouped tool process). */
+  summaryLabel?: string;
   target?: string;
   status: ToolStatus;
   doneLabel?: string;
@@ -116,7 +120,8 @@ export function ToolDisclosure({
   children: ReactNode;
 }) {
   const { open, setOpen } = expansion;
-  const displayName = skillName ? `skills:${skillName}` : toolName;
+  const displayName =
+    summaryLabel ?? (skillName ? `skills:${skillName}` : toolName);
   const Icon = toolIcon ?? (skillName ? BookOpen : iconForTool(toolName));
   const targetText = target?.replace(/\s+/g, " ").trim();
   const label =

@@ -106,6 +106,11 @@ import {
   type FooterMetricPreference,
 } from "./footerMetrics";
 import {
+  readToolMessageDisplay,
+  writeToolMessageDisplay,
+  type ToolMessageDisplay,
+} from "./toolMessageDisplay";
+import {
   normalizeSessionAutoArchiveDays,
   sessionAutoArchiveOptions,
   readSessionAutoArchivePreference,
@@ -232,6 +237,7 @@ import {
   upsertTool,
   withoutPrefix,
   trimToEntry,
+  groupConsecutiveTools,
   eventsAfterSnapshot,
   toolTiming,
   isShellTool,
@@ -374,6 +380,28 @@ function latestUserText(rows: Row[]) {
     const row = rows[index];
     if (row.kind === "text" && row.role === "user") return row;
   }
+}
+
+function formatToolDuration(timing: ToolTiming) {
+  const seconds = elapsedMs(timing) / 1000;
+  return seconds < 60
+    ? `${seconds.toFixed(1)}s`
+    : seconds < 3600
+      ? `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`
+      : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m ${Math.floor(seconds % 60)}s`;
+}
+
+const ZERO_TIMING: ToolTiming = { elapsedMs: 0, running: false, receivedAt: 0 };
+
+function isGroupableTool(row: ToolRow) {
+  return (
+    !row.images?.length &&
+    !isTodoTool(row.name) &&
+    !isPlanTool(row.name) &&
+    !isAskTool(row.name) &&
+    !isDelegationTool(row.name) &&
+    editInfo(row.name, row.args) === null
+  );
 }
 
 /**
@@ -972,6 +1000,8 @@ export default function App() {
   const [deletePending, setDeletePending] = useState(false);
   const deleteInFlight = useRef(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [toolMessageDisplay, setToolMessageDisplay] =
+    useState<ToolMessageDisplay>(readToolMessageDisplay);
   const [autoArchive, setAutoArchive] = useState<SessionAutoArchivePreference>(
     readSessionAutoArchivePreference,
   );
@@ -1803,6 +1833,17 @@ export default function App() {
           : undefined,
       ),
     [displayedRows, runFooters, sessionId],
+  );
+  const toolGroups = useMemo(
+    () =>
+      toolMessageDisplay === "grouped"
+        ? groupConsecutiveTools(
+            displayedRows,
+            (row) => isGroupableTool(row),
+            new Set(runFooters.keys()),
+          )
+        : { groups: new Map<string, ToolRow[]>(), folded: new Set<string>() },
+    [displayedRows, runFooters, toolMessageDisplay],
   );
   // Commit display ownership, not task state. A prepend keeps an existing
   // card's React instance/reading anchor; removed groups retain no cache.
@@ -3461,6 +3502,9 @@ export default function App() {
   useEffect(() => {
     writeFooterMetricPreference(footerMetrics);
   }, [footerMetrics]);
+  useEffect(() => {
+    writeToolMessageDisplay(toolMessageDisplay);
+  }, [toolMessageDisplay]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (
@@ -7013,6 +7057,37 @@ export default function App() {
                 {language === "zh" ? "深色" : "Dark"}
               </button>
             </div>
+            <div className="settings-row settings-row-tool-display">
+              <div className="settings-row-label">
+                <label>{t("toolMessageDisplay")}</label>
+              </div>
+              <div
+                className="project-mode"
+                role="group"
+                aria-label={t("toolMessageDisplay")}
+              >
+                <button
+                  type="button"
+                  aria-pressed={toolMessageDisplay === "grouped"}
+                  onClick={() => setToolMessageDisplay("grouped")}
+                >
+                  {toolMessageDisplay === "grouped" && (
+                    <Check size={14} aria-hidden="true" />
+                  )}
+                  {t("toolMessagesGrouped")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={toolMessageDisplay === "flat"}
+                  onClick={() => setToolMessageDisplay("flat")}
+                >
+                  {toolMessageDisplay === "flat" && (
+                    <Check size={14} aria-hidden="true" />
+                  )}
+                  {t("toolMessagesFlat")}
+                </button>
+              </div>
+            </div>
             <label htmlFor="settings-language">{t("language")}</label>
             <MenuSelect
               label={t("language")}
@@ -8108,16 +8183,19 @@ export default function App() {
                         const group = historical.active
                           ? undefined
                           : todoGroups.get(row.id);
+                        const toolGroup = toolGroups.groups.get(row.id);
+                        const foldedTool = toolGroups.folded.has(row.id);
                         return (
                           <div
                             className="transcript-row"
                             data-transcript-row={row.id}
                             key={row.id}
                           >
-                            {group !== null && (
+                            {group !== null && !foldedTool && (
                               <RowView
                                 row={group?.latest ?? row}
                                 todoHistory={group?.previous}
+                                groupedTools={toolGroup}
                                 language={language}
                                 onSpeak={desktopAttached ? undefined : speakMessage}
                                 readingRowId={readingRowId}
@@ -8156,7 +8234,7 @@ export default function App() {
                                 }
                               />
                             )}
-                            {!desktopAttached && group !== null &&
+                            {!desktopAttached && group !== null && !foldedTool &&
                               row.kind === "tool" &&
                               parentToolCallId(row) && (
                                 <ToolProgramChildren
@@ -9433,6 +9511,7 @@ const RowView = memo(function RowView({
   row,
   language,
   todoHistory,
+  groupedTools,
   onSpeak,
   readingRowId,
   onFork,
@@ -9447,6 +9526,7 @@ const RowView = memo(function RowView({
   row: Row;
   language: Language;
   todoHistory?: ToolRow[];
+  groupedTools?: ToolRow[];
   onSpeak?: (rowId: string, text: string) => void;
   readingRowId?: string | null;
   onFork?: (entryId: string) => void;
@@ -9529,7 +9609,12 @@ const RowView = memo(function RowView({
 
   if (row.kind === "tool")
     return (
-      <ToolRowView row={row} language={language} todoHistory={todoHistory} />
+      <ToolRowView
+        row={row}
+        language={language}
+        todoHistory={todoHistory}
+        groupedTools={groupedTools}
+      />
     );
 
   return (
@@ -9592,10 +9677,15 @@ function ToolRowView({
   row,
   language,
   todoHistory,
+  groupedTools,
+  nested = false,
 }: {
   row: ToolRow;
   language: Language;
   todoHistory?: ToolRow[];
+  groupedTools?: ToolRow[];
+  /** Rendered inside a grouped card; keep its detail block flush. */
+  nested?: boolean;
 }) {
   const expansion = useToolExpansion(row.status);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -9616,6 +9706,7 @@ function ToolRowView({
       ))}
     </details>
   ) : null;
+  const grouped = groupedTools?.length ? true : null;
   const delegation =
     isDelegationTool(row.name) && !row.images?.length
       ? delegationInfo(row.args, row.result)
@@ -9666,8 +9757,24 @@ function ToolRowView({
         history={history}
       />
     );
+  if (grouped)
+    return (
+      <GroupedToolCard
+        expansion={expansion}
+        row={row}
+        members={groupedTools!}
+        language={language}
+      />
+    );
   if (isShellTool(row.name))
-    return <ShellCard expansion={expansion} row={row} language={language} />;
+    return (
+      <ShellCard
+        expansion={expansion}
+        row={row}
+        language={language}
+        nested={nested}
+      />
+    );
   const edits = editInfo(row.name, row.args);
   if (edits)
     return (
@@ -9737,6 +9844,7 @@ function ToolRowView({
         expansion={expansion}
         toolName={row.name}
         {...summary}
+        className={nested ? "nested-tool-card" : ""}
         targetIsPath={Boolean(fileToolKind(row.name) && readPath)}
         status={row.status}
         language={language}
@@ -9935,6 +10043,67 @@ function MessageRow({
         )}
       </div>
     </article>
+  );
+}
+
+function GroupedToolCard({
+  expansion,
+  row,
+  members,
+  language,
+}: {
+  expansion: ToolExpansion;
+  row: ToolRow;
+  members: ToolRow[];
+  language: Language;
+}) {
+  const t = (key: MessageKey, values?: Record<string, string | number>) =>
+    translate(language, key, values);
+  const all = [row, ...members];
+  const command = isShellTool(row.name)
+    ? shellCommand(row.args).command
+    : "";
+  const secondary = command
+    ? t("toolRunCommand")
+    : toolSummary(row.name, row.args, row.status, language).action;
+  // The run's own clock: a live member keeps ticking, finished members add up.
+  const running = all.find((member) => member.timing?.running)?.timing;
+  const timing =
+    running ??
+    (all.some((member) => member.timing)
+      ? {
+          elapsedMs: all.reduce(
+            (total, member) => total + elapsedMs(member.timing ?? ZERO_TIMING),
+            0,
+          ),
+          running: false,
+          receivedAt: 0,
+        }
+      : undefined);
+  // Every member keeps its own disclosure inside the group, so expanding the
+  // group never hides a call's arguments or result behind its neighbours.
+  return (
+    <ToolDisclosure
+      expansion={expansion}
+      toolName={row.name}
+      className="grouped-tool-card"
+      status={row.status}
+      language={language}
+      summaryLabel={t("toolProcessDone", { count: all.length })}
+      target={secondary}
+      targetIsProse
+      timing={timing && <ToolElapsed timing={timing} language={language} />}
+    >
+      <div className="tool-detail grouped-tool-detail">
+        <ol className="grouped-tools">
+          {all.map((member) => (
+            <li key={member.id} className="grouped-tool-item">
+              <ToolRowView row={member} language={language} nested />
+            </li>
+          ))}
+        </ol>
+      </div>
+    </ToolDisclosure>
   );
 }
 
@@ -10222,10 +10391,12 @@ function ShellCard({
   expansion,
   row,
   language,
+  nested = false,
 }: {
   expansion: ToolExpansion;
   row: ToolRow;
   language: Language;
+  nested?: boolean;
 }) {
   const t = (key: MessageKey) => translate(language, key);
   const { command, description, meta } = shellCommand(row.args);
@@ -10255,7 +10426,7 @@ function ShellCard({
     <ToolDisclosure
       expansion={expansion}
       toolName={row.name}
-      className="shell-card"
+      className={`shell-card${nested ? " nested-tool-card" : ""}`}
       status={row.status}
       language={language}
       target={command || row.name}
@@ -10331,14 +10502,7 @@ function ToolElapsed({
     if (!timing.running) return;
     return startVisibleInterval(100, () => tick((value) => value + 1));
   }, [timing]);
-  const milliseconds = elapsedMs(timing);
-  const seconds = milliseconds / 1000;
-  const duration =
-    seconds < 60
-      ? `${seconds.toFixed(1)}s`
-      : seconds < 3600
-        ? `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`
-        : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m ${Math.floor(seconds % 60)}s`;
+  const duration = formatToolDuration(timing);
   return (
     <span
       className="tool-elapsed"

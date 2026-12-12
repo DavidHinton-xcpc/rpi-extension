@@ -118,8 +118,18 @@ async function mockHost(
       | { tokens: number; window: number };
     /** Replaces the ready-only event stream, e.g. to drive a full message turn. */
     liveEvents?: string;
+    /**
+     * Pin the tool-message layout. Most fixtures below assert one card per
+     * call, which is the "flat" presentation; grouped rendering is exercised
+     * by tool-message-grouping.spec.ts. A test that covers grouping itself can
+     * pass "grouped" here.
+     */
+    toolMessageDisplay?: "flat" | "grouped";
   } = {},
 ) {
+  await page.addInitScript((display) => {
+    localStorage.setItem("rpi-web-tool-message-display", display);
+  }, options.toolMessageDisplay ?? "flat");
   // Completion notices are covered by session-loading.spec.ts. Keep this
   // broader interaction fixture from letting an overlay steal unrelated
   // clicks while testing timeline and tool-card behavior.

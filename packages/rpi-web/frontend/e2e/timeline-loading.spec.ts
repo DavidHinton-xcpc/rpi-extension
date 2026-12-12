@@ -129,9 +129,14 @@ async function installHost(page: Page): Promise<Host> {
       for (const item of held) item.release();
     },
   };
-  await page.addInitScript(() =>
-    localStorage.setItem("rpi-web-language", "en"),
-  );
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-language", "en");
+    // This suite budgets history pages by rendered height, and its tool-only
+    // fixtures are 48 adjacent calls. Pin the flat layout: grouping them into
+    // one row would shrink each page and trigger the viewport-fill reads the
+    // assertions below account for one page at a time.
+    localStorage.setItem("rpi-web-tool-message-display", "flat");
+  });
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
