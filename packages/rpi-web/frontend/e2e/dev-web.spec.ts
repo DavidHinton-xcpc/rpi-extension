@@ -8519,6 +8519,10 @@ test("pending queue submission preserves the next draft and prevents duplicate d
   );
   await page.goto("/");
   await openRuntimePanel(page);
+  // review_pr461_queue_compose_lives_in_the_composer: the read-only details
+  // sheet must not own the queue composer; it lives in the composer stack.
+  await expect(page.locator("aside.inspector .queue-compose")).toHaveCount(0);
+  await expect(page.locator(".queue-compose")).toHaveCount(1);
   const input = page.getByRole("textbox", { name: "Queue a follow-up…" });
   await input.fill("First queued item");
   await input.press("Enter");

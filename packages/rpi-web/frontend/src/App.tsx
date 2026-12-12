@@ -6002,7 +6002,6 @@ export default function App() {
     const previousDraft = draft;
     queueDraftRevision.current++;
     setQueueEditId(null);
-    setQueueDraft("");
     setQueueItems((items) =>
       items.filter((queued) => queued.entryId !== item.entryId),
     );
@@ -6026,7 +6025,6 @@ export default function App() {
   function cancelQueueEdit() {
     queueDraftRevision.current++;
     setQueueEditId(null);
-    setQueueDraft("");
     updateDraft("");
   }
 
@@ -8394,6 +8392,31 @@ export default function App() {
                   </div>
                 </div>
               )}
+              {supported.has("queue_message") && (
+                <div className="queue-compose">
+                  <input
+                    ref={queueInputRef}
+                    value={queueDraft}
+                    disabled={!liveReady}
+                    onChange={(event) => {
+                      queueDraftRevision.current++;
+                      setQueueDraft(event.target.value);
+                    }}
+                    placeholder={t("queuePlaceholder")}
+                    aria-label={t("queuePlaceholder")}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void queuePrompt();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void queuePrompt()}
+                    disabled={!liveReady || !queueDraft.trim()}
+                  >
+                    {t("queue")}
+                  </button>
+                </div>
+              )}
               {attachments.length > 0 && (
                 <div
                   className="composer-attachments"
@@ -8802,31 +8825,6 @@ export default function App() {
               }}
               onClose={() => setPanel(false)}
             >
-              {supported.has("queue_message") && !queueEditId && (
-                <div className="queue-compose">
-                  <input
-                    ref={queueInputRef}
-                    value={queueDraft}
-                    disabled={!liveReady}
-                    onChange={(event) => {
-                      queueDraftRevision.current++;
-                      setQueueDraft(event.target.value);
-                    }}
-                    placeholder={t("queuePlaceholder")}
-                    aria-label={t("queuePlaceholder")}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void queuePrompt();
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void queuePrompt()}
-                    disabled={!liveReady || !queueDraft.trim()}
-                  >
-                    {t("queue")}
-                  </button>
-                </div>
-              )}
               {panel === "details" && project && sessionId ? (
                 <ResourcePanel
                   key={`${sessionId}:${navigationRevision.current}`}
@@ -10723,10 +10721,9 @@ function RuntimePanel({
  * composed into its system prompt. It owns only the heading and the close
  * button; the body is passed in as children.
  *
- * Usage, model, queue, history, provider auth and diagnostics are not shown
- * here. Their state and loaders still live in `App` (the composer queue
- * strip and the runtime panel are their home); only this sheet stopped
- * rendering them.
+ * Usage, model, history and diagnostics are not shown here. Their state and
+ * loaders still live in `App` (the composer queue strip and the runtime panel
+ * are their home).
  */
 function SessionDetailsPanel({
   language,

@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
 import { api, commandData, type Project, type ResourceCatalog } from "./api";
 import { translate, type Language, type MessageKey } from "./i18n";
 
@@ -69,8 +68,6 @@ export function ResourcePanel({
       ? { status: "loading" }
       : { status: "unsupported" },
   );
-  const controller = useRef<AbortController | null>(null);
-
   const load = (target: AbortController) => {
     for (const scope of ["global", "project"] as const) {
       setCatalogs((previous) => ({
@@ -123,40 +120,15 @@ export function ResourcePanel({
 
   useEffect(() => {
     const current = new AbortController();
-    controller.current = current;
     load(current);
-    return () => {
-      current.abort();
-      if (controller.current === current) controller.current = null;
-    };
+    return () => current.abort();
     // `supported` is a Set that App memoizes per capability reply; reading
     // `.has` inside `load` keeps it out of the dependency list without hiding
     // a capability change, which remounts the panel via its `key`.
   }, [project.id, sessionId]);
 
-  const refresh = () => {
-    controller.current?.abort();
-    const next = new AbortController();
-    controller.current = next;
-    load(next);
-  };
-
   return (
     <div className="resource-panel">
-      <p className="muted resource-hint">
-        <span>
-          {t("resourcesRestartHint")}{" "}
-          <button
-            type="button"
-            className="text-button"
-            aria-label={t("refreshResources")}
-            title={t("refreshResources")}
-            onClick={refresh}
-          >
-            <RefreshCw size={12} /> {t("refresh")}
-          </button>
-        </span>
-      </p>
       {(["global", "project"] as const).map((scope) => (
         <section className="resource-scope" key={scope}>
           <h3 className="panel-heading">
@@ -168,6 +140,7 @@ export function ResourcePanel({
       {contextFiles.status !== "unsupported" && (
         <section className="resource-scope" data-testid="context-files">
           <h3 className="panel-heading">{t("contextFilesTitle")}</h3>
+          <p className="muted resource-hint">{t("contextFilesRestartHint")}</p>
           <ContextFilesView state={contextFiles} language={language} />
         </section>
       )}

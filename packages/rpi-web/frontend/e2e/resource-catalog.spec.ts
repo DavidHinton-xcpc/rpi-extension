@@ -163,7 +163,6 @@ test("the inspector lists both global and project resources", async ({
   await expect(panel).toContainText("playwright-agentd");
   await expect(panel).toContainText("librpi_web_extension");
   await expect(panel).toContainText("project-skill");
-  await expect(panel).toContainText("requires restarting the native host");
   // React StrictMode mounts effects twice in development, so each scope can be
   // requested twice. The contract is that both scopes are requested for this
   // project, with no implicit scope and no non-GET resource mutation.
@@ -174,6 +173,22 @@ test("the inspector lists both global and project resources", async ({
   expect(new Set(requests.map((entry) => entry.project))).toEqual(
     new Set([project.id]),
   );
+});
+
+test("the details sheet stays a read-only snapshot", async ({ page }) => {
+  await host(page);
+  await page.goto("/");
+  await openRuntimePanel(page);
+  const panel = page.locator("aside.inspector");
+  await expect(panel).toBeVisible();
+  await expect(
+    panel.getByRole("heading", { name: "Session details" }),
+  ).toBeVisible();
+  await expect(panel.locator(".queue-compose")).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: /refresh/i })).toHaveCount(0);
+  await expect(panel).not.toContainText("requires restarting the native host");
+  await expect(panel.getByRole("heading", { name: "Global" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Project" })).toBeVisible();
 });
 
 test("a failing scope is reported without hiding the other scope", async ({

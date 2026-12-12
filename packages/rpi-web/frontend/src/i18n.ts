@@ -80,11 +80,7 @@ const messages = {
     runtimeSettings: "Runtime settings",
     providerAuth: "Provider auth",
     notConfigured: "not configured",
-    refresh: "Refresh",
-    refreshResources: "Refresh resources",
     resources: "Resources",
-    resourcesRestartHint:
-      "Changing skills, prompts or context files requires restarting the native host to take effect.",
     resourceGlobal: "Global",
     resourceProject: "Project",
     resourcesEmpty: "No resources found.",
@@ -601,11 +597,7 @@ const messages = {
     runtimeSettings: "运行时设置",
     providerAuth: "服务商授权",
     notConfigured: "未配置",
-    refresh: "刷新",
-    refreshResources: "刷新资源",
     resources: "资源",
-    resourcesRestartHint:
-      "修改 skills、提示词或 context 文件后，需要重启原生主机才会生效。",
     resourceGlobal: "全局",
     resourceProject: "项目",
     resourcesEmpty: "未找到资源。",
