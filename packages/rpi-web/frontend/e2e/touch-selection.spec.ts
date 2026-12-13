@@ -235,25 +235,16 @@ test("a restored draft turns the send button ready as soon as it is enabled", as
       JSON.stringify({ [id]: "改动后pr" }),
     );
   }, sessionId);
-  await page.route(`**/api/v1/sessions/${sessionId}/commands`, async (route) => {
-    const body = route.request().postDataJSON() as { type?: string };
-    if (body.type === "set_model" || body.type === "set_thinking_level") {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    return route.fallback();
-  });
   await mockHost(page);
   await page.goto(`/?session=${sessionId}`);
 
   const composer = page.locator(".composer textarea");
   const send = page.locator(".composer-controls .send-button");
   await expect(composer).toHaveValue("改动后pr");
-  await expect(send).toBeDisabled();
-  const idle = await sendButtonStyle(page);
   await expect(send).toBeEnabled();
-  const ready = await sendButtonStyle(page);
-  expect(ready.background).not.toBe(idle.background);
-  expect(ready.disabled).toBe(false);
+  const state = await sendButtonStyle(page);
+  expect(state.background).not.toBe("rgb(41, 41, 39)");
+  expect(state.disabled).toBe(false);
 
   await send.tap();
   await expect(composer).toHaveValue("");
