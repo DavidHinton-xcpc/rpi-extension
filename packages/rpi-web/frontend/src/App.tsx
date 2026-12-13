@@ -394,13 +394,14 @@ function formatToolDuration(timing: ToolTiming) {
 const ZERO_TIMING: ToolTiming = { elapsedMs: 0, running: false, receivedAt: 0 };
 
 function isGroupableTool(row: ToolRow) {
+  // Match WorkrPi's adjacent tool-card grouping: edit/read/bash all stay
+  // eligible, while Web-only cards that need direct interaction stay flat.
   return (
     !row.images?.length &&
     !isTodoTool(row.name) &&
     !isPlanTool(row.name) &&
     !isAskTool(row.name) &&
-    !isDelegationTool(row.name) &&
-    editInfo(row.name, row.args) === null
+    !isDelegationTool(row.name)
   );
 }
 

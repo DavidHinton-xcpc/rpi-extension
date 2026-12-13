@@ -50,6 +50,15 @@ const messages = [
       {
         type: "toolCall",
         id: "call-2",
+        name: "edit",
+        arguments: {
+          path: "src/app.ts",
+          edits: [{ oldText: "before", newText: "after" }],
+        },
+      },
+      {
+        type: "toolCall",
+        id: "call-3",
         name: "bash",
         arguments: { command: "npm run lint" },
       },
@@ -68,10 +77,19 @@ const messages = [
     entryId: "message-4",
     role: "toolResult",
     toolCallId: "call-2",
+    toolName: "edit",
+    isError: false,
+    content: [{ type: "text", text: "Edited src/app.ts" }],
+    timestamp: 4,
+  },
+  {
+    entryId: "message-5",
+    role: "toolResult",
+    toolCallId: "call-3",
     toolName: "bash",
     isError: false,
     content: [{ type: "text", text: "lint clean" }],
-    timestamp: 4,
+    timestamp: 5,
   },
 ];
 
@@ -100,15 +118,15 @@ async function mockHost(page: Page) {
         sessionId,
         messages,
         events: [],
-        lastSeq: 4,
-        leafId: "message-4",
+        lastSeq: 5,
+        leafId: "message-5",
         pendingResume: false,
       });
     if (pathname === `/api/v1/sessions/${sessionId}/message-window`)
       return json({
         messages,
         firstId: "message-1",
-        lastId: "message-4",
+        lastId: "message-5",
         nextBeforeId: null,
         nextAfterId: null,
         hasMoreBefore: false,
@@ -159,22 +177,26 @@ test("grouped tool messages collapse adjacent calls and keep every detail", asyn
   const card = cards.first();
   await expect(card).toHaveClass(/grouped-tool-card/);
   await expect(card.locator(":scope > summary .tool-action")).toHaveText(
-    "Tool process · 2",
+    "Tool process · 3",
   );
   await expect(card.locator(":scope > summary .tool-target")).toHaveText(
     "Run command",
   );
 
-  // The two calls stay individually expandable inside the group.
+  // Every call stays individually expandable, including the edit card.
   await card.locator(":scope > summary").click();
   const members = card.locator(".grouped-tool-item .tool-card");
-  await expect(members).toHaveCount(2);
+  await expect(members).toHaveCount(3);
   await expect(members.nth(0).locator("summary")).toContainText("npm test");
-  await expect(members.nth(1).locator("summary")).toContainText("npm run lint");
+  await expect(members.nth(1)).toHaveClass(/edit-card/);
+  await expect(members.nth(1).locator("summary")).toContainText("src/app.ts");
+  await expect(members.nth(2).locator("summary")).toContainText("npm run lint");
   await members.nth(0).locator(":scope > summary").click();
   await expect(members.nth(0).locator(".shell-output")).toContainText(
     "tests passed",
   );
+  await members.nth(1).locator(":scope > summary").click();
+  await expect(members.nth(1).locator(".edit-line.add")).toContainText("after");
 
   // Switching back to the flat layout restores one card per call.
   const settings = await openSettings(page);
@@ -183,7 +205,7 @@ test("grouped tool messages collapse adjacent calls and keep every detail", asyn
     .getByRole("button", { name: "Flat", exact: true })
     .click();
   await page.keyboard.press("Escape");
-  await expect(page.locator(".transcript-row > .tool-card")).toHaveCount(2);
+  await expect(page.locator(".transcript-row > .tool-card")).toHaveCount(3);
   await expect(page.locator(".grouped-tool-card")).toHaveCount(0);
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem("rpi-web-tool-message-display")))
