@@ -10,7 +10,7 @@ transcripts. The standalone binary uses pipes to its local RPC child.
 Use a host build whose `rpi install --help` lists `rpi install rpi-tui`.
 Automatic local startup with this extension requires a host build that supports
 the workspace handoff. The smoke test uses [this host source
-revision](https://github.com/bigfish1913/pi-rust/tree/1aab49d8da0bd0d33220bbcde109751fb7a964e9).
+revision](https://github.com/bigfish1913/pi-rust/tree/fc07ab946990d31f18df76b44db71320233b1d20).
 
 Install the extension once, then run `rpi` from your project directory for each session.
 
@@ -362,7 +362,7 @@ Use `--themes` to compare custom palette selection, replacement, error
 recovery, switching away, deletion and fallback after a reload.
 Use `--auth` to compare masked key login, validation, logout and cancellation.
 For a separate offline OAuth test, build the fixture with
-`cargo build --locked -p rpi-tui@0.24.0 --example oauth_fixture` and pass
+`cargo build --locked -p rpi-tui@0.24.1 --example oauth_fixture` and pass
 `--oauth target/debug/examples/liboauth_fixture.dylib` instead of `--all`.
 The test covers pending input, cancellation, rejection, multiple interactions,
 save and revoke against a local test provider. It never contacts a real provider.
@@ -406,7 +406,7 @@ the library suffix to `.so`.
 
 ```sh
 set -e
-cargo build --locked -p rpi-tui@0.24.0 --lib --bins --examples
+cargo build --locked -p rpi-tui@0.24.1 --lib --bins --examples
 cargo build --locked -p rpi-plan-mode -p rpi-todo -p rpi-ask-user --lib
 compare_terminal() {
   python3 packages/rpi-tui/tests/native_parity.py --host "$HOST" "$@"

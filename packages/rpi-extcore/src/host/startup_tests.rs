@@ -612,6 +612,10 @@ exit 1
             let f = Fixture::new(&format!(
                 r#"
 printf '%s\n' "$1" >> calls
+if [ "${{RPI_RPC_CANCEL_ON_EOF+set}}" = set ]; then
+    echo "area bridge inherited private RPC policy" >&2
+    exit 1
+fi
 if [ "$1" = '{accepted}' ]; then
     printf '{{"type":"ready","protocol":"rpi","sessionId":"{ID}","hostId":"{ID}","sharedHostArea":"test","sessionPath":"%s/{ID}.jsonl"}}\n' "$PWD"
 else

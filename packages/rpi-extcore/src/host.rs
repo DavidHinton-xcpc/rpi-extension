@@ -1302,6 +1302,13 @@ impl HostSession {
         // mutation. Old native ignores this and advertises legacy semantics;
         // new native emits correlated autonomous settlements only on opt-in.
         command.env("RPI_RPC_EXECUTION_LIFECYCLE", "correlated-v1");
+        // Private RPC children are owned by this controller. An area bridge
+        // may launch a shared daemon, which must outlive this client.
+        if area.is_none() {
+            command.env("RPI_RPC_CANCEL_ON_EOF", "1");
+        } else {
+            command.env_remove("RPI_RPC_CANCEL_ON_EOF");
+        }
         command.env_remove("RPI_RPC_LOCAL_USER_SHELL");
         if startup.api_key.is_some() {
             command.arg("--rpc-startup-credential");

@@ -31,7 +31,7 @@ jobs:
         with:
           repository: bigfish1913/pi-rust
           # Native workspace handoff, RPC and prebuilt installer fixture.
-          ref: 1aab49d8da0bd0d33220bbcde109751fb7a964e9
+          ref: fc07ab946990d31f18df76b44db71320233b1d20
           persist-credentials: false
           path: native
       - uses: dtolnay/rust-toolchain@stable

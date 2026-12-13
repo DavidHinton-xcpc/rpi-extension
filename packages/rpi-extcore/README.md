@@ -26,6 +26,12 @@ The native host owns the transcripts, and each adapter selects its storage paths
 
 ## Native startup failure and cleanup ownership
 
+For private stdio sessions, extcore sets \`RPI_RPC_CANCEL_ON_EOF=1\` on the
+native child. Supporting hosts cancel an active prompt when stdin closes.
+On Unix they also observe controller exit if another process holds the pipe.
+Older hosts ignore this option. Both the native and legacy shared area
+launchers clear the variable so the daemon can outlive an individual client.
+
 The ready handshake distinguishes EOF before ready, timeout, oversized frames,
 invalid JSON and an incompatible protocol. Startup failures include the owned
 child PID, observed exit status when available, and at most the last 16 KiB of

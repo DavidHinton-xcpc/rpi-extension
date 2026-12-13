@@ -8,7 +8,7 @@ async fn native_launch_opts_in_per_child_without_requiring_new_native_flags() {
     // An old-host stand-in ignores the opt-in and advertises no lifecycle
     // capability. It also demonstrates that no unsupported CLI flag is needed.
     std::fs::write(&script, r#"#!/bin/sh
-printf '{"type":"ready","protocol":"rpi","childOptIn":"%s"}\n' "$RPI_RPC_EXECUTION_LIFECYCLE"
+printf '{"type":"ready","protocol":"rpi","childOptIn":"%s","cancelOnEof":"%s"}\n' "$RPI_RPC_EXECUTION_LIFECYCLE" "$RPI_RPC_CANCEL_ON_EOF"
 exec cat >/dev/null
 "#).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -18,6 +18,7 @@ exec cat >/dev/null
     session.terminate().await;
     std::fs::remove_dir_all(root).unwrap();
     assert_eq!(ready["childOptIn"], "correlated-v1");
+    assert_eq!(ready["cancelOnEof"], "1");
     assert!(ready["semantics"]["executionLifecycle"].is_null());
 }
 
