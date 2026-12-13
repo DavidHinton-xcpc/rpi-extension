@@ -1621,6 +1621,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3049,6 +3051,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpi-durable"
+version = "1.1.1"
+source = "git+https://github.com/bigfish1913/pi-rust.git?rev=ab8aa07a49758371bf3ddbfdb9c33cdc023b9f72#ab8aa07a49758371bf3ddbfdb9c33cdc023b9f72"
+dependencies = [
+ "fs2",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "rpi-edit-diagnostics"
 version = "0.1.6"
 dependencies = [
@@ -3074,6 +3087,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -3492,11 +3506,14 @@ dependencies = [
  "base64 0.22.1",
  "crossterm",
  "fs2",
+ "image",
  "libc",
  "png",
+ "rpi-durable",
  "rpi-extcore",
  "rpi-plugin-sdk",
  "rpi-tui 1.1.1",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -4654,6 +4671,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
+name = "unsafe-libyaml"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
+
+[[package]]
 name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5297,6 +5320,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "388c44dc09d76f1536602ead6d325eb532f5c122f17782bd57fb47baeeb767e2"
 dependencies = [
  "lzma-sys",
+]
+
+[[package]]
+name = "yaml_serde"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c83c227bba98b12fba1277d076bef559772171242f62eb63ac2c43636053ef3"
+dependencies = [
+ "indexmap 2.14.2",
+ "itoa",
+ "ryu",
+ "serde",
+ "unsafe-libyaml",
 ]
 
 [[package]]

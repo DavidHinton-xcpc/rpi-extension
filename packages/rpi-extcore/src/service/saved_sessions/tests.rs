@@ -189,3 +189,156 @@ async fn exact_file_restore_checks_the_owner_root_identity_and_workspace_without
     );
     service.shutdown().await;
 }
+
+#[tokio::test]
+async fn local_index_scopes_and_pages_native_summaries_without_opening_sessions() {
+    use std::io::Write;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let sessions = root.join("sessions");
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    let service = Service::new(BackendConfig {
+        project: root.clone(),
+        registry: root.join("registry.json"),
+        session_dir: Some(sessions.clone()),
+        rpi_bin: root.join("never-start"),
+        ..BackendConfig::default()
+    })
+    .unwrap();
+    let project = &service.default_project_id;
+    let (id, path) = save(&sessions, &root, &root, 1);
+    let (foreign_id, foreign) = save(&sessions, &other, &other, 2);
+    for _ in 0..33 {
+        save(&sessions, &root, &root, 3);
+    }
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(file, "{}",json!({"kind":"entry","type":"message","message":{"role":"user","content":[{"type":"image"},{"type":"text","text":" 你好 \n 世界 "}]}})).unwrap();
+    writeln!(file, "{}", "x".repeat(300_000)).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"kind":"fact","fact":"name","name":" Latest title "})
+    )
+    .unwrap();
+    let mut second = fs::OpenOptions::new().append(true).open(foreign).unwrap();
+    writeln!(
+        second,
+        "{}",
+        json!({"kind":"fact","fact":"name","name":"cleared"})
+    )
+    .unwrap();
+    writeln!(
+        second,
+        "{}",
+        json!({"kind":"fact","fact":"name","name":null})
+    )
+    .unwrap();
+    writeln!(second, "{}", json!({"kind":"entry","type":"message","message":{"role":"user","content":"你".repeat(100)}})).unwrap();
+    let mut index = local_session_index(&service, project, false).await.unwrap();
+    let mut rows = index.next_page().await.unwrap();
+    assert!(index.has_more());
+    rows.extend(index.next_page().await.unwrap());
+    assert!(!index.has_more());
+    assert_eq!(rows.len(), 34);
+    rows.retain(|row| !row.header_only);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].session.id, id);
+    assert_eq!(rows[0].bytes, file.metadata().unwrap().len());
+    assert_eq!(rows[0].first_prompt.as_deref(), Some("你好 世界"));
+    assert_eq!(rows[0].session.title.as_deref(), Some("Latest title"));
+    let mut all = local_session_index(&service, project, true).await.unwrap();
+    let mut rows = Vec::new();
+    while all.has_more() {
+        rows.extend(all.next_page().await.unwrap());
+    }
+    rows.retain(|row| !row.header_only);
+    assert_eq!(rows.len(), 2);
+    let other = rows.iter().find(|r| r.session.id == foreign_id).unwrap();
+    assert!(other.session.title.is_none());
+    assert_eq!(other.first_prompt, Some("你".repeat(80)));
+    assert!(service.registry.read().await.entries().is_empty());
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_index_rechecks_identity_and_owner_before_reading_each_page() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let sessions = root.join("sessions");
+    let service = Service::new(BackendConfig {
+        project: root.clone(),
+        registry: root.join("registry.json"),
+        session_dir: Some(sessions.clone()),
+        ..BackendConfig::default()
+    })
+    .unwrap();
+    let (id, path) = save(&sessions, &root, &root, 1);
+    let mut index = local_session_index(&service, &service.default_project_id, false)
+        .await
+        .unwrap();
+    assert!(index.has_more());
+    fs::write(
+        &path,
+        format!(
+            "{}\n{}\n",
+            json!({"kind":"header","version":4,"id":id,"cwd":root.join("other"),"createdAt":1}),
+            json!({"kind":"entry","type":"message","message":{"role":"user","content":"wrong cwd"}})
+        ),
+    )
+    .unwrap();
+    assert!(index.next_page().await.unwrap().is_empty());
+    service.shutdown().await;
+    assert!(index.next_page().await.is_err());
+}
+
+#[tokio::test]
+async fn local_selector_prefers_names_and_continues_past_empty_files() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let sessions = root.join("sessions");
+    let service = Service::new(BackendConfig {
+        project: root.clone(),
+        registry: root.join("registry.json"),
+        session_dir: Some(sessions.clone()),
+        ..BackendConfig::default()
+    })
+    .unwrap();
+    let index = || local_session_index(&service, &service.default_project_id, true);
+    let (id, path) = save(&sessions, &root, &root, 1);
+    let first = index().await.unwrap();
+    assert_eq!(first.latest(None).await.unwrap().unwrap().id, id);
+    let content = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!(
+            "{content}{}\n",
+            json!({"kind":"fact","fact":"name","name":"example"})
+        ),
+    )
+    .unwrap();
+    let (empty, _) = save(&sessions, &root, &root, 2);
+    let files = index().await.unwrap();
+    assert_eq!(files.matching(&id).unwrap().id, id);
+    assert_eq!(
+        files.matching(&format!("fixture_{id}.jsonl")).unwrap().id,
+        id
+    );
+    assert_eq!(files.matching(&format!("fixture_{id}")).unwrap().id, id);
+    assert_eq!(files.matching(&id[1..]).unwrap().id, id);
+    assert!(files.matching("fixture").is_err());
+    assert!(files.matching("").is_err());
+    assert_eq!(files.latest(None).await.unwrap().unwrap().id, id);
+    assert_eq!(
+        index()
+            .await
+            .unwrap()
+            .latest(Some(&id))
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        empty
+    );
+    service.shutdown().await;
+}

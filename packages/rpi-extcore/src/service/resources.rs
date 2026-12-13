@@ -239,6 +239,41 @@ pub(super) async fn prepare_open_observation(
     }
     Ok(None)
 }
+
+// An exact-resource fork can append one host-owned binding after cutting the
+// branch. Pin both identities to get_state and require the direct parent, never
+// just membership in the branch. prepare_fork_selection verifies the loaded
+// selection independently before publication.
+pub(super) async fn verify_fork_binding(
+    session: &HostSession,
+    id: &str,
+    leaf: &str,
+    target: Option<&str>,
+) -> bool {
+    session
+        .command(
+            "get_session_branch",
+            json!({"customTypes":["rpi.value"],"order":"newestFirst","limit":1}),
+            Duration::from_secs(5),
+        )
+        .await
+        .is_ok_and(|branch| is_fork_binding(&branch, id, leaf, target))
+}
+
+fn is_fork_binding(branch: &Value, id: &str, leaf: &str, target: Option<&str>) -> bool {
+    let Some([entry]) = branch["entries"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    branch["sessionId"] == id
+        && branch["leafId"] == leaf
+        && entry["id"] == leaf
+        && entry.get("parentId") == Some(&json!(target))
+        && entry["type"] == "custom"
+        && entry["customType"] == "rpi.value"
+        && entry["data"]["key"] == "rpi.resource-selection.v1"
+        && entry["data"]["value"]["revision"] == 1
+}
+
 pub(super) async fn prepare_fork_selection(
     state: &Service,
     source: &str,

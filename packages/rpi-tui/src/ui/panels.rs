@@ -1,8 +1,7 @@
-use super::safe_text;
 use rpi_tui::tui::{OverlayHandle, OverlayMargin, SizeValue};
 use rpi_tui::{
     Component, Container, HStack, OverlayAnchor, OverlayOptions, ScrollView, StackEntryOptions,
-    Text, TuiAltScreen, TUI,
+    TuiAltScreen, TUI,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -15,14 +14,9 @@ pub(super) struct Panels {
     pub below: Arc<Container>,
     pub footer: Arc<Container>,
     scroll: Arc<ScrollView>,
-    side_text: Arc<Text>,
-    pub side_scroll: Arc<ScrollView>,
-    document: Arc<Text>,
-    document_side: Option<bool>,
-    pub has_side: bool,
     handles: Vec<Arc<dyn OverlayHandle>>,
     specs: Value,
-    size: (usize, usize),
+    size: (usize, usize, usize),
 }
 
 fn highlight(line: &str, spec: &Value) -> String {
@@ -48,14 +42,152 @@ fn highlight(line: &str, spec: &Value) -> String {
             })
             .min_by_key(|item| item.0);
         let Some((at, pattern, color)) = first else {
-            out.push_str(rest);
+            out.push_str(&colors.dim.fg(rest));
             break;
         };
-        out.push_str(&rest[..at]);
+        out.push_str(&colors.dim.fg(&rest[..at]));
         out.push_str(&color.fg(pattern));
         rest = &rest[at + pattern.len()..];
     }
     out
+}
+
+// Views are rendered at their allocated width so the same editor slots can
+// appear in both halves of a split terminal. Keep theme lookup at draw time.
+struct Panel {
+    spec: Value,
+    align: bool,
+}
+
+fn is_left(anchor: &str) -> bool {
+    matches!(anchor, "top-left" | "left-center" | "bottom-left")
+}
+
+fn panel_width(spec: &Value) -> usize {
+    spec["width"].as_u64().unwrap_or(44).clamp(4, 240) as usize
+}
+
+impl Component for Panel {
+    fn render(&self, available: usize) -> Vec<String> {
+        let spec = &self.spec;
+        let width = panel_width(spec).min(available);
+        if width < 4
+            || (self.align && available < spec["minScreenWidth"].as_u64().unwrap_or(0) as usize)
+        {
+            return vec![];
+        }
+        let height = spec["maxHeight"].as_u64().unwrap_or(16).clamp(1, 80) as usize;
+        let border = spec["border"] == true;
+        let inner = width.saturating_sub(if border { 4 } else { 0 });
+        let border = border && height >= 2;
+        let color = rpi_tui::theme().colors.dim;
+        let lines = spec["title"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .into_iter()
+            .chain(
+                spec["lines"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            );
+        let mut rows = Vec::new();
+        if border {
+            rows.push(color.fg(&format!("┌{}┐", "─".repeat(width - 2))));
+        }
+        for text in lines.take(height - if border { 2 } else { 0 }) {
+            let clean: String = rpi_tui::strip_ansi(text)
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .collect();
+            let row = rpi_tui::utils::truncate_to_width(&highlight(&clean, spec), inner, "");
+            rows.push(if border {
+                let padding = " ".repeat(inner.saturating_sub(rpi_tui::visible_width(&row)));
+                format!(
+                    "{}{row}{}",
+                    color.fg("│ "),
+                    color.fg(&format!("{padding} │"))
+                )
+            } else {
+                row
+            });
+        }
+        if border {
+            rows.push(color.fg(&format!("└{}┘", "─".repeat(width - 2))));
+        }
+        if self.align {
+            let anchor = spec["anchor"].as_str().unwrap_or("top-right");
+            if !is_left(anchor) {
+                for row in &mut rows {
+                    let remaining = available.saturating_sub(rpi_tui::visible_width(row));
+                    let pad = if matches!(anchor, "center" | "top-center" | "bottom-center") {
+                        remaining / 2
+                    } else {
+                        remaining
+                    };
+                    row.insert_str(0, &" ".repeat(pad));
+                }
+            }
+        }
+        rows
+    }
+    fn invalidate(&self) {}
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+struct Rail {
+    panels: Vec<Arc<Panel>>,
+    left: bool,
+    height: usize,
+}
+impl Component for Rail {
+    fn render(&self, width: usize) -> Vec<String> {
+        if width < 6 || self.panels.is_empty() {
+            return vec![];
+        }
+        let mut rows = Vec::new();
+        for panel in &self.panels {
+            if !rows.is_empty() {
+                rows.push(String::new());
+            }
+            for row in panel.render(width - 2) {
+                let pad = " ".repeat((width - 2).saturating_sub(rpi_tui::visible_width(&row)));
+                rows.push(if self.left {
+                    format!("{row}{pad} │")
+                } else {
+                    format!("│ {row}{pad}")
+                });
+            }
+        }
+        rows.truncate(self.height);
+        if let [panel] = self.panels.as_slice() {
+            let free = self.height - rows.len();
+            let offset = panel.spec["offsetY"]
+                .as_i64()
+                .unwrap_or(0)
+                .clamp(-1000, 1000);
+            let start = match panel.spec["anchor"].as_str() {
+                Some("bottom-left" | "bottom-center" | "bottom-right") => free,
+                Some("left-center" | "center" | "right-center") => free / 2,
+                _ => 0,
+            };
+            rows.splice(
+                0..0,
+                std::iter::repeat_n(
+                    String::new(),
+                    (start as i64 + offset).clamp(0, free as i64) as usize,
+                ),
+            );
+        }
+        rows
+    }
+    fn invalidate(&self) {}
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 impl Panels {
@@ -70,85 +202,30 @@ impl Panels {
                 ..Default::default()
             },
         );
-        let side_text = Arc::new(Text::new("", 1, 0));
-        let side_scroll = Arc::new(ScrollView::simple(side_text.clone()));
         Self {
             transcript,
             scroll,
-            side_text,
-            side_scroll,
-            document: Arc::new(Text::new("", 0, 0)),
-            document_side: None,
-            has_side: false,
             above: Arc::new(Container::new()),
             below: Arc::new(Container::new()),
             footer: Arc::new(Container::new()),
             handles: vec![],
             specs: Value::Null,
-            size: (0, 0),
+            size: (0, 0, 0),
         }
-    }
-
-    pub fn document(&mut self, frame: &Value, tui: &TuiAltScreen, fullscreen: bool) {
-        let side = frame["side"].as_bool();
-        if side.is_some() {
-            let text = frame["lines"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(safe_text)
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.document.set_text(text);
-        }
-        if self.document_side != side {
-            self.document_side = side;
-            self.size = (0, 0);
-            self.reflow(tui, fullscreen);
-        }
-        tui.request_render(false);
-    }
-    pub fn side(&mut self, view: &Value, tui: &TuiAltScreen, fullscreen: bool) {
-        let visible = view["threadId"].is_string();
-        let mut rows = vec![format!(
-            "BTW · {}",
-            view["status"].as_str().unwrap_or("idle")
-        )];
-        if view["historyTruncated"] == true {
-            rows.push("Recent side history".to_owned());
-        }
-        for turn in view["turns"].as_array().into_iter().flatten() {
-            rows.push(format!(
-                "You: {}",
-                turn["question"].as_str().unwrap_or_default()
-            ));
-            rows.extend(
-                ["text", "error"]
-                    .iter()
-                    .filter_map(|k| turn[*k].as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
-            );
-        }
-        self.side_text.set_text(safe_text(&rows.join("\n")));
-        if visible != self.has_side {
-            self.has_side = visible;
-            self.size = (0, 0);
-            self.reflow(tui, fullscreen);
-        }
-        self.side_scroll.scroll_to_end();
-        tui.request_render(false);
     }
 
     pub fn replace(&mut self, specs: Value, tui: &TuiAltScreen, fullscreen: bool) {
         self.specs = specs;
-        self.size = (0, 0);
+        self.size = (0, 0, 0);
         self.reflow(tui, fullscreen);
     }
 
     pub fn reflow(&mut self, tui: &TuiAltScreen, fullscreen: bool) {
-        let size = (tui.width(), tui.terminal().rows());
+        let size = (
+            tui.width(),
+            tui.terminal().rows(),
+            self.scroll.viewport_height(),
+        );
         if size == self.size {
             return;
         }
@@ -159,48 +236,28 @@ impl Panels {
         for slot in [&self.above, &self.below, &self.footer] {
             slot.clear();
         }
-        let left = Arc::new(Container::new());
-        let right = Arc::new(Container::new());
+        let rail = |left| Rail {
+            panels: vec![],
+            left,
+            height: size.2.max(1),
+        };
+        let (mut left, mut right) = (rail(true), rail(false));
         let (mut left_width, mut right_width) = (0, 0);
         for p in self.specs.as_array().into_iter().flatten() {
             if p["version"] != 1 || p["minScreenWidth"].as_u64().unwrap_or(0) > size.0 as u64 {
                 continue;
             }
-            let width = p["width"].as_u64().unwrap_or(44).clamp(4, 240) as usize;
+            let width = panel_width(p);
             let height = p["maxHeight"].as_u64().unwrap_or(16).clamp(1, 80) as usize;
-            let border = p["border"] == true && height >= 2;
-            let inner = width.saturating_sub(if border { 4 } else { 0 });
-            let lines = p["title"]
-                .as_str()
-                .filter(|t| !t.is_empty())
-                .into_iter()
-                .chain(
-                    p["lines"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str),
-                );
-            let mut body = Vec::new();
-            if border {
-                body.push(format!("┌{}┐", "─".repeat(width - 2)));
-            }
-            for line in lines.take(height - if border { 2 } else { 0 }) {
-                let clean = safe_text(line).replace(['\n', '\t'], " ");
-                let row = rpi_tui::utils::truncate_to_width(&highlight(&clean, p), inner, "");
-                body.push(if border {
-                    format!(
-                        "│ {row}{} │",
-                        " ".repeat(inner.saturating_sub(rpi_tui::visible_width(&row)))
-                    )
-                } else {
-                    row
-                });
-            }
-            if border {
-                body.push(format!("└{}┘", "─".repeat(width - 2)));
-            }
-            let card: Arc<dyn Component> = Arc::new(Text::new(body.join("\n"), 0, 0));
+            let align = match p["layout"].as_str() {
+                Some("sidebar") => !fullscreen,
+                Some("editor-above" | "editor-below" | "footer") => true,
+                _ => false,
+            };
+            let card = Arc::new(Panel {
+                spec: p.clone(),
+                align,
+            });
             let anchor = match p["anchor"].as_str() {
                 Some("top-left") => OverlayAnchor::TopLeft,
                 Some("top-center") => OverlayAnchor::TopCenter,
@@ -224,11 +281,11 @@ impl Panels {
                             | OverlayAnchor::LeftCenter
                             | OverlayAnchor::BottomLeft
                     ) {
-                        left_width = left_width.max(width);
-                        left.add_child(card);
+                        left_width = left_width.max(width + 2);
+                        left.panels.push(card);
                     } else {
-                        right_width = right_width.max(width);
-                        right.add_child(card);
+                        right_width = right_width.max(width + 2);
+                        right.panels.push(card);
                     }
                 }
                 _ => self.handles.push(tui.show_overlay(
@@ -253,7 +310,7 @@ impl Panels {
         self.transcript.clear();
         if dock && left_width > 0 {
             self.transcript.add_child_with_options(
-                left,
+                Arc::new(left),
                 StackEntryOptions {
                     basis: Some(left_width),
                     shrink: 0,
@@ -261,13 +318,8 @@ impl Panels {
                 },
             );
         }
-        let main: Arc<dyn Component> = if self.document_side == Some(false) {
-            self.document.clone()
-        } else {
-            self.scroll.clone()
-        };
         self.transcript.add_child_with_options(
-            main,
+            self.scroll.clone(),
             StackEntryOptions {
                 basis: Some(0),
                 grow: 1,
@@ -275,39 +327,15 @@ impl Panels {
                 ..Default::default()
             },
         );
-        if self.document_side == Some(true) {
-            self.transcript.add_child_with_options(
-                self.document.clone(),
-                StackEntryOptions {
-                    basis: Some(28),
-                    shrink: 0,
-                    ..Default::default()
-                },
-            );
-        }
         if dock && right_width > 0 {
             self.transcript.add_child_with_options(
-                right,
+                Arc::new(right),
                 StackEntryOptions {
                     basis: Some(right_width),
                     shrink: 0,
                     ..Default::default()
                 },
             );
-        }
-        if self.has_side {
-            if fullscreen && size.0 >= 72 {
-                self.transcript.add_child_with_options(
-                    self.side_scroll.clone(),
-                    StackEntryOptions {
-                        basis: Some(size.0 / 2),
-                        shrink: 0,
-                        ..Default::default()
-                    },
-                );
-            } else {
-                self.above.add_child(self.side_text.clone());
-            }
         }
         tui.request_render(false);
     }

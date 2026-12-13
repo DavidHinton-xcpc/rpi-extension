@@ -40,10 +40,11 @@ pub async fn list_saved_sessions(
     history_project(state, &project.id).await?;
     let registry = state.registry.read().await;
     sessions.retain(|session| {
-        registry.get(&session.id).is_none() && registry.deletion(&session.id).is_none()
+        registry.get(&session.summary.id).is_none()
+            && registry.deletion(&session.summary.id).is_none()
     });
     sessions.truncate(limit);
-    Ok(sessions)
+    Ok(sessions.into_iter().map(|s| s.summary).collect())
 }
 
 /// Local terminal discovery in the configured native journal root. A recorded
@@ -59,10 +60,14 @@ pub async fn list_local_catalog(
         let _permit = permit;
         let root = crate::run_timing::session_root(&project.root, configured)?;
         history::saved_sessions_in_root(&root)
+            .map(|files| files.into_iter().map(|s| s.summary).collect())
     })
     .await
     .map_err(|_| failure(ReplyKind::Unavailable, "catalog worker stopped"))?
 }
+
+mod local_index;
+pub use local_index::{local_session_index, LocalSessionIndex, LocalSessionSummary};
 
 /// Admit only a directory explicitly selected by a local terminal user. The
 /// file and recorded cwd are checked again under normal saved-session admission.

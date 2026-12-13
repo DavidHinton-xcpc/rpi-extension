@@ -28,11 +28,7 @@ impl StagedImages {
         if text.len() > MAX_PATH_PASTE_BYTES {
             return None;
         }
-        let paths = text
-            .trim()
-            .lines()
-            .map(image_path)
-            .collect::<Option<Vec<_>>>()?;
+        let paths = pasted_paths(text)?;
         if paths.is_empty() {
             return None;
         }
@@ -139,6 +135,60 @@ impl StagedImages {
     }
 }
 
+// Support terminal drops with Finder escapes and quoted path lists.
+// Only interpret the paste as attachments if every token is an explicit
+// local path to a regular file. Preserve other text in the editor.
+fn pasted_paths(text: &str) -> Option<Vec<(PathBuf, &'static str)>> {
+    let regular = |path: &Path| path.symlink_metadata().is_ok_and(|m| m.is_file());
+    if let Some(single) = image_path(text).filter(|(path, _)| regular(path)) {
+        return Some(vec![single]);
+    }
+    let paths = split_paths(text)?;
+    paths
+        .iter()
+        .map(|path| image_path(path).filter(|(p, _)| regular(p)))
+        .collect()
+}
+
+fn split_paths(text: &str) -> Option<Vec<String>> {
+    if text.contains('\n') {
+        return Some(
+            text.lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        );
+    }
+    let mut paths = Vec::new();
+    let mut path = String::new();
+    let mut quote = None;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' | '"' if quote == Some(ch) => quote = None,
+            '\'' | '"' if quote.is_none() => quote = Some(ch),
+            '\\' if quote != Some('\'')
+                && chars.peek().is_some_and(|next| {
+                    next.is_whitespace() || matches!(next, '\'' | '"' | '\\')
+                }) =>
+            {
+                path.push(chars.next()?)
+            }
+            c if c.is_whitespace() && quote.is_none() => {
+                if !path.is_empty() {
+                    paths.push(std::mem::take(&mut path));
+                }
+            }
+            _ => path.push(ch),
+        }
+    }
+    if !path.is_empty() {
+        paths.push(path);
+    }
+    quote.is_none().then_some(paths)
+}
+
 fn image_path(line: &str) -> Option<(PathBuf, &'static str)> {
     let line = line.trim();
     let path = line
@@ -212,12 +262,6 @@ impl ImageBudget {
         if self.count >= MAX_IMAGES || encoded.len() > MAX_IMAGE_BASE64_BYTES {
             return None;
         }
-        let protocol = get_capabilities().protocol;
-        if protocol == ImageProtocol::None
-            || (protocol == ImageProtocol::Kitty && mime != "image/png")
-        {
-            return None;
-        }
         let data = STANDARD.decode(encoded).ok()?;
         if data.len() > MAX_IMAGE_BYTES
             || self.bytes + data.len() > MAX_TOTAL_IMAGE_BYTES
@@ -225,21 +269,64 @@ impl ImageBudget {
         {
             return None;
         }
+        // Kitty's f=100 protocol accepts PNG only. Convert the preview,
+        // never the original bytes stored in the prompt or the journal.
+        let data = if get_capabilities().protocol == ImageProtocol::Kitty && mime != "image/png" {
+            if mime != "image/jpeg" {
+                return None;
+            }
+            jpeg_preview(&data, MAX_TOTAL_IMAGE_BYTES - self.bytes)?
+        } else {
+            data
+        };
         self.count += 1;
         self.bytes += data.len();
         Some(data)
     }
 
     pub(super) fn component(&mut self, block: &Value, visible: bool) -> Arc<dyn Component> {
-        match self.decode(block) {
-            Some(data) => {
-                let image = Image::from_data(data, ImageOptions::default());
-                image.set_inline_visible(visible);
-                Arc::new(image)
-            }
-            None => Arc::new(Text::new("[Image]", 1, 0)),
-        }
+        let preview = Arc::new(rpi_tui::Container::new());
+        let image = if get_capabilities().protocol == ImageProtocol::None {
+            // Preserve the terminal component's distinct no-protocol and
+            // hidden placeholders without decoding an unused payload.
+            let mut image = Image::new();
+            image.set_alt_text("[Attached image]");
+            image
+        } else if let Some(data) = self.decode(block) {
+            Image::from_data(
+                data,
+                ImageOptions {
+                    width: Some(60),
+                    alt_text: Some("[Attached image]".into()),
+                    ..Default::default()
+                },
+            )
+        } else {
+            return Arc::new(Text::new("[Image preview unavailable]", 1, 0));
+        };
+        image.set_inline_visible(visible);
+        preview.add_child(Arc::new(image));
+        preview.add_child(Arc::new(rpi_tui::Spacer::new(1)));
+        preview
     }
+}
+
+fn jpeg_preview(bytes: &[u8], capacity: usize) -> Option<Vec<u8>> {
+    use image::{ImageFormat, ImageReader, Limits};
+    use std::io::Cursor;
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(40 * 1024 * 1024);
+    reader.limits(limits);
+    let bitmap = reader.decode().ok()?;
+    let mut output = vec![0; capacity.min(MAX_IMAGE_BYTES)];
+    let mut writer = Cursor::new(output.as_mut_slice());
+    bitmap.write_to(&mut writer, ImageFormat::Png).ok()?;
+    let size = writer.position() as usize;
+    output.truncate(size);
+    Some(output)
 }
 
 fn dimensions_fit(data: &[u8], mime: &str, max_side: u32, max_pixels: u64) -> bool {
@@ -277,6 +364,33 @@ mod tests {
         let bytes = STANDARD.decode(image["data"].as_str().unwrap()).unwrap();
         assert!(dimensions_fit(&bytes, "image/png", 1, 1));
         assert_eq!(images.len(), 1);
+    }
+
+    #[test]
+    fn kitty_jpeg_previews_are_bounded_pngs() {
+        let mut data = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(3, 2)
+            .write_to(&mut data, image::ImageFormat::Jpeg)
+            .unwrap();
+        let data = data.into_inner();
+        let png = jpeg_preview(&data, 4096).unwrap();
+        assert!(dimensions_fit(&png, "image/png", 3, 6));
+        assert!(jpeg_preview(&data, 12).is_none());
+        assert!(jpeg_preview(&data[..4], 4096).is_none());
+    }
+
+    #[test]
+    fn native_multi_file_drop_quotes_and_escapes() {
+        assert_eq!(
+            split_paths(r#"'/tmp/1 a.png' "/tmp/2 b.jpg" /tmp/3\ c.png"#).unwrap(),
+            ["/tmp/1 a.png", "/tmp/2 b.jpg", "/tmp/3 c.png"]
+        );
+        assert!(split_paths("'/tmp/not closed.png").is_none());
+        assert_eq!(
+            split_paths("/tmp/1 a.png\n\n/tmp/2 b.jpg\n").unwrap(),
+            ["/tmp/1 a.png", "/tmp/2 b.jpg"]
+        );
+        assert!(pasted_paths("write /tmp/new.png").is_none());
     }
 
     #[test]

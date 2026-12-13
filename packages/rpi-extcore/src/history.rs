@@ -141,13 +141,18 @@ pub(crate) fn encoded_cwd(cwd: &str) -> String {
     format!("--{}--", stripped.replace(['/', '\\', ':'], "-"))
 }
 
+pub(crate) struct SavedFile {
+    pub summary: crate::session_catalog::SessionSummary,
+    pub path: PathBuf,
+}
+
 /// Discover the regular native layout: `root/encoded-cwd/timestamp_UUID.jsonl`.
 /// The encoded directory is only a narrowing hint. Distinct workspaces can
 /// have the same encoding, so the native header authorizes each result.
 pub(crate) fn workspace_saved_sessions(
     root: &Path,
     workspace: &Path,
-) -> crate::reply::ServiceResult<Vec<crate::session_catalog::SessionSummary>> {
+) -> crate::reply::ServiceResult<Vec<SavedFile>> {
     use crate::reply::{failure, ReplyKind};
     let cwd = workspace
         .to_str()
@@ -171,9 +176,7 @@ pub(crate) fn workspace_saved_sessions(
     )
 }
 
-pub(crate) fn saved_sessions_in_root(
-    root: &Path,
-) -> crate::reply::ServiceResult<Vec<crate::session_catalog::SessionSummary>> {
+pub(crate) fn saved_sessions_in_root(root: &Path) -> crate::reply::ServiceResult<Vec<SavedFile>> {
     use crate::reply::{failure, ReplyKind};
     let mut budget = saved::DiscoveryBudget::new();
     let mut directories = Vec::new();
@@ -207,7 +210,7 @@ fn list_saved_directories(
     directories: &[PathBuf],
     workspace: Option<&Path>,
     budget: &mut saved::DiscoveryBudget,
-) -> crate::reply::ServiceResult<Vec<crate::session_catalog::SessionSummary>> {
+) -> crate::reply::ServiceResult<Vec<SavedFile>> {
     use crate::reply::{failure, ReplyKind};
     let mut sessions = Vec::new();
     let mut ids = HashSet::new();
@@ -251,14 +254,22 @@ fn list_saved_directories(
                     .and_then(|meta| meta.modified().ok())
                     .and_then(|mtime| mtime.duration_since(std::time::UNIX_EPOCH).ok())
                     .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok());
-                sessions.push(session);
+                sessions.push(SavedFile {
+                    summary: session,
+                    path,
+                });
             }
         }
     }
     budget
         .check_deadline()
         .map_err(|error| failure(ReplyKind::LimitExceeded, &error.message))?;
-    sessions.sort_unstable_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms).then(a.id.cmp(&b.id)));
+    sessions.sort_unstable_by(|a, b| {
+        b.summary
+            .created_at_ms
+            .cmp(&a.summary.created_at_ms)
+            .then(a.summary.id.cmp(&b.summary.id))
+    });
     Ok(sessions)
 }
 

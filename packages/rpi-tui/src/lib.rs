@@ -2,16 +2,21 @@
 
 mod app;
 mod appearance;
+mod changelog;
+mod durable;
 mod footer;
+mod initial;
 mod launch;
 mod options_picker;
 mod plugin;
 mod provider_auth;
+mod provider_menu;
 mod registry_owner;
 mod remote;
 mod resource_browser;
 mod session;
 mod session_export;
+mod session_menu;
 mod tree;
 mod ui;
 
@@ -22,11 +27,15 @@ use launch::LaunchOptions;
 
 const HELP: &str = "Usage: rpi-tui [--rpi PATH] [--registry PATH] [--session-dir PATH]\n\
     \x20              [--resume | --continue | --session ID_OR_FILE | --session-id ID | --fork ID_OR_FILE]\n\
+    \x20              [--fork-entry ID [--fork-position at|before]]\n\
     \x20              [--host-area NAME | --connect ADDRESS] [--mini | --no-session]\n\
     \x20              [--host-socket PATH] [--token TOKEN] [--tui-mode regular|fullscreen]\n\
+    \x20              [--name TITLE] [--theme NAME_OR_FILE] [--no-themes] [--verbose]\n\
+    \x20              [--timeout SECONDS] [--stream-idle-timeout SECONDS]\n\
     \x20              [--provider NAME] [--model MODEL] [--models PATTERNS] [--base-url URL] [--api-key KEY]\n\
     \x20              [--thinking LEVEL] [--system-prompt TEXT] [--append-system-prompt TEXT]...\n\
     \x20              [--resource-config FILE | --resource-transition FILE] [--tui-footer full|context|hidden|auto]\n\
+    \x20              [@FILE ...] [MESSAGE ...]\n\
     Run in the project directory. Use /help inside the terminal.";
 
 #[derive(Default)]
@@ -41,7 +50,11 @@ enum Open {
         path: PathBuf,
     },
     Latest,
-    Fork(String),
+    Fork {
+        selector: String,
+        entry: Option<String>,
+        at: bool,
+    },
     Transition(String, rpi_extcore::resources::ResourceTransition),
     Area(String),
     SelectedArea {
@@ -129,7 +142,9 @@ pub fn run_cli(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
                     .into(),
             ),
             Some("--host-socket") => options.host_socket = Some(value()?.into()),
-            Some("--tui-mode") => options.fullscreen = fullscreen(&option_text(value()?)?)?,
+            _ if !arg.as_encoded_bytes().starts_with(b"-") || arg == "-" => {
+                options.launch.initial.push(arg)?
+            }
             _ => {
                 return Err(format!(
                     "unknown option {}; use --help",
@@ -144,6 +159,7 @@ pub fn run_cli(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
             || options.launch.resource_config.is_some()
             || options.launch.session_dir.is_some()
             || options.launch.native != Default::default()
+            || options.launch.child != Default::default()
         {
             return Err("remote startup options must be configured on rpi-server".into());
         }
@@ -164,14 +180,39 @@ impl Options {
     }
 
     fn finish_launch(&mut self) -> Result<(), String> {
+        if let Some(fullscreen) = self.launch.fullscreen {
+            self.fullscreen = fullscreen;
+        }
         if let Some(selected) = self.launch.selection.take() {
             self.set_open(selected)?;
+        }
+        self.launch.child.name_fork =
+            self.launch.child.name.is_some() && matches!(self.open, Open::Fork { .. });
+        if self.launch.fork_entry.is_some() || self.launch.fork_at.is_some() {
+            let Open::Fork {
+                selector,
+                entry,
+                at,
+            } = &mut self.open
+            else {
+                return Err("--fork-entry and --fork-position require --fork".into());
+            };
+            if self.launch.native.no_session || selector.is_empty() {
+                return Err("An explicit fork entry requires a saved source session".into());
+            }
+            *entry = Some(
+                self.launch
+                    .fork_entry
+                    .take()
+                    .ok_or("--fork-position requires --fork-entry")?,
+            );
+            *at = self.launch.fork_at.unwrap_or(false);
         }
         if let Some(directory) = self.launch.session_dir.as_ref() {
             if directory.is_relative() {
                 self.launch.session_dir = Some(self.project_dir()?.join(directory));
             }
-        } else if let Open::Selector(selector) | Open::Fork(selector) = &self.open {
+        } else if let Open::Selector(selector) | Open::Fork { selector, .. } = &self.open {
             let path = std::path::Path::new(selector);
             if path.is_file() {
                 let path = path.canonicalize().map_err(|e| e.to_string())?;
@@ -200,6 +241,9 @@ impl Options {
                     )
                 }
             };
+            if self.launch.child.name.is_some() || !self.launch.initial.is_empty() {
+                return Err("resource transition cannot include a name or startup prompt".into());
+            }
             if self.launch.resource_config.is_some() || self.launch.native.no_session {
                 return Err(
                     "resource transition conflicts with exact config or ephemeral mode".into(),

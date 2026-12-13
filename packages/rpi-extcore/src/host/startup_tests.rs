@@ -695,3 +695,42 @@ done
         );
     }
 }
+
+#[test]
+fn launch_name_belongs_to_one_destination_and_deadlines_follow_each_child() {
+    let mut flags = NativeLaunch {
+        name: Some("--something".into()),
+        name_fork: true,
+        timeout_seconds: Some(17),
+        stream_idle_seconds: Some(0),
+    };
+    let args = |launch: NativeLaunch| {
+        let mut command = tokio::process::Command::new("rpi");
+        launch.append_to(&mut command);
+        command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let deadlines = ["--timeout", "17", "--stream-idle-timeout", "0"];
+    assert_eq!(args(flags.for_child(false)), deadlines);
+    assert_eq!(
+        args(flags.for_child(true)),
+        [
+            "--name=--something",
+            "--timeout",
+            "17",
+            "--stream-idle-timeout",
+            "0"
+        ]
+    );
+    assert_eq!(args(flags.for_child(true)), deadlines);
+    assert_eq!(args(flags.for_child(false)), deadlines);
+    let mut clear = NativeLaunch {
+        name: Some(String::new()),
+        ..Default::default()
+    };
+    assert_eq!(args(clear.for_child(false)), ["--name", ""]);
+    assert!(args(clear.for_child(false)).is_empty());
+}

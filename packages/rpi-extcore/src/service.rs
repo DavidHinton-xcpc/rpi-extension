@@ -1,6 +1,7 @@
 //! Session and workspace operations shared by protocol adapters.
 pub mod delegations;
 pub use crate::run_timing::RunTimingsQuery;
+mod fork_point;
 mod message_page;
 mod message_queries;
 mod tool_program_access;
@@ -18,23 +19,28 @@ pub use tool_program_snapshot::{
     child_snapshot, child_snapshot_for_host, ChildSnapshot, ChildSnapshotQuery,
 };
 mod preview;
+mod provider_catalog;
 mod related_files;
 mod resources;
 pub use preview::session_preview;
 pub use related_files::{RelatedFilesPage, RelatedFilesQuery};
+mod project_resources;
 mod retirement;
 mod saved_sessions;
+pub use project_resources::{
+    local_hidden_skills, local_session_resource_dir, native_agent_dir, LoadedSkillSource,
+};
 pub use saved_sessions::{
     import_into_project, import_saved_session, list_local_catalog, list_saved_sessions,
-    open_local_catalog_entry, open_local_session_file, open_saved_session, set_project_trust,
-    set_workspace_trust,
+    local_session_index, open_local_catalog_entry, open_local_session_file, open_saved_session,
+    set_project_trust, set_workspace_trust, LocalSessionIndex, LocalSessionSummary,
 };
 #[cfg(test)]
 #[path = "service_retirement_tests.rs"]
 mod service_retirement_tests;
 mod title;
 use crate::{
-    host::{ExitConfirmation, HostSession, TurnEndObservation},
+    host::{ExitConfirmation, ForkPosition, HostSession, NativeLaunch, TurnEndObservation},
     projects::Projects,
     protocol::{self, ApiCommand},
     registry::{Registry, RegistryEntry},
@@ -262,6 +268,7 @@ pub struct Service {
     pub config: BackendConfig,
     local_host_socket: Option<PathBuf>,
     native_startup: crate::host::NativeStartupOptions,
+    native_launch: Option<Arc<Mutex<NativeLaunch>>>,
     client_tools: Option<crate::external_tools::ClientTools>,
     projects: Arc<RwLock<Projects>>,
     project_worktree_workers: Arc<tokio::sync::Semaphore>,
@@ -324,7 +331,36 @@ impl Service {
         config: BackendConfig,
         startup: crate::host::NativeStartupOptions,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
-        Self::build_with_startup(config, None, None, startup)
+        Self::with_native_launch(config, startup, NativeLaunch::default())
+    }
+
+    pub fn with_native_launch(
+        config: BackendConfig,
+        startup: crate::host::NativeStartupOptions,
+        launch: NativeLaunch,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        if launch.timeout_seconds == Some(0) {
+            return Err("Request timeout must be positive".into());
+        }
+        Self::build_with_startup(config, None, None, startup, launch)
+    }
+
+    /// Explicitly enter saved-session mode from a local in-memory session.
+    /// Share lifecycle, registry and admission checks. Keep the original launch
+    /// policy intact so a failed switch cannot enable persistence on /new.
+    pub fn for_saved_session(self: &Arc<Self>) -> Result<Arc<Self>, String> {
+        if self.native_startup.mini {
+            return Err("Cannot open saved sessions in mini mode".into());
+        }
+        if !self.native_startup.no_session {
+            return Ok(self.clone());
+        }
+        Ok(Arc::new_cyclic(|owner| {
+            let mut saved = self.as_ref().clone();
+            saved.native_startup.no_session = false;
+            saved.owner = OnceLock::from(owner.clone());
+            saved
+        }))
     }
 
     /// Use one prestarted local Host for all native sessions owned by this service.
@@ -381,7 +417,13 @@ impl Service {
         local_host_socket: Option<PathBuf>,
         client_tools: Option<crate::external_tools::ClientTools>,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
-        Self::build_with_startup(config, local_host_socket, client_tools, Default::default())
+        Self::build_with_startup(
+            config,
+            local_host_socket,
+            client_tools,
+            Default::default(),
+            Default::default(),
+        )
     }
 
     fn build_with_startup(
@@ -389,6 +431,7 @@ impl Service {
         local_host_socket: Option<PathBuf>,
         client_tools: Option<crate::external_tools::ClientTools>,
         native_startup: crate::host::NativeStartupOptions,
+        launch: NativeLaunch,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         if let Some(selection) = &native_startup.required_resources {
             selection.validate()?;
@@ -416,6 +459,8 @@ impl Service {
             config,
             local_host_socket,
             native_startup,
+            native_launch: (launch != NativeLaunch::default())
+                .then(|| Arc::new(Mutex::new(launch))),
             client_tools,
             projects: Arc::new(RwLock::new(projects)),
             project_worktree_workers: Arc::new(tokio::sync::Semaphore::new(
@@ -472,7 +517,7 @@ impl Service {
         &self,
         options: crate::host::SessionOptions,
         project: &Project,
-        fork_cut: Option<&str>,
+        fork_cut: Option<(&str, ForkPosition)>,
         reopening: bool,
     ) -> Result<Arc<HostSession>, String> {
         self.check_startup_project(project)?;
@@ -483,19 +528,30 @@ impl Service {
         let session = if let Some(socket) = &self.local_host_socket {
             #[cfg(unix)]
             {
-                HostSession::connect_local_socket(options, fork_cut, socket).await?
+                if matches!(fork_cut, Some((_, ForkPosition::Before))) {
+                    return Err("The shared Host cannot fork before an entry".into());
+                }
+                HostSession::connect_local_socket(options, fork_cut.map(|(entry, _)| entry), socket)
+                    .await?
             }
             #[cfg(not(unix))]
             {
                 let _ = socket;
                 return Err("local Host socket requires Unix-domain sockets".into());
             }
-        } else if startup != Default::default() {
-            HostSession::spawn_options_with_startup(options, &startup, fork_cut, reopening).await?
+        } else if self.native_launch.is_some()
+            || startup != Default::default()
+            || fork_cut.is_some()
+        {
+            let launch = match &self.native_launch {
+                Some(extra) => extra.lock().await.for_child(options.fork_source.is_some()),
+                None => NativeLaunch::default(),
+            };
+            HostSession::spawn_positioned(options, &startup, &launch, fork_cut, reopening).await?
         } else if reopening {
             HostSession::reopen_options(options).await?
         } else {
-            HostSession::spawn_options_with_fork_cut(options, fork_cut).await?
+            HostSession::spawn_options(options).await?
         };
         if let Some(tools) = client_tools {
             if let Err(error) = session.configure_client_tools(tools, project).await {
@@ -1405,11 +1461,31 @@ pub async fn bulk_session_metadata(
 }
 
 pub async fn fork_session(state: &Service, id: String, request: ForkRequest) -> ServiceReply {
-    fork_session_impl(state, &id, request.entry_id, request.title).await
+    fork_session_impl(
+        state,
+        &id,
+        request.entry_id,
+        request.title,
+        ForkPosition::At,
+    )
+    .await
 }
 
 pub async fn clone_session(state: &Service, id: String, request: ForkRequest) -> ServiceReply {
-    fork_session_impl(state, &id, request.entry_id, request.title).await
+    fork_session_impl(
+        state,
+        &id,
+        request.entry_id,
+        request.title,
+        ForkPosition::At,
+    )
+    .await
+}
+
+/// Start a branch excluding the selected message. The source must be
+/// open so that we can verify the native destination against its parent.
+pub async fn fork_session_before(state: &Service, id: String, entry_id: String) -> ServiceReply {
+    fork_session_impl(state, &id, Some(entry_id), None, ForkPosition::Before).await
 }
 
 async fn fork_session_impl(
@@ -1417,6 +1493,7 @@ async fn fork_session_impl(
     source_id: &str,
     entry_id: Option<String>,
     requested_title: Option<String>,
+    position: ForkPosition,
 ) -> ServiceReply {
     let permit = match state.resource_workers.clone().try_acquire_owned() {
         Ok(permit) => permit,
@@ -1436,7 +1513,7 @@ async fn fork_session_impl(
     tokio::spawn(async move {
         let _permit = permit;
         let _lifecycle = lifecycle;
-        fork_session_owned(&owner, &source_id, entry_id, requested_title).await
+        fork_session_owned(&owner, &source_id, entry_id, requested_title, position).await
     })
     .await
     .unwrap_or_else(|_| (ReplyKind::Internal, json!({"error":"fork owner failed"})).into_reply())
@@ -1446,6 +1523,7 @@ async fn fork_session_owned(
     source_id: &str,
     entry_id: Option<String>,
     requested_title: Option<String>,
+    position: ForkPosition,
 ) -> ServiceReply {
     if state.is_closing() {
         return session_start_unavailable().into_reply();
@@ -1521,10 +1599,43 @@ async fn fork_session_owned(
         }
         _source_fence = Some(fence);
     }
+    let exact_resources = matches!(
+        &fork_options.resources,
+        Some(crate::resources::ResourceStartup::Exact(_))
+    );
+    let expected_leaf = match (position, entry_id.as_deref()) {
+        (ForkPosition::Before, Some(entry)) => {
+            let Some(source) = source.as_deref() else {
+                return (
+                    ReplyKind::InvalidInput,
+                    json!({"error":"Open the source session before selecting a fork position"}),
+                )
+                    .into_reply();
+            };
+            match fork_point::parent(source, entry).await {
+                Ok(parent) => parent,
+                Err(error) => {
+                    return (
+                        ReplyKind::InvalidInput,
+                        json!({
+                            "error":error, "code":"invalid_fork_entry"
+                        }),
+                    )
+                        .into_reply()
+                }
+            }
+        }
+        _ => entry_id.clone(),
+    };
     fork_options.session_id = requested_id.clone();
     fork_options.fork_source = Some(source_id.to_owned());
     let session = match state
-        .start_native_session(fork_options, &project, entry_id.as_deref(), false)
+        .start_native_session(
+            fork_options,
+            &project,
+            entry_id.as_deref().map(|id| (id, position)),
+            false,
+        )
         .await
     {
         Ok(session) => session,
@@ -1554,14 +1665,21 @@ async fn fork_session_owned(
         )
             .into_reply();
     };
-    // `--fork-entry`/`--fork-position at` make the requested entry the new
-    // branch leaf. A native host that predates those flags stores them as
-    // unknown extension options and forks the whole source branch instead, so
-    // verify the launch actually cut where the caller asked. Failing closed is
-    // required: publishing a full copy as a message fork would report a
-    // `forkEntryId` the transcript does not branch at.
+    // Older native hosts can treat the cut flags as unknown options and
+    // copy the whole branch. Verify the actual leaf before publication.
     if let Some(target) = entry_id.as_deref() {
-        if forked_leaf.as_deref() != Some(target) {
+        let expected = expected_leaf.as_deref();
+        let matches_cut = match forked_leaf.as_deref() {
+            Some(leaf) if Some(leaf) == expected => true,
+            Some(leaf) if exact_resources => {
+                resources::verify_fork_binding(&session, &actual_id, leaf, expected).await
+            }
+            None if expected.is_none() => state_response
+                .as_ref()
+                .is_ok_and(|reply| reply["data"].get("leafId") == Some(&Value::Null)),
+            _ => false,
+        };
+        if !matches_cut {
             session.shutdown().await;
             return (
                 ReplyKind::InvalidInput,
@@ -2536,6 +2654,40 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn explicit_saved_session_switch_is_scoped_and_shares_ownership() {
+        let root = tempfile::tempdir().unwrap();
+        for mini in [false, true] {
+            let state = Service::with_native_startup(
+                BackendConfig {
+                    project: root.path().to_owned(),
+                    registry: root.path().join(format!("{mini}.json")),
+                    ..Default::default()
+                },
+                crate::host::NativeStartupOptions {
+                    no_session: true,
+                    mini,
+                    project_approved: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            if mini {
+                assert!(state.for_saved_session().is_err());
+            } else {
+                let target = state.for_saved_session().unwrap();
+                assert!(!target.native_startup.no_session);
+                assert_eq!(target.native_startup.project_approved, Some(false));
+                assert!(Arc::ptr_eq(&target.registry, &state.registry));
+                assert!(Arc::ptr_eq(&target.sessions, &state.sessions));
+                assert!(Arc::ptr_eq(&target.closing, &state.closing));
+                assert!(Arc::ptr_eq(&target, &target.for_saved_session().unwrap()));
+            }
+            assert!(state.native_startup.no_session);
+            state.shutdown().await;
+        }
+    }
 
     #[tokio::test]
     async fn custom_registries_keep_project_catalogs_separate_after_legacy_load() {

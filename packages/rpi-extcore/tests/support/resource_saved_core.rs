@@ -93,7 +93,11 @@ pub async fn verify(
     // Unknown custom entries are not interpreted or rejected by the package
     // adapter: the native saved-read query does not request any custom type.
     assert!(opaque_view.custom_entries.is_empty());
-    assert!(opaque_view.executable);
+    // As with every other saved read, a successful filtered view must not
+    // authorize execution or rewrite the unknown journal entry.
+    assert!(opaque_view.filtered);
+    assert!(!opaque_view.executable);
+    assert_eq!(std::fs::read(&path).unwrap(), opaque_bytes);
     assert_eq!(
         service.resource_operations(id).await.unwrap().len(),
         before_ledger

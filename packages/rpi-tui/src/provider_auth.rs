@@ -2,88 +2,108 @@ use serde_json::{json, Value};
 
 use crate::session::Session;
 
-pub(crate) struct Login {
-    pub provider: String,
-    oauth: bool,
-    display: Value,
+pub(crate) enum Login {
+    Key(String),
+    Interaction {
+        provider: String,
+        title: String,
+        details: String,
+    },
+    Waiting {
+        provider: String,
+        action: OAuthAction,
+        cancel: bool,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum OAuthAction {
+    Begin,
+    Exchange,
+    Revoke,
+}
+
+impl OAuthAction {
+    pub(crate) fn status(self, provider: &str) -> String {
+        match self {
+            Self::Begin => format!("Starting OAuth login for {provider}…"),
+            Self::Exchange => format!("Completing OAuth login for {provider}…"),
+            Self::Revoke => format!("Revoking OAuth credentials for {provider}…"),
+        }
+    }
 }
 
 impl Login {
-    pub(crate) async fn begin(
-        session: &Session,
-        provider: String,
-        oauth: bool,
-    ) -> Result<Option<Self>, String> {
-        let mut login = Self {
+    pub(crate) fn interaction(provider: String, display: &Value) -> Self {
+        let title = display["title"]
+            .as_str()
+            .unwrap_or("OAuth authorization")
+            .to_owned();
+        let mut details = Vec::new();
+        if let Some(url) = display["url"]
+            .as_str()
+            .or_else(|| display["verification_uri"].as_str())
+        {
+            details.push(format!("Open: {url}"));
+        }
+        if let Some(code) = display["user_code"].as_str() {
+            details.push(code.to_owned());
+        }
+        if let Some(text) = display["instructions"].as_str() {
+            details.push(text.to_owned());
+        } else if let Some(lines) = display["instructions"].as_array() {
+            details.extend(lines.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+        if details.is_empty() {
+            details.push("Enter the authorization value returned by the provider.".to_owned());
+        }
+        Self::Interaction {
             provider,
-            oauth,
-            display: Value::Null,
-        };
-        if oauth && login.oauth_step(session, "begin", json!({})).await? {
-            return Ok(None);
+            title,
+            details: details.join("\n"),
         }
-        Ok(Some(login))
     }
+}
 
-    pub(crate) fn text(&self) -> String {
-        let input = if self.oauth {
-            "OAuth response"
-        } else {
-            "API key"
-        };
-        let mut lines = vec![format!("Enter {input} for {} · Esc cancels", self.provider)];
-        for key in ["title", "url", "verification_uri", "user_code"] {
-            if let Some(value) = self.display[key].as_str() {
-                lines.push(value.to_owned());
-            }
-        }
-        if let Some(text) = self.display["instructions"].as_str() {
-            lines.push(text.to_owned());
-        } else if let Some(lines_from_provider) = self.display["instructions"].as_array() {
-            lines.extend(
-                lines_from_provider
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned),
-            );
-        }
-        lines.join("\n")
+/// Native shortcut semantics, including canonical catalog case. A single
+/// unknown token is an Anthropic key, never a provider name to print or log.
+pub(crate) fn inline_key<'a>(
+    args: &'a str,
+    providers: &[crate::options_picker::OptionRow],
+) -> Result<(String, &'a str), String> {
+    use crate::options_picker::Pick;
+    let (first, key) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    let provider = providers
+        .iter()
+        .find(|row| row.label.eq_ignore_ascii_case(first));
+    match (provider,key.trim()) {
+        (Some(_),"") => Err(format!("Missing API key for provider '{first}'.")),
+        (None,"") => Ok(("anthropic".into(),first)),
+        (Some(row),_) if matches!(row.pick,Pick::Login{oauth:true,..}) =>
+            Err(format!("Provider '{first}' uses OAuth. Use /login to start its interactive login.")),
+        (Some(row),key) => Ok((row.label.clone(),key)),
+        (None,_) => Err(format!("Unknown provider '{first}'. Use /login to choose a provider, or /login <api-key> for the Anthropic shortcut.")),
     }
+}
 
-    pub(crate) async fn submit(&mut self, session: &Session, value: &str) -> Result<bool, String> {
-        let value = value.trim();
-        if value.is_empty() || value.len() > 16 * 1024 {
-            return Err("Enter a non-empty credential or cancel with Esc".into());
-        }
-        if self.oauth {
-            self.oauth_step(session, "exchange", json!({"value":value}))
-                .await
-        } else {
-            session
-                .command(json!({"type":"set_api_key","provider":self.provider,"apiKey":value}))
-                .await?;
-            Ok(true)
-        }
-    }
+pub(crate) fn login_args(text: &str) -> Option<&str> {
+    text.trim_start()
+        .strip_prefix("/login")?
+        .strip_prefix(char::is_whitespace)
+}
 
-    async fn oauth_step(
-        &mut self,
-        session: &Session,
-        action: &str,
-        input: Value,
-    ) -> Result<bool, String> {
-        let result = session
-            .command(json!({"type":"oauth","provider":self.provider,"action":action,"input":input}))
-            .await?;
-        match result["status"].as_str() {
-            Some("interaction") => {
-                self.display = result["display"].clone();
-                Ok(false)
-            }
-            Some("authenticated") => Ok(true),
-            _ => Err("OAuth login did not return credentials".into()),
-        }
+pub(crate) async fn save_key(session: &Session, provider: &str, key: &str) -> Result<(), String> {
+    if key.is_empty() {
+        return Err(format!("API key for {provider} cannot be empty."));
     }
+    if key.len() > 16 * 1024 {
+        return Err("API key exceeds 16 KiB.".into());
+    }
+    session
+        .command(json!({"type":"set_api_key","provider":provider,"apiKey":key}))
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("Could not save {provider} credentials: {error}"))
 }
 
 #[derive(Default)]
@@ -93,32 +113,53 @@ pub(crate) struct ProviderForm {
 }
 
 impl ProviderForm {
-    const FIELDS: [(&str, &str); 6] = [
-        ("provider", "Provider ID"),
+    const FIELDS: [(&str, &str, &str); 6] = [
         (
-            "api",
-            "1. OpenAI Completions · 2. Anthropic Messages · 3. OpenAI Responses",
+            "provider",
+            "Provider id — a short unique name, e.g. openrouter.",
+            "openrouter",
         ),
-        ("baseUrl", "Base URL (http:// or https://)"),
-        ("apiKey", "API key or $ENV reference"),
-        ("modelId", "Model ID"),
-        ("modelName", "Model name (optional)"),
+        ("api", "Protocol — choose one with ↑/↓ and Enter", ""),
+        (
+            "baseUrl",
+            "Base URL — OpenAI-compatible endpoints usually end in /v1.",
+            "https://api.example.com/v1",
+        ),
+        (
+            "apiKey",
+            "API key — a literal sk-… or an env reference like $SOME_API_KEY.",
+            "$SOME_API_KEY",
+        ),
+        ("modelId", "Model id — at least one.", "my-model"),
+        (
+            "modelName",
+            "Model name — optional, empty keeps the id.",
+            "My Model",
+        ),
     ];
 
-    pub(crate) fn text(&self) -> String {
-        format!(
-            "Add provider · {}/{}\n{} · Esc cancels",
-            self.step + 1,
-            Self::FIELDS.len(),
-            Self::FIELDS[self.step].1
+    pub(crate) fn prompt(&self) -> (String, &'static str, &'static str) {
+        let (_, question, placeholder) = Self::FIELDS[self.step];
+        (
+            format!(
+                "Add provider · step {}/{}",
+                self.step + 1,
+                Self::FIELDS.len()
+            ),
+            question,
+            placeholder,
         )
+    }
+
+    pub(crate) fn protocol(&self) -> bool {
+        Self::FIELDS[self.step].0 == "api"
     }
 
     pub(crate) fn masked(&self) -> bool {
         Self::FIELDS[self.step].0 == "apiKey"
     }
 
-    pub(crate) fn required(&self) -> bool {
+    fn has_next_step(&self) -> bool {
         self.step + 1 < Self::FIELDS.len()
     }
 
@@ -127,8 +168,17 @@ impl ProviderForm {
         if input.len() > 4096 || input.chars().any(char::is_control) {
             return Err("Enter a single line of at most 4096 bytes".into());
         }
-        let (field, _) = Self::FIELDS[self.step];
+        let (field, _, _) = Self::FIELDS[self.step];
         let value = match field {
+            "provider"
+                if crate::appearance::configured_providers()?
+                    .iter()
+                    .any(|p| p.id == input) =>
+            {
+                return Err(format!(
+                    "Provider \"{input}\" already exists. Choose another id."
+                ));
+            }
             "api" => match input {
                 "1" => "openai-completions",
                 "2" => "anthropic-messages",
@@ -136,12 +186,14 @@ impl ProviderForm {
                 _ => return Err("Choose a provider protocol by number".into()),
             },
             "baseUrl" if !(input.starts_with("http://") || input.starts_with("https://")) => {
-                return Err("Base URL must start with http:// or https://".into());
+                return Err(format!(
+                    "Invalid URL \"{input}\". It must start with http:// or https://."
+                ));
             }
             _ => input,
         };
         self.fields.insert(field.into(), json!(value));
-        if self.required() {
+        if self.has_next_step() {
             self.step += 1;
             Ok(None)
         } else {

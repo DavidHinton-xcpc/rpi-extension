@@ -1,7 +1,7 @@
 use std::{io::Write, path::PathBuf, process::Stdio, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::session::Session;
 
@@ -12,12 +12,44 @@ pub(crate) struct Export {
     file_name: String,
 }
 
+// Local /export uses the native UI's session name, current leaf or
+// "session". Never allow a journal name to supply a path or an extension.
+// Keep the validated receipt name for remote hosts and unsafe local stems.
+fn local_file_name(state: &Value, format: &str) -> Option<String> {
+    let stem = state["sessionName"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| state["leafId"].as_str())
+        .unwrap_or("session");
+    if stem.is_empty()
+        || stem.len() > 200
+        || stem.starts_with('.')
+        || stem.trim() != stem
+        || !stem
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.'))
+        || !matches!(format, "md" | "html" | "jsonl")
+    {
+        return None;
+    }
+    Some(format!("{stem}.{format}"))
+}
+
 impl Export {
     pub(crate) async fn download(
         session: &Session,
         format: &str,
         save: bool,
     ) -> Result<Self, String> {
+        let local_name = if save && session.is_local_terminal() {
+            session
+                .command(json!({"type":"get_state"}))
+                .await
+                .ok()
+                .and_then(|state| local_file_name(&state, format))
+        } else {
+            None
+        };
         let receipt = session
             .command(json!({"type":"start_session_export","format":format}))
             .await?;
@@ -30,6 +62,7 @@ impl Export {
                 .as_str()
                 .filter(|name| {
                     name.starts_with("rpi-")
+                        && name.ends_with(&format!(".{format}"))
                         && name.len() <= 140
                         && name.chars().all(|character| {
                             character.is_alphanumeric()
@@ -37,6 +70,7 @@ impl Export {
                         })
                 })
                 .ok_or("Invalid native session export filename")?;
+            let file_name = local_name.as_deref().unwrap_or(file_name);
             let total = receipt["bytes"]
                 .as_u64()
                 .ok_or("Missing native session export size")?;
@@ -135,5 +169,28 @@ impl Export {
             return Err("gh did not return a gist URL".into());
         }
         Ok(url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_name_uses_safe_local_metadata_only() {
+        let name = |state| local_file_name(&state, "md");
+        assert_eq!(name(json!({})).as_deref(), Some("session.md"));
+        assert_eq!(
+            name(json!({"sessionName":"", "leafId":"leaf"})).as_deref(),
+            Some("leaf.md")
+        );
+        assert_eq!(
+            name(json!({"sessionName":"测试 1.0", "leafId":"leaf"})).as_deref(),
+            Some("测试 1.0.md")
+        );
+        for invalid in ["../private", "sub/file", "a\\b", ".hidden", "a\nb"] {
+            assert!(name(json!({"sessionName":invalid})).is_none());
+            assert!(name(json!({"leafId":invalid})).is_none());
+        }
     }
 }

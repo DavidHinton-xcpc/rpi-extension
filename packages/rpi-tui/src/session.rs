@@ -8,6 +8,10 @@ use serde_json::{json, Value};
 
 use crate::remote::RemoteSession;
 
+// Match the native BranchEntryPageQuery default. Display cursors are native
+// entry sequences, not array indexes (some entries have no visible row).
+pub(crate) const HISTORY_PAGE_SIZE: usize = 50;
+
 pub(crate) const RELOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
@@ -21,6 +25,19 @@ pub enum Session {
 }
 
 impl Session {
+    pub(crate) fn is_local_terminal(&self) -> bool {
+        matches!(self, Self::Local {host, ..} if host.ready()["sharedHostArea"].is_null())
+    }
+
+    pub(crate) async fn local_resources(&self) -> Option<std::path::PathBuf> {
+        match self {
+            Self::Local { service, id, .. } if self.is_local_terminal() => {
+                service::local_session_resource_dir(service, id).await
+            }
+            _ => None,
+        }
+    }
+
     pub fn supports(&self, kind: &str) -> bool {
         match self {
             Self::Local { host, .. } => {
@@ -38,6 +55,60 @@ impl Session {
             apply_legacy_tool_policy(&mut data, &ready["resourceState"]["setActiveTools"]);
         }
         Ok(data)
+    }
+
+    /// A local /new or /fork swaps storage in the native UI. Here the new
+    /// session has a separate RPC child, so reapply only live lane choices.
+    /// Never copy credentials, defaults, trust, or fixed resource policies.
+    pub async fn carry_lane_choices(&self, next: &str) -> Result<(), String> {
+        let Self::Local { service, .. } = self else {
+            return Ok(());
+        };
+        let target = Self::Local {
+            host: service
+                .live_session(next)
+                .await
+                .ok_or("New session is unavailable")?,
+            service: service.clone(),
+            id: next.to_owned(),
+        };
+        let from = self.command(json!({"type":"get_state"})).await?;
+        let mut to = target.command(json!({"type":"get_state"})).await?;
+        let model = |data: &Value| {
+            data["model"]
+                .as_str()
+                .or_else(|| data["modelId"].as_str())
+                .map(str::to_owned)
+        };
+        if let (Some(provider), Some(id)) = (from["provider"].as_str(), model(&from)) {
+            if to["provider"] != provider || model(&to).as_ref() != Some(&id) {
+                target
+                    .command(json!({"type":"set_model","provider":provider,"modelId":id}))
+                    .await?;
+                // Model changes may also change the supported thinking levels.
+                to = target.command(json!({"type":"get_state"})).await?;
+            }
+        }
+        if let Some(level) = from["thinkingLevel"].as_str() {
+            if to["thinkingLevel"] != level {
+                target
+                    .command(json!({"type":"set_thinking_level","level":level}))
+                    .await?;
+            }
+        }
+        if self.supports("get_available_tools")
+            && target.supports("get_available_tools")
+            && target.supports("set_active_tools")
+        {
+            let source = self.available_tools().await?;
+            let destination = target.available_tools().await?;
+            if let Some(tools) = tool_override(&source, &destination) {
+                target
+                    .command(json!({"type":"set_active_tools","tools":tools}))
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn command(&self, mut request: Value) -> Result<Value, String> {
@@ -102,17 +173,37 @@ impl Session {
         self.command(request).await
     }
 
-    pub async fn older(&self, before: String) -> Result<(Vec<Value>, Option<String>), String> {
+    pub async fn history_page(
+        &self,
+        before: &str,
+        leaf: Option<&str>,
+    ) -> Result<(Vec<Value>, Option<String>), String> {
+        let check_leaf = |actual: Option<&str>| {
+            if leaf.is_some() && actual != leaf {
+                return Err("Session history changed. Use /history latest to refresh.".to_owned());
+            }
+            Ok(())
+        };
         if matches!(self, Self::Local { host, .. } if host.supports_command("get_display_history"))
         {
             let mut page = self
-                .command(json!({"type":"get_display_history","limit":80,"beforeId":before}))
+                .command(json!({"type":"get_display_history","limit":HISTORY_PAGE_SIZE,"beforeId":before}))
                 .await?;
-            let next = (page["hasMore"] == true)
-                .then(|| page["firstId"].as_str().map(str::to_owned))
-                .flatten();
+            check_leaf(page["leafId"].as_str())?;
+            let next = if page["hasMore"] == true {
+                let next = page["firstId"].as_str().ok_or("missing history sequence")?;
+                let seq =
+                    |value: &str| value.parse::<u64>().map_err(|_| "invalid history sequence");
+                if seq(next)? >= seq(before)? {
+                    return Err("non-advancing display history page".into());
+                }
+                Some(next.to_owned())
+            } else {
+                None
+            };
             let rows = page["messages"]
                 .as_array_mut()
+                .filter(|rows| rows.len() <= HISTORY_PAGE_SIZE)
                 .map(std::mem::take)
                 .ok_or("invalid display history page")?;
             return Ok((rows, next));
@@ -122,7 +213,8 @@ impl Session {
                 service,
                 id,
                 MessagePageQuery {
-                    before_id: Some(before),
+                    before_id: Some(before.to_owned()),
+                    limit: HISTORY_PAGE_SIZE,
                     ..Default::default()
                 },
             )
@@ -134,15 +226,18 @@ impl Session {
                     .to_owned()
             })?;
             let page = result.page;
+            check_leaf(page.anchor.leaf_id.as_deref())?;
             return Ok((
                 page.messages,
                 page.has_more.then_some(page.first_id).flatten(),
             ));
         }
         let data = self
-            .command(json!({"type":"get_messages","beforeId":before,"limit":80}))
+            .command(json!({"type":"get_messages","beforeId":before,"limit":HISTORY_PAGE_SIZE}))
             .await?;
-        let page = rpi_extcore::history::page::validate_page(data, Some(&before), 80, None)?;
+        let page =
+            rpi_extcore::history::page::validate_page(data, Some(before), HISTORY_PAGE_SIZE, None)?;
+        check_leaf(page.anchor.leaf_id.as_deref())?;
         Ok((
             page.messages,
             page.has_more.then_some(page.first_id).flatten(),
@@ -195,6 +290,20 @@ impl Session {
     }
 }
 
+// A raw empty override can enable every tool. Keep it out of this path.
+fn tool_override<'a>(source: &'a Value, target: &Value) -> Option<&'a [Value]> {
+    let tools = source["activeTools"].as_array()?;
+    let available = target["tools"].as_array()?;
+    (source["toolsEditable"] == true
+        && target["toolsEditable"] == true
+        && !tools.is_empty()
+        && source["activeTools"] != target["activeTools"]
+        && tools
+            .iter()
+            .all(|name| name.is_string() && available.contains(name)))
+    .then_some(tools)
+}
+
 // Older local hosts report only the raw override. Expand an empty override
 // only when the host explicitly advertises legacy tool-selection semantics.
 fn apply_legacy_tool_policy(data: &mut Value, policy: &Value) {
@@ -210,6 +319,19 @@ fn apply_legacy_tool_policy(data: &mut Value, policy: &Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_transfer_explicit_editable_tool_overrides() {
+        let source = json!({"toolsEditable":true,"activeTools":["read"]});
+        let mut dest = json!({"toolsEditable":true,"activeTools":[],"tools":["read","edit"]});
+        assert_eq!(tool_override(&source, &dest).unwrap(), [json!("read")]);
+        assert!(tool_override(&dest, &source).is_none());
+        dest["toolsEditable"] = json!(false);
+        assert!(tool_override(&source, &dest).is_none());
+        dest["toolsEditable"] = json!(true);
+        dest["tools"] = json!(["edit"]);
+        assert!(tool_override(&source, &dest).is_none());
+    }
+
     use super::*;
 
     #[test]

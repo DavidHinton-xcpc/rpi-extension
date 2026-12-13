@@ -428,6 +428,52 @@ pub struct NativeStartupOptions {
     pub prompt_templates: Vec<PathBuf>,
 }
 
+/// Options for an owned interactive launch. Request timeouts apply to each
+/// child. A name (including an empty name that clears a saved one) is applied
+/// only once, skipping the source when the caller opens it to make a fork.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeLaunch {
+    pub name: Option<String>,
+    pub name_fork: bool,
+    pub timeout_seconds: Option<u64>,
+    pub stream_idle_seconds: Option<u64>,
+}
+
+impl NativeLaunch {
+    pub(crate) fn for_child(&mut self, fork: bool) -> Self {
+        Self {
+            name: if fork == self.name_fork {
+                self.name.take()
+            } else {
+                None
+            },
+            timeout_seconds: self.timeout_seconds,
+            stream_idle_seconds: self.stream_idle_seconds,
+            name_fork: false,
+        }
+    }
+
+    fn append_to(&self, command: &mut tokio::process::Command) {
+        if let Some(name) = &self.name {
+            native_value(command, "--name", name);
+        }
+        if let Some(seconds) = self.timeout_seconds {
+            command.arg("--timeout").arg(seconds.to_string());
+        }
+        if let Some(seconds) = self.stream_idle_seconds {
+            command
+                .arg("--stream-idle-timeout")
+                .arg(seconds.to_string());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForkPosition {
+    At,
+    Before,
+}
+
 impl NativeStartupOptions {
     pub(crate) fn validate_exact_flags(&self) -> Result<(), String> {
         if self.system_prompt.is_some()
@@ -1137,14 +1183,31 @@ impl HostSession {
 
     /// Launch an owned RPC child with explicit native CLI settings.
     pub async fn spawn_options_with_startup(
-        mut options: SessionOptions,
+        options: SessionOptions,
         startup: &NativeStartupOptions,
         fork_cut: Option<&str>,
         reopening: bool,
     ) -> Result<Arc<Self>, String> {
+        Self::spawn_positioned(
+            options,
+            startup,
+            &NativeLaunch::default(),
+            fork_cut.map(|id| (id, ForkPosition::At)),
+            reopening,
+        )
+        .await
+    }
+
+    pub(crate) async fn spawn_positioned(
+        mut options: SessionOptions,
+        startup: &NativeStartupOptions,
+        launch: &NativeLaunch,
+        fork_cut: Option<(&str, ForkPosition)>,
+        reopening: bool,
+    ) -> Result<Arc<Self>, String> {
         startup.validate_resources(options.resources.as_ref())?;
         startup.apply(&mut options);
-        Self::spawn_transport(options, startup, fork_cut, None, reopening)
+        Self::spawn_transport(options, startup, launch, fork_cut, None, reopening)
             .await
             .map_err(Into::into)
     }
@@ -1191,17 +1254,23 @@ impl HostSession {
         match Self::spawn_transport(
             options.clone(),
             &startup,
+            &NativeLaunch::default(),
             None,
             Some((area, "--native-host")),
             false,
         )
         .await
         {
-            Err(TransportStartError::AreaFlagUnsupported(_)) => {
-                Self::spawn_transport(options, &startup, None, Some((area, "--host")), false)
-                    .await
-                    .map_err(Into::into)
-            }
+            Err(TransportStartError::AreaFlagUnsupported(_)) => Self::spawn_transport(
+                options,
+                &startup,
+                &NativeLaunch::default(),
+                None,
+                Some((area, "--host")),
+                false,
+            )
+            .await
+            .map_err(Into::into),
             result => result.map_err(Into::into),
         }
     }
@@ -1209,7 +1278,8 @@ impl HostSession {
     async fn spawn_transport(
         mut options: SessionOptions,
         startup: &NativeStartupOptions,
-        fork_cut: Option<&str>,
+        launch: &NativeLaunch,
+        fork_cut: Option<(&str, ForkPosition)>,
         area: Option<(&str, &str)>,
         reopening: bool,
     ) -> Result<Arc<Self>, TransportStartError> {
@@ -1254,11 +1324,12 @@ impl HostSession {
             command.arg("--session").arg(path);
         } else if let Some(source) = &options.fork_source {
             command.arg("--fork").arg(source);
-            if let Some(entry) = fork_cut {
-                // `at` includes the selected message, matching a message-level
-                // fork action that must keep the assistant reply it started from.
-                command.arg("--fork-entry").arg(entry);
-                command.arg("--fork-position").arg("at");
+            if let Some((entry, position)) = fork_cut {
+                native_value(&mut command, "--fork-entry", entry);
+                command.arg("--fork-position").arg(match position {
+                    ForkPosition::At => "at",
+                    ForkPosition::Before => "before",
+                });
             }
         } else {
             command.arg("--session-id").arg(&options.session_id);
@@ -1273,6 +1344,7 @@ impl HostSession {
             native_value(&mut command, "--provider", provider);
         }
         startup.append_to(&mut command);
+        launch.append_to(&mut command);
         crate::process::configure_permission_gate(
             &mut command,
             options.bypass,

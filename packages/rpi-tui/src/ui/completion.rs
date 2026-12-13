@@ -1,14 +1,35 @@
 use super::{editor_draft, safe_text};
 use crossterm::event::{KeyCode, KeyEvent};
-use rpi_tui::{Container, Editor, Text};
+use rpi_tui::{Component, Container, Editor};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+
+struct Candidate {
+    text: String,
+    label: String,
+    description: String,
+    space: bool,
+    directory: bool,
+}
+
+struct PopupRow(String);
+impl Component for PopupRow {
+    fn render(&self, width: usize) -> Vec<String> {
+        let padding = usize::from(width > 1);
+        let line = rpi_tui::truncate_to_width(&self.0, width - padding, "…");
+        vec![format!("{}{line}", " ".repeat(padding))]
+    }
+    fn invalidate(&self) {}
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
 
 struct Menu {
     draft: (String, usize),
     start: usize,
     end: usize,
-    items: Vec<(String, String, bool, bool)>,
+    items: Vec<Candidate>,
     path: bool,
     command_name: bool,
     selected: usize,
@@ -18,6 +39,7 @@ struct Menu {
 pub(super) struct Completion {
     pub slot: Arc<Container>,
     menu: Mutex<Option<Menu>>,
+    accepted_command: Mutex<Option<(String, usize)>>,
     visible: usize,
 }
 
@@ -26,25 +48,45 @@ impl Completion {
         Self {
             slot: Arc::new(Container::new()),
             menu: Mutex::default(),
-            visible: visible.clamp(3, 20),
+            accepted_command: Mutex::default(),
+            visible: visible.clamp(1, 20),
         }
     }
 
-    pub fn clear(&self) {
-        if self.menu.lock().unwrap().take().is_some() {
-            self.slot.clear();
+    pub fn set_visible(&mut self, count: usize) {
+        self.visible = count.clamp(1, 20);
+        self.clear();
+    }
+
+    // The editor still publishes the completed draft to extensions. Do not
+    // reopen the same slash popup automatically until the next edit.
+    pub fn just_completed(&self, draft: &(String, usize)) -> bool {
+        self.accepted_command.lock().unwrap().take().as_ref() == Some(draft)
+    }
+
+    pub fn clear(&self) -> bool {
+        *self.menu.lock().unwrap() = None;
+        *self.accepted_command.lock().unwrap() = None;
+        if self.slot.get_children().is_empty() {
+            return false;
         }
+        self.slot.clear();
+        true
     }
 
     pub fn show(&self, draft: (String, usize), reply: &Value) {
-        self.clear();
+        let mut slot = self.menu.lock().unwrap();
+        let previous = slot.take();
         let Some(start) = reply["start"].as_u64().and_then(|n| n.try_into().ok()) else {
+            self.slot.clear();
             return;
         };
         let Some(end) = reply["end"].as_u64().and_then(|n| n.try_into().ok()) else {
+            self.slot.clear();
             return;
         };
         if start > draft.1 || draft.1 > end || draft.0.get(start..end).is_none() {
+            self.slot.clear();
             return;
         }
         let items: Vec<_> = reply["items"]
@@ -57,17 +99,24 @@ impl Completion {
                 if text.contains(char::is_control) {
                     return None;
                 }
-                Some((
-                    text.to_owned(),
-                    safe_text(item["label"].as_str().unwrap_or(text)),
-                    item["space"] == true && item["directory"] != true,
-                    item["directory"] == true,
-                ))
+                let single_line = |s: &str| safe_text(s).replace(['\n', '\t'], " ");
+                Some(Candidate {
+                    text: text.to_owned(),
+                    label: single_line(item["label"].as_str().unwrap_or(text)),
+                    description: single_line(item["description"].as_str().unwrap_or_default()),
+                    space: item["space"] == true && item["directory"] != true,
+                    directory: item["directory"] == true,
+                })
             })
             .collect();
         if items.is_empty() {
+            self.slot.clear();
             return;
         }
+        let same = previous
+            .as_ref()
+            .filter(|old| old.draft == draft && old.start == start && old.end == end);
+        let selected = same.map_or(0, |old| old.selected.min(items.len() - 1));
         let menu = Menu {
             draft,
             start,
@@ -75,28 +124,43 @@ impl Completion {
             items,
             path: reply["path"] == true,
             command_name: reply["commandName"] == true,
-            selected: 0,
-            navigated: false,
+            selected,
+            navigated: same.is_some_and(|old| old.navigated),
         };
         self.paint(&menu);
-        *self.menu.lock().unwrap() = Some(menu);
+        *slot = Some(menu);
     }
 
     fn paint(&self, menu: &Menu) {
-        let first = menu.selected.saturating_sub(self.visible - 1);
-        let text = menu
-            .items
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(self.visible)
-            .map(|(i, (_, label, _, _))| {
-                format!("{} {label}", if i == menu.selected { "›" } else { " " })
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.slot
-            .replace_children(vec![Arc::new(Text::new(text, 1, 0))]);
+        let first = menu
+            .selected
+            .saturating_sub(self.visible / 2)
+            .min(menu.items.len().saturating_sub(self.visible));
+        let c = rpi_tui::theme().colors;
+        let mut rows: Vec<Arc<dyn Component>> = Vec::new();
+        // Pad above narrowed results to keep the transcript stationary while
+        // the user edits the same token. Closing the popup releases the space.
+        let pad = self
+            .slot
+            .get_children()
+            .len()
+            .saturating_sub(menu.items.len().min(self.visible));
+        if pad > 0 {
+            rows.resize_with(pad, || Arc::new(PopupRow(String::new())));
+        }
+        for (i, item) in menu.items.iter().enumerate().skip(first).take(self.visible) {
+            let (prefix, color) = if i == menu.selected {
+                ("→ ", c.accent)
+            } else {
+                ("  ", c.muted)
+            };
+            rows.push(Arc::new(PopupRow(format!(
+                "{prefix}{} {}",
+                color.fg(&item.label),
+                c.muted.fg(&item.description)
+            ))));
+        }
+        self.slot.replace_children(rows);
     }
 
     pub fn key(&self, key: &KeyEvent, editor: &Editor) -> bool {
@@ -121,7 +185,7 @@ impl Completion {
                     % count;
                 menu.navigated = true;
                 self.paint(menu);
-                return true;
+                true
             }
             KeyCode::Tab | KeyCode::Enter | KeyCode::Char('\r' | '\n') => {
                 let enter = key.code != KeyCode::Tab;
@@ -136,23 +200,30 @@ impl Completion {
                 // must still match the whole typed command before it can run it.
                 let matches_typed_command = !menu.command_name
                     || menu.navigated
-                    || menu.items[menu.selected]
-                        .0
-                        .starts_with(&menu.draft.0[..menu.end]);
+                    || rpi_tui::autocomplete::slash_command_rank(
+                        menu.draft.0[..menu.end].trim_start_matches('/'),
+                        menu.items[menu.selected].text.trim_start_matches('/'),
+                    )
+                    .is_some();
                 if enter
                     && !((slash && matches_typed_command)
                         || argument
                         || (path
                             && (menu.navigated
                                 || menu.items.len() == 1
-                                || menu.items[menu.selected].3)))
+                                || menu.items[menu.selected].directory)))
                 {
                     *slot = None;
                     self.slot.clear();
                     return false;
                 }
                 let mut draft = menu.draft.0.clone();
-                let (text, _, add_space, directory) = &menu.items[menu.selected];
+                let Candidate {
+                    text,
+                    space: add_space,
+                    directory,
+                    ..
+                } = &menu.items[menu.selected];
                 let mut insert = text.clone();
                 if argument && *add_space {
                     insert.insert(0, ' ');
@@ -168,14 +239,28 @@ impl Completion {
                 let col = prefix.rsplit('\n').next().unwrap_or_default().len();
                 editor.set_text(&draft);
                 editor.set_cursor(row, col);
+                if menu.command_name && !enter {
+                    *self.accepted_command.lock().unwrap() = Some((draft, cursor));
+                }
                 *slot = None;
                 self.slot.clear();
-                return !(enter && slash);
+                !(enter && slash)
+            }
+            KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete => {
+                *slot = None;
+                // Keep the previous height until the next completion frame.
+                let height = self.slot.get_children().len();
+                self.slot.replace_children(
+                    (0..height)
+                        .map(|_| Arc::new(PopupRow(String::new())) as Arc<dyn Component>)
+                        .collect(),
+                );
+                false
             }
             _ => {
                 *slot = None;
                 self.slot.clear();
-                return key.code == KeyCode::Esc;
+                key.code == KeyCode::Esc
             }
         }
     }
@@ -186,6 +271,50 @@ mod tests {
     use super::*;
     use crossterm::event::KeyModifiers;
     use serde_json::json;
+
+    #[test]
+    fn narrowing_results_stays_anchored_until_closed() {
+        let popup = Completion::new(5);
+        popup.show(
+            ("/".into(), 1),
+            &json!({"start":0,"end":1,"items":[{"text":"/model"},{"text":"/theme"}]}),
+        );
+        popup.show(
+            ("/m".into(), 2),
+            &json!({"start":0,"end":2,"items":[{"text":"/model"}]}),
+        );
+        let lines = popup.slot.render(20);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].trim().is_empty());
+        assert!(lines[1].contains("/model"));
+        popup.clear();
+        assert!(popup.slot.render(20).is_empty());
+    }
+
+    #[test]
+    fn enter_accepts_the_highlighted_fuzzy_skill_and_submits_it() {
+        let editor = Editor::simple();
+        let completion = Completion::new(5);
+        editor.set_text("/ctchk");
+        editor.set_cursor(0, 6);
+        let reply = json!({
+            "start": 0, "end": 6, "commandName": true,
+            "items": [{"text":"/skill:context-check", "space":false}]
+        });
+        completion.show(editor_draft(&editor), &reply);
+        assert!(!completion.key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &editor));
+        assert_eq!(editor.get_text(), "/skill:context-check");
+
+        editor.set_text("/ctchk");
+        editor.set_cursor(0, 6);
+        completion.show(editor_draft(&editor), &reply);
+        assert!(completion.key(&KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &editor));
+        let draft = editor_draft(&editor);
+        assert_eq!(draft.0, "/skill:context-check");
+        assert_eq!(draft.1, draft.0.len());
+        assert!(completion.just_completed(&draft));
+        assert!(!completion.just_completed(&draft));
+    }
 
     #[test]
     fn tab_replaces_the_whole_command_term_without_touching_arguments() {

@@ -65,7 +65,7 @@ rpi_plugin_sdk::string_handler! {
 }
 rpi_plugin_sdk::string_handler! {
     fn ui_fixture(args_json, out, _user_data) {
-        let envelope: Value = serde_json::from_str(&args_json.to_owned()).unwrap_or_default();
+        let envelope: Value = serde_json::from_str(args_json).unwrap_or_default();
         let args = envelope["args"].as_str().unwrap_or_default();
         let value: Value = serde_json::from_str(args).unwrap_or_default();
         let response = match (args, value["action"].as_str()) {
@@ -74,8 +74,9 @@ rpi_plugin_sdk::string_handler! {
                 if !action(RuntimeActionId::AppendEntry as u32,json!({"customType":"rpc.fixture.display","data":{"summary":"Original native entry fixture"}})){return 1;}
                 json!({"kind":"message","text":"Entry saved"})
             }
-            ("pet",_)=>{
-                let state=json!({"version":1,"name":"Pet-Acceptance","animal":"cat","mood":"happy","caption":"Native stage","speaker":"pet","hint":"Example","auto":false});
+            ("pet"|"pet-work",_)=>{
+                let work = args == "pet-work";
+                let state=json!({"version":1,"name":"Pet-Acceptance","animal":"cat","mood":"happy","layout":if work {"work"}else{""},"caption":if work{"Native work"}else{"Native stage"},"speaker":"pet","hint":"Example","auto":false});
                 if !action(RuntimeActionId::SetStatus as u32,json!({"key":"rpi.pet","value":state.to_string()})){return 1;}
                 json!({"kind":"message","text":"Activated stage"})
             }
@@ -87,12 +88,32 @@ rpi_plugin_sdk::string_handler! {
                 if !action(22,json!({"id":"fixture-panel","op":"register","type":"text","slot":"editor.above","border":false})) || !action(22,json!({"id":"fixture-panel","op":"update","text":"Native passive panel contents"})) {return 1;}
                 json!({"kind":"message","text":"Registered panel"})
             }
+            ("rails", _) => {
+                if !action(22,json!({"id":"fixture-panel","op":"configure","slot":"editor.below","anchor":"top-center"}))
+                    || !action(22,json!({"id":"monitor","op":"register","slot":"sidebar.right","anchor":"right-center","width":25,"border":true}))
+                    || !action(22,json!({"id":"monitor","op":"update","title":"Right monitor","text":"Total 余额 90%","highlights":[{"text":"90%","color":"warning"}]})){return 1;}
+                json!({"kind":"message","text":"Added monitor"})
+            }
+            ("move", _) => {
+                if !action(22,json!({"id":"monitor","op":"configure","slot":"sidebar.left","anchor":"bottom-left","offsetY":-1}))
+                    || !action(22,json!({"id":"monitor","op":"update","title":"Left monitor"})){return 1;}
+                json!({"kind":"message","text":"Moved monitor"})
+            }
+            ("clear", _) => {
+                if !action(22,json!({"id":"monitor","op":"hide"})) || !action(22,json!({"id":"fixture-panel","op":"hide"})){return 1;}
+                json!({"kind":"message","text":"Removed panels"})
+            }
             ("side", _) => {
                 if !action(25,json!({"op":"show"})) {return 1;}
                 json!({"kind":"message","text":"Opened side thread"})
             }
             ("editor", _) => json!({"kind":"editor","title":"Fixture editor","initialText":"prefilled editor fixture"}),
-            ("input", _) => json!({"kind":"input","title":"Fixture input"}),
+            ("input", _) => json!({"kind":"input","title":"Fixture input","placeholder":"Value for the fixture"}),
+            ("select",_) => json!({"kind":"selector","title":"Select a fixture","items":["Plain row",{"value":"item-2","label":"Structured row","description":"With a description"}]}),
+            ("empty",_) => json!({"kind":"selector","items":[]}),
+            ("markdown",_)=>json!({"kind":"message","markdown":true,"text":"### Fixture heading\n\n**Important** text with `code`."}),
+            (_,Some("select"))=>json!({"kind":"message","text":format!("Fixture selected {}",value["value"].as_str().unwrap_or_default())}),
+            (_,Some("cancel"))=>json!({"kind":"message","text":"Fixture cancelled"}),
             (_, Some("edit" | "input")) => json!({"kind":"message","text":format!("Fixture accepted {}", value["text"].as_str().unwrap_or_default())}),
             ("status-clear", _) => {
                 if !action(RuntimeActionId::SetStatus as u32, json!({"key":"fixture-ui","value":""})) { return 1; }

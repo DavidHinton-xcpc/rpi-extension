@@ -23,7 +23,7 @@ import time
 
 INITIAL_SIZE = (28, 62)  # rows, columns
 WIDE_SIZE = (34, 116)
-MODEL = "fixture/conpty-model"
+MODEL = "(fixture) conpty-model"
 PROMPT = "ConPTY Unicode 输入 café"
 REPLY = "ConPTY loopback reply fits on one rendered row after the smoke fixture makes the terminal window wider."
 ALT_ON = "\x1b[?1049h"
@@ -477,7 +477,7 @@ def verify_installed(host, library, installer_tests, root, server, process_class
     for args in ([], ["--continue"]):
         with Terminal(process_class, windows, [host, *args], project, env, host) as terminal:
             terminal.wait_for("installed frontend RPC child", terminal.find_child, 75)
-            terminal.wait_text("ready · /help", timeout=75)
+            terminal.wait_text(MODEL, timeout=75)
             if not args:
                 terminal.send(PROMPT + "\r")
             terminal.wait_text("terminal window wider.")
