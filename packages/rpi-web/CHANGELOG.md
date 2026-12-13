@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.129-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.128-preview...rpi-web-v0.1.129-preview) - 2026-12-13
+
+### Fixed
+
+- *(web)* include edit cards in adjacent grouped tool activity while keeping interactive cards separate
+- *(web)* remove the redundant queue send-now text label and keep the icon action accessible
+- *(web)* keep session details read-only and open provider management from runtime settings
+
 ## [0.1.127](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.125...rpi-web-v0.1.127) - 2026-12-11
 
 ### Added
