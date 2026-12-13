@@ -44,13 +44,8 @@ export function installTouchFocusReset(): () => void {
       'button, a[href], summary, [tabindex]:not([tabindex="-1"])',
     );
     if (!control) return;
-    const focusElement = document.activeElement;
     requestAnimationFrame(() => {
-      if (
-        document.activeElement === control ||
-        document.activeElement === focusElement
-      )
-        control.blur();
+      if (document.activeElement === control) control.blur();
     });
   };
 
