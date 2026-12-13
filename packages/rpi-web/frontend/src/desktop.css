@@ -1031,6 +1031,11 @@
 .workspace .composer-queue-item .queue-item-actions {
   margin-left: auto;
 }
+.workspace .composer-queue-item .queue-send-now,
+.workspace .queue-item .queue-send-now {
+  width: 24px;
+  height: 24px;
+}
 .workspace .composer-controls .composer-queue-button {
   display: inline-flex;
   align-items: center;

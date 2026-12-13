@@ -774,7 +774,11 @@ test("capabilities gate the history and queue inspector", async ({ page }) => {
   await expect(
     items.getByRole("button", { name: "Send now: pending", exact: true }),
   ).toBeVisible();
-  await expect(items.locator("button.queue-send-now")).toHaveText("");
+  await expect(items.locator("button.queue-send-now")).toHaveText("", {
+    useInnerText: false,
+  });
+  await expect(items.locator("button.queue-send-now svg")).toBeVisible();
+  await expect(items.locator(".queue-send-now-label")).toHaveCount(0);
   const cancel = page.waitForRequest(
     (request) =>
       request.url().endsWith(`/sessions/${sessionId}/commands`) &&
@@ -14506,7 +14510,9 @@ for (const language of ["en", "zh"] as const) {
         "pending",
       );
       const sendNow = panel.locator("button.queue-send-now");
-      await expect(sendNow).toHaveText("");
+      await expect(sendNow).toHaveText("", { useInnerText: false });
+      await expect(sendNow.locator("svg")).toBeVisible();
+      await expect(panel.locator(".queue-send-now-label")).toHaveCount(0);
       await expect(sendNow).toHaveAccessibleName(
         `${language === "zh" ? "立即发送" : "Send now"}: pending`,
       );

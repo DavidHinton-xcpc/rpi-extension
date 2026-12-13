@@ -4451,6 +4451,8 @@ details[open] > summary:before {
   padding: 0;
 }
 .queue-item-actions .queue-send-now {
+  width: 24px;
+  height: 24px;
   color: var(--blue-text);
 }
 
