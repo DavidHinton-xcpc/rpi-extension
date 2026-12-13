@@ -8,8 +8,14 @@ const capabilities = {
   protocol: "rpi",
   version: "9.9.9",
   piCompatibilityTarget: "1.2.0",
-  supportedCommands: ["get_state", "get_messages", "prompt"],
-  supportedActions: [],
+  supportedCommands: [
+    "get_state",
+    "get_messages",
+    "prompt",
+    "set_model",
+    "set_thinking_level",
+  ],
+  supportedActions: ["projects", "create_project"],
   parityComplete: false,
 };
 const session = {
@@ -30,6 +36,15 @@ const response = (data: unknown, command = "mock") => ({
 async function mockHost(page: Page) {
   await page.route("**/api/v1/**", (route) => {
     const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/v1/projects")
+      return route.fulfill({
+        json: {
+          projects: [
+            { id: "project-a", name: "task", path: "/workspace/task" },
+          ],
+          defaultProjectId: "project-a",
+        },
+      });
     if (pathname === "/api/v1/auth")
       return route.fulfill({ json: { required: false, authenticated: true } });
     if (pathname === "/api/v1/capabilities")
@@ -86,7 +101,10 @@ async function mockHost(page: Page) {
       const body = route.request().postDataJSON() as { type?: string };
       if (body.type === "get_state")
         return route.fulfill({
-          json: response({ modelId: "m", provider: "p" }, body.type),
+          json: response(
+            { modelId: "remembered", provider: "remembered" },
+            body.type,
+          ),
         });
       if (body.type === "get_history")
         return route.fulfill({
@@ -106,6 +124,28 @@ async function mockHost(page: Page) {
 }
 
 test.use({ ...devices["Pixel 5"] });
+
+function focusedControl(page: Page) {
+  return page.evaluate(() => {
+    const element = document.activeElement;
+    return element instanceof HTMLElement && element !== document.body
+      ? element.className || element.tagName
+      : null;
+  });
+}
+
+function focusVisibleCount(page: Page) {
+  return page.evaluate(
+    () => document.querySelectorAll(":focus-visible").length,
+  );
+}
+
+function sendButtonStyle(page: Page) {
+  return page.locator(".composer-controls .send-button").evaluate((button) => {
+    const style = getComputedStyle(button);
+    return { background: style.backgroundColor, disabled: button.disabled };
+  });
+}
 
 test("mobile taps on transcript rows do not create text selections", async ({
   page,
@@ -143,4 +183,69 @@ test("mobile taps on transcript rows do not create text selections", async ({
   // Copyable text remains explicitly selectable.
   expect(state.message?.select).toBe("text");
   expect(state.command?.select).toBe("text");
+});
+
+test("mobile taps leave no focus highlight on rows", async ({ page }) => {
+  await mockHost(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-language", "en");
+  });
+  await page.goto(`/?session=${sessionId}`);
+
+  await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+  const projectName = page.locator(".project-name").first();
+  const projectRow = page.locator(".project-group-header").first();
+  await expect(projectName).toContainText("task");
+
+  const baseline = await projectRow.evaluate(
+    (element) => getComputedStyle(element).backgroundColor,
+  );
+  await projectName.tap();
+  await expect(projectRow).toHaveCSS("background-color", baseline);
+  await expect.poll(() => focusedControl(page)).toBeNull();
+  await expect.poll(() => focusVisibleCount(page)).toBe(0);
+
+  await page.getByRole("button", { name: "Close sidebar" }).tap();
+  const summary = page.locator(".tool-card > summary").first();
+  await expect(summary).toContainText("bash");
+  await summary.tap();
+  await expect.poll(() => focusedControl(page)).toBeNull();
+  await expect.poll(() => focusVisibleCount(page)).toBe(0);
+
+  await page.keyboard.press("Tab");
+  expect(await focusedControl(page)).not.toBeNull();
+  expect(await focusVisibleCount(page)).toBe(1);
+});
+
+test("a restored draft turns the send button ready as soon as it is enabled", async ({
+  page,
+}) => {
+  await page.addInitScript((id) => {
+    localStorage.setItem("rpi-web-language", "en");
+    localStorage.setItem(
+      `rpi-web-session-runtime:${location.origin}:${id}`,
+      JSON.stringify({
+        provider: "remembered",
+        modelId: "remembered",
+        thinkingLevel: "high",
+      }),
+    );
+    localStorage.setItem(
+      "rpi-session-drafts",
+      JSON.stringify({ [id]: "改动后pr" }),
+    );
+  }, sessionId);
+  await mockHost(page);
+  await page.goto(`/?session=${sessionId}`);
+
+  const composer = page.locator(".composer textarea");
+  const send = page.locator(".composer-controls .send-button");
+  await expect(composer).toHaveValue("改动后pr");
+  await expect(send).toBeEnabled();
+  const state = await sendButtonStyle(page);
+  expect(state.background).not.toBe("rgb(41, 41, 39)");
+  expect(state.disabled).toBe(false);
+
+  await send.tap();
+  await expect(composer).toHaveValue("");
 });
