@@ -11,6 +11,20 @@
   margin-block: 0;
   border-bottom-color: light-dark(#ecece8, #333331);
 }
+/* Tool rows keep no margin of their own so that a run of adjacent calls shares
+   one divider per row. That leaves the divider flush against the next block
+   when the run ends, so the room is added before whatever follows instead.
+   A sibling that is itself a tool row is excluded, which keeps the
+   shared-divider run intact in the flat layout.
+
+   The gap matches the room above a tool row (a message's bottom margin) and is
+   measured from the divider, because the divider is the ink the reader sees at
+   the bottom of the row. e2e/tool-row-spacing.spec.ts pins both. */
+.workspace
+  .transcript-row:has(> .tool-card)
+  + .transcript-row:not(:has(> .tool-card)) {
+  margin-block-start: var(--transcript-tool-gap, 24px);
+}
 .workspace .transcript-row .tool-card > summary {
   display: grid;
   grid-template-columns: var(--tool-status-width) minmax(0, 1fr) minmax(0, auto) 14px;
