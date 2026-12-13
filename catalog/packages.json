@@ -438,12 +438,12 @@
     "descriptionZh": "为原生 rpi RPC 会话提供终端前端，支持会话恢复、自动补全和扩展界面。",
     "description": "Use a terminal frontend for native rpi RPC sessions with session restore, completion and extension UI.",
     "descriptionEn": "Use a terminal frontend for native rpi RPC sessions with session restore, completion and extension UI.",
-    "version": "0.23.2",
+    "version": "0.24.0",
     "type": "extension",
     "tool": "rpi --tui",
     "repository": "https://github.com/pi-rust/rpi-extension",
     "install": "rpi install rpi-tui --github pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-tui-v0.23.2/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-tui-v0.24.0/rpi-extension.json"
   },
   {
     "name": "rpi-acp",
