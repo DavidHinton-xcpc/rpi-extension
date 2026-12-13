@@ -1403,8 +1403,6 @@ export default function App() {
     visibleQueueItems.splice(pendingSend.index, 0, pendingSend.item);
   const pendingQueueItems = visibleQueueItems.filter(isEditableQueueItem);
   const [showQueueHistory] = useState(false);
-  const [queueDraft, setQueueDraft] = useState("");
-  const queueInputRef = useRef<HTMLInputElement>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const composerComposing = useRef(false);
   const composerShiftEnter = useRef(false);
@@ -1498,9 +1496,6 @@ export default function App() {
   // and the session details sheet.
   type PanelView = false | "settings" | "details";
   const [panel, setPanel] = useState<PanelView>(false);
-  // Deep link: open the provider manager from the details sheet (hosts without
-  // set_model hide the composer model menu, so this is their only entry).
-  const [providersRequested, setProvidersRequested] = useState(false);
   // Immersive view is a temporary viewport state (#304): entering hides the
   // sidebar and aux panels, so the pre-entry toggles must be snapshotted and
   // restored on exit — otherwise an expanded sidebar stays hidden after one
@@ -2469,7 +2464,6 @@ export default function App() {
   const dialogRevision = useRef(0);
   const queueSubmission = useRef(new Set<string>());
   const queueRunSubmission = useRef(new Set<string>());
-  const queueDraftRevision = useRef(0);
   const metadataQueues = useRef(new Map<string, Promise<void>>());
   const metadataRevisions = useRef(new Map<string, number>());
   const source = useRef<ReturnType<typeof openSessionEventStream> | null>(null);
@@ -3884,7 +3878,6 @@ export default function App() {
     setBranchOutput(null);
     setRuntimeSessionId(sessionId);
     setQueueItems([]);
-    setQueueDraft("");
     setQueueEditId(null);
     setPromptEdit(null);
     setModels([]);
@@ -4805,46 +4798,6 @@ export default function App() {
     loadingSession,
     sessionHydrated,
   ]);
-
-  async function queuePrompt() {
-    if (
-      !canWriteSession() ||
-      !queueDraft.trim() ||
-      !supported.has("queue_message")
-    )
-      return;
-    if (queueSubmission.current.has(sessionId)) return;
-    const message = queueDraft.trim();
-    const draftRevision = queueDraftRevision.current;
-    const editingId = queueEditId;
-    queueSubmission.current.add(sessionId);
-    const navigation = navigationRevision.current;
-    try {
-      if (editingId) {
-        await api.cancelQueued(sessionId, editingId);
-        if (!canWriteSession()) return;
-      }
-      const queued = await api.queueMessage(sessionId, message, "followUp");
-      if (navigation !== navigationRevision.current) return;
-      setQueueItems((previous) => [
-        ...previous.filter((item) => item.entryId !== editingId),
-        {
-          entryId: queued.entryId,
-          queue: queued.queue || "followUp",
-          text: message,
-          status: "queued",
-        },
-      ]);
-      if (queueDraftRevision.current === draftRevision) setQueueDraft("");
-      setQueueEditId(null);
-      await refreshSessionDiagnostics();
-    } catch (cause) {
-      if (navigation !== navigationRevision.current) return;
-      setError(errorText(cause));
-    } finally {
-      queueSubmission.current.delete(sessionId);
-    }
-  }
 
   async function refreshSessionDiagnostics() {
     if (sessionId) await refreshDiagnostics(sessionId);
@@ -6020,10 +5973,6 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
-    if (queueEditId) queueInputRef.current?.focus();
-  }, [queueEditId]);
-
   function isEditableQueueItem(item: QueueItem) {
     return (
       !item.status || item.status === "queued" || item.status === "pending"
@@ -6044,7 +5993,6 @@ export default function App() {
     const navigation = navigationRevision.current;
     const previous = queueItems;
     const previousDraft = draft;
-    queueDraftRevision.current++;
     setQueueEditId(null);
     setQueueItems((items) =>
       items.filter((queued) => queued.entryId !== item.entryId),
@@ -6067,7 +6015,6 @@ export default function App() {
   }
 
   function cancelQueueEdit() {
-    queueDraftRevision.current++;
     setQueueEditId(null);
     updateDraft("");
   }
@@ -8470,31 +8417,6 @@ export default function App() {
                   </div>
                 </div>
               )}
-              {supported.has("queue_message") && (
-                <div className="queue-compose">
-                  <input
-                    ref={queueInputRef}
-                    value={queueDraft}
-                    disabled={!liveReady}
-                    onChange={(event) => {
-                      queueDraftRevision.current++;
-                      setQueueDraft(event.target.value);
-                    }}
-                    placeholder={t("queuePlaceholder")}
-                    aria-label={t("queuePlaceholder")}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void queuePrompt();
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void queuePrompt()}
-                    disabled={!liveReady || !queueDraft.trim()}
-                  >
-                    {t("queue")}
-                  </button>
-                </div>
-              )}
               {attachments.length > 0 && (
                 <div
                   className="composer-attachments"
@@ -8840,7 +8762,6 @@ export default function App() {
           )}
           {panel === "settings" && sessionId && (
             <RuntimePanel
-              initialProviders={providersRequested}
               key={`${sessionId}:${navigationRevision.current}`}
               language={language}
               sessionId={sessionId}
@@ -8886,10 +8807,7 @@ export default function App() {
               }
               onChange={setRuntime}
               onError={setError}
-              onClose={() => {
-                setProvidersRequested(false);
-                setPanel(false);
-              }}
+              onClose={() => setPanel(false)}
             />
           )}
 
@@ -8897,10 +8815,6 @@ export default function App() {
             <SessionDetailsPanel
               key={`${sessionId}:${navigationRevision.current}`}
               language={language}
-              onManageProviders={() => {
-                setProvidersRequested(true);
-                setPanel("settings");
-              }}
               onClose={() => setPanel(false)}
             >
               {panel === "details" && project && sessionId ? (
@@ -10527,7 +10441,6 @@ function RuntimePanel({
   onDefaultModelPreference,
   onDefaultThinkingPreference,
   onRestoreNativeDefaults,
-  initialProviders,
   onOAuth,
   onClose,
 }: {
@@ -10546,7 +10459,6 @@ function RuntimePanel({
   ) => void;
   onDefaultThinkingPreference: (level: string | null) => void;
   onRestoreNativeDefaults: () => void;
-  initialProviders?: boolean;
   onOAuth?: ProviderOAuth;
   onClose: () => void;
 }) {
@@ -10556,7 +10468,7 @@ function RuntimePanel({
   const [models, setModels] = useState<ModelDescriptor[]>([]);
   const [levels, setLevels] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<ToolCatalog | null>(null);
-  const [providersOpen, setProvidersOpen] = useState(initialProviders ?? false);
+  const [providersOpen, setProvidersOpen] = useState(false);
   const [pending, setPending] = useState("");
   const mounted = useRef(true);
   const settingsRevision = useRef(0);
@@ -10885,18 +10797,16 @@ function RuntimePanel({
  * composed into its system prompt. It owns only the heading and the close
  * button; the body is passed in as children.
  *
- * Usage, model, history and diagnostics are not shown here. Their state and
- * loaders still live in `App` (the composer queue strip and the runtime panel
- * are their home).
+ * Usage, model, history, queue, provider auth and diagnostics are not shown
+ * here. Their state and loaders still live in `App`; runtime settings and the
+ * running session remain their homes.
  */
 function SessionDetailsPanel({
   language,
-  onManageProviders,
   onClose,
   children,
 }: {
   language: Language;
-  onManageProviders: () => void;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -10914,14 +10824,6 @@ function SessionDetailsPanel({
           <X size={15} />
         </button>
       </div>
-      <button
-        type="button"
-        className="provider-manager-entry"
-        onClick={onManageProviders}
-      >
-        <ShieldCheck size={14} aria-hidden="true" />{" "}
-        {language === "zh" ? "管理供应商" : "Manage providers"}
-      </button>
       {children}
     </aside>
   );

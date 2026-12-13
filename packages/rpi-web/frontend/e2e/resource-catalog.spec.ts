@@ -185,6 +185,12 @@ test("the details sheet stays a read-only snapshot", async ({ page }) => {
     panel.getByRole("heading", { name: "Session details" }),
   ).toBeVisible();
   await expect(panel.locator(".queue-compose")).toHaveCount(0);
+  await expect(
+    panel.getByRole("button", { name: "Manage providers", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    panel.getByRole("button", { name: "管理供应商", exact: true }),
+  ).toHaveCount(0);
   await expect(panel.getByRole("button", { name: /refresh/i })).toHaveCount(0);
   await expect(panel).not.toContainText("requires restarting the native host");
   await expect(panel.getByRole("heading", { name: "Global" })).toBeVisible();

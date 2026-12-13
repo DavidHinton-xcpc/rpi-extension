@@ -609,10 +609,9 @@ async function attemptComposerWrites(page: Page) {
   await page.locator(".composer-area").evaluate((form: HTMLFormElement) =>
     form.requestSubmit(),
   );
-  const queue = page.getByRole("textbox", { name: "Queue a follow-up…" });
-  await expect(queue).toBeDisabled();
-  // Exercise the handler even if a browser dispatches an event on the control.
-  await queue.dispatchEvent("keydown", { key: "Enter", bubbles: true });
+  await expect(
+    page.getByRole("textbox", { name: "Queue a follow-up…" }),
+  ).toHaveCount(0);
   await expect(composer(page)).toHaveValue("Draft from an earlier visit");
 }
 

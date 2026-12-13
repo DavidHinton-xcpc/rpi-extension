@@ -59,7 +59,24 @@ export async function openRuntimeSettings(page: Page) {
   await chooseMenuOption(page, "Choose model", {
     label: "Runtime settings",
   });
-  await expect(
+  await expectRuntimeSettings(page);
+}
+
+/**
+ * Open runtime settings through the built-in `/tools` command. This works
+ * when the host does not advertise `set_model`, which hides the composer
+ * model menu, without adding another shortcut back to the UI.
+ */
+export async function openRuntimeSettingsFromCommand(page: Page) {
+  const input = page.locator(".composer textarea");
+  await expect(input).toBeEnabled();
+  await input.fill("/tools");
+  await input.press("Enter");
+  await expectRuntimeSettings(page);
+}
+
+function expectRuntimeSettings(page: Page) {
+  return expect(
     page
       .locator("aside.inspector")
       .filter({

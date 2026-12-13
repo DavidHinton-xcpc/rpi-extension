@@ -4473,21 +4473,6 @@ details[open] > summary:before {
   font-size: 11px;
 }
 
-.queue-compose input,
-.queue-compose select,
-.queue-compose button {
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-  padding: 6px 8px;
-  font-size: 12px;
-}
-.queue-compose button {
-  cursor: pointer;
-  color: var(--blue-text);
-}
 .history-list {
   display: grid;
   gap: 0;

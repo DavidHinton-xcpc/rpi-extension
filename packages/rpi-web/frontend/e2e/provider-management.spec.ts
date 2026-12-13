@@ -1,5 +1,8 @@
 import { test as base, expect, type Page, type Route } from "@playwright/test";
-import { openRuntimePanel, openRuntimeSettings } from "./controls";
+import {
+  openRuntimeSettings,
+  openRuntimeSettingsFromCommand,
+} from "./controls";
 
 // This suite owns every /api/** request. It never falls through to a host,
 // reads credentials/configuration, or submits a prompt. Mutations require a
@@ -471,9 +474,9 @@ async function openManager(page: Page, language: Language = "en") {
   ) {
     await openRuntimeSettings(page);
   } else {
-    // Hosts without set_model hide the composer model menu; the details
-    // sheet's provider entry is the remaining path to the manager.
-    await openRuntimePanel(page);
+    // Hosts without set_model hide the composer model menu. Use the existing
+    // /tools local command instead of reintroducing a details shortcut.
+    await openRuntimeSettingsFromCommand(page);
   }
   await page
     .locator(".inspector")
