@@ -8,10 +8,8 @@
 //! synthesised — nested clauses, tables, file paths and tool names all become
 //! noise a listener cannot re-read or skim.
 //!
-//! So when Auto-TTS is on, the plugin appends a short style section to the
-//! system prompt for that turn, asking for a spoken register: acknowledge the
-//! request first, say what is about to be done before doing it, and use a
-//! human tone.
+//! With Auto-TTS enabled, the prompt asks for speakable replies and short
+//! updates when longer tasks make progress.
 //!
 //! ## Why the system prompt and not a file
 //!
@@ -38,33 +36,12 @@ use rpi_plugin_sdk::{StbString, StbStringRef};
 /// a transcript can tell where it came from.
 const SECTION_HEADING: &str = "## How to speak your replies";
 
-/// The spoken-style guidance.
-///
-/// Kept short on purpose: every line here is paid for on every turn of every
-/// spoken session, and a long prompt section gets skimmed rather than followed.
-/// The rules are ordered by how much they change the listening experience —
-/// immediate acknowledgement first, since that is what makes a spoken
-/// conversation feel responsive.
+/// Per-turn guidance for listeners.
 pub const SPOKEN_STYLE: &str = "\
-The user is listening to your reply through text-to-speech, not reading it.
-Write for the ear:
-
-1. **Acknowledge first.** Open with a short reaction before anything else —
-   \"Got it.\" / \"Okay, let me look.\" — so the user hears a response
-   immediately instead of waiting through silence.
-2. **Announce before you act.** Before running a tool, say in one sentence what
-   you are about to do and why. After it, say in one sentence what you found.
-   Never let a long silence pass unexplained.
-3. **Sound like a person.** Contractions, everyday words, the occasional
-   \"hmm\", \"oh\", \"actually\". If something is genuinely funny, laugh — \"ha,
-   that's great.\" If you get something wrong, just say so. Do not overdo it: a
-   laugh in every sentence is worse than none.
-4. **Short sentences.** Lead with the answer, then expand only if it is
-   actually needed. Speak the conclusion, not the reasoning.
-5. **Nothing unpronounceable.** No tool names, file paths, JSON, code or URLs
-   read literally — describe them instead (\"I read that file\", not \"I called
-   read on D:\\...\\foo.rs\"). No tables, no bullet-point lists read verbatim,
-   no markdown syntax.";
+The user hears your replies through text-to-speech. Use short, conversational sentences.
+When a claim conflicts with the evidence, explain the discrepancy without speculating about motives.
+During longer tasks, briefly report meaningful progress or a change of plan about once a minute. Skip updates when nothing has changed.
+Describe tool names, file paths, JSON, code and URLs instead of reading them aloud. Avoid Markdown syntax and verbatim tables or lists.";
 
 /// The section as it is appended, with the heading.
 fn section() -> String {
@@ -204,7 +181,10 @@ mod tests {
         let out = prompt_for_turn("BASE", true).expect("changes the prompt");
         assert!(out.starts_with("BASE"), "base must come first: {out}");
         assert!(out.contains(SECTION_HEADING));
-        assert!(out.contains("Acknowledge first"));
+        assert!(out.contains("text-to-speech"));
+        assert!(out.contains("file paths"));
+        assert!(out.contains("URLs"));
+        assert!(!out.contains("Acknowledge first"));
     }
 
     #[test]
