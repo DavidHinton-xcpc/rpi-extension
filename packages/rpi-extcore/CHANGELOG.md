@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.26](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.25...rpi-extcore-v0.2.26) - 2026-12-13
+
+### Added
+
+- *(tui)* align the RPC terminal with the native rpi interface ([#463](https://github.com/pi-rust/rpi-extension/pull/463))
+- *(acp)* name sessions at the first-prompt anchor and list titles
+- *(acp)* forward external main-lane runs to the ACP client
+
+### Fixed
+
+- *(tui)* sync terminal fixes and cancel private RPC work on controller exit ([#472](https://github.com/pi-rust/rpi-extension/pull/472))
+- *(extcore)* align Windows session directory keys with the host
+- *(web)* match the TUI output token readout ([#451](https://github.com/pi-rust/rpi-extension/pull/451))
+- *(acp)* correlate autonomous runs and preserve ACP output order
+- *(acp)* anchor titles to native prompt acceptance
+- *(acp)* preserve recorded titles and budget the sidecar scan
+
+### Other
+
+- Integrate autonomous ACP runs with title and shutdown fixes
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Merge remote-tracking branch 'origin/main' into HEAD
+- Ship rpi-tui for standalone and default interactive launches ([#438](https://github.com/pi-rust/rpi-extension/pull/438))
+
 ## [0.2.25](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.24...rpi-extcore-v0.2.25) - 2026-12-08
 
 ### Added

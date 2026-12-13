@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.20](https://github.com/pi-rust/rpi-extension/compare/rpi-voice-v0.3.19...rpi-voice-v0.3.20) - 2026-12-13
+
+### Fixed
+
+- *(prompts)* simplify spoken replies and IM formatting guidance ([#475](https://github.com/pi-rust/rpi-extension/pull/475))
+
 ## [0.3.19](https://github.com/pi-rust/rpi-extension/compare/rpi-voice-v0.3.18...rpi-voice-v0.3.19) - 2026-12-04
 
 ### Other

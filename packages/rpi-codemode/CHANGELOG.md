@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.21](https://github.com/pi-rust/rpi-extension/compare/rpi-codemode-v0.1.20...rpi-codemode-v0.1.21) - 2026-12-13
+
+### Other
+
+- *(codemode)* shorten the tool description and surface the log budget ([#459](https://github.com/pi-rust/rpi-extension/pull/459))
+
 ## [0.1.20](https://github.com/pi-rust/rpi-extension/compare/rpi-codemode-v0.1.19...rpi-codemode-v0.1.20) - 2026-12-04
 
 ### Other

@@ -38,14 +38,14 @@
     "descriptionZh": "将 rpi 作为 MCP 服务供其他客户端调用，支持 stdio 和 Streamable HTTP。",
     "descriptionEn": "Expose rpi to MCP clients as a server over stdio or Streamable HTTP.",
     "description": "Expose rpi to MCP clients as a server over stdio or Streamable HTTP.",
-    "version": "0.1.10",
+    "version": "0.1.11",
     "type": "extension",
     "tool": "--mcp (MCP stdio server)",
     "inspiredBy": "Model Context Protocol",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-mcp-server --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-mcp-server-v0.1.10/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-mcp-server-v0.1.11/rpi-extension.json"
   },
   {
     "name": "rpi-subagents",
@@ -70,14 +70,14 @@
     "descriptionZh": "使用有界原生 JavaScript 程序调用当前可用工具，组合多步工具操作。",
     "descriptionEn": "Run bounded native JavaScript programs against the tools active in the current invocation.",
     "description": "Run bounded native JavaScript programs against the tools active in the current invocation.",
-    "version": "0.1.20",
+    "version": "0.1.21",
     "type": "extension",
     "tool": "codemode",
     "inspiredBy": "Bounded native JavaScript tool programs",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-codemode --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-codemode-v0.1.20/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-codemode-v0.1.21/rpi-extension.json"
   },
   {
     "name": "rpi-workflow",
@@ -310,14 +310,14 @@
     "descriptionZh": "通过飞书、Lark 或企业微信智能机器人长连接接收消息，并发送文本、Markdown 和卡片。",
     "descriptionEn": "Receive Feishu/Lark or WeCom bot messages over a persistent connection and send text, Markdown and cards.",
     "description": "Receive Feishu/Lark or WeCom bot messages over a persistent connection and send text, Markdown and cards.",
-    "version": "0.1.20",
+    "version": "0.1.21",
     "type": "extension",
     "tool": "im_message_server",
     "inspiredBy": "Hermes Feishu/Lark and WeCom channels",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-im-message --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-im-message-v0.1.20/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-im-message-v0.1.21/rpi-extension.json"
   },
   {
     "name": "rpi-node",
@@ -326,14 +326,14 @@
     "descriptionZh": "发现局域网节点、建立出站连接和托管本机节点服务。",
     "descriptionEn": "Discover nearby nodes, connect to remote nodes, and supervise a local node service.",
     "description": "Discover nearby nodes, connect to remote nodes, and supervise a local node service.",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "type": "extension",
     "tool": "--node",
     "inspiredBy": null,
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-node --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-node-v0.1.6/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-node-v0.1.7/rpi-extension.json"
   },
   {
     "name": "rpi-mess",
@@ -342,14 +342,14 @@
     "descriptionZh": "为用户和 rpi Agent 提供自托管群聊，支持局域网节点发现、任务分派和备用节点同步。",
     "descriptionEn": "Host group chats for people and rpi agents with LAN discovery, task assignment, and standby replication.",
     "description": "Host group chats for people and rpi agents with LAN discovery, task assignment, and standby replication.",
-    "version": "0.1.5",
+    "version": "0.1.6",
     "type": "extension",
     "tool": "/mess + mess_read + mess_send",
     "inspiredBy": null,
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-mess --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-mess-v0.1.5/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-mess-v0.1.6/rpi-extension.json"
   },
   {
     "name": "rpi-a2a",
@@ -358,14 +358,14 @@
     "descriptionZh": "通过 A2A 1.0 JSON-RPC 接收文本任务，在隔离的 rpi 会话中执行并返回结果。",
     "descriptionEn": "Serve text tasks over A2A 1.0 JSON-RPC using isolated rpi sessions.",
     "description": "Serve text tasks over A2A 1.0 JSON-RPC using isolated rpi sessions.",
-    "version": "0.1.4",
+    "version": "0.1.5",
     "type": "extension",
     "tool": "--a2a",
     "inspiredBy": null,
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-a2a --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-a2a-v0.1.4/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-a2a-v0.1.5/rpi-extension.json"
   },
   {
     "name": "rpi-office",
@@ -406,14 +406,14 @@
     "descriptionZh": "通过语音输入和按键说话与 rpi 对话，并可选择开启助手回复朗读。",
     "descriptionEn": "Talk to rpi with voice input and push-to-talk, with optional spoken assistant replies.",
     "description": "Talk to rpi with voice input and push-to-talk, with optional spoken assistant replies.",
-    "version": "0.3.19",
+    "version": "0.3.20",
     "type": "extension",
     "tool": "/voice command + push-to-talk shortcut",
     "inspiredBy": "hands-free voice assistants, made local",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-voice --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-voice-v0.3.19/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-voice-v0.3.20/rpi-extension.json"
   },
   {
     "name": "rpi-server",
@@ -422,14 +422,14 @@
     "descriptionZh": "通过 TCP、WebSocket 或 TLS WebSocket 管理原生 rpi RPC 会话并订阅实时事件。",
     "descriptionEn": "Manage native rpi RPC sessions and subscribe to live events over TCP, WebSocket, or TLS WebSocket.",
     "description": "Manage native rpi RPC sessions and subscribe to live events over TCP, WebSocket, or TLS WebSocket.",
-    "version": "0.3.14",
+    "version": "0.3.15",
     "type": "extension",
     "tool": "--server + rpc_server + rpc_client",
     "inspiredBy": null,
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-server --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-server-v0.3.14/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-server-v0.3.15/rpi-extension.json"
   },
   {
     "name": "rpi-tui",
@@ -452,14 +452,14 @@
     "descriptionZh": "通过 ACP 将 rpi 接入 Zed 等客户端，支持流式回复、工具交互和会话管理。",
     "descriptionEn": "Use rpi in Zed and other ACP clients, with streamed replies, tool interactions and session management.",
     "description": "Use rpi in Zed and other ACP clients, with streamed replies, tool interactions and session management.",
-    "version": "0.2.28",
+    "version": "0.2.29",
     "type": "extension",
     "tool": "--acp (Agent Client Protocol stdio server)",
     "inspiredBy": "Zed external agents / agent-client-protocol",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-acp --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-acp-v0.2.28/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-acp-v0.2.29/rpi-extension.json"
   },
   {
     "name": "rpi-permission-gate",
@@ -516,14 +516,14 @@
     "descriptionZh": "在浏览器中管理项目和会话，查看流式对话、工具交互、文件预览与 Git 差异。",
     "descriptionEn": "Manage projects and sessions in a browser with streamed conversations, tool interactions, file previews and Git diffs.",
     "description": "Manage projects and sessions in a browser with streamed conversations, tool interactions, file previews and Git diffs.",
-    "version": "0.1.132-preview",
+    "version": "0.1.132",
     "type": "extension",
     "tool": null,
     "inspiredBy": "Browser project and session workspace",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-web --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-web-v0.1.132-preview/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-web-v0.1.132/rpi-extension.json"
   },
   {
     "name": "rpi-edit-diagnostics",
@@ -548,13 +548,13 @@
     "descriptionZh": "通过原生扩展或独立服务提供 HTTP/SSE API，复用共享运行时且不附带前端界面。",
     "descriptionEn": "Serve the shared runtime through an HTTP/SSE API using a native extension or standalone service, without a frontend.",
     "description": "Serve the shared runtime through an HTTP/SSE API using a native extension or standalone service, without a frontend.",
-    "version": "0.2.15",
+    "version": "0.2.16",
     "type": "extension",
     "tool": null,
     "inspiredBy": "API-only HTTP/SSE service over the shared rpi core",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-http --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-http-v0.2.15/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-http-v0.2.16/rpi-extension.json"
   }
 ]
