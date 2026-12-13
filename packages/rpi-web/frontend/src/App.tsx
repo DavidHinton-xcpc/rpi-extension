@@ -178,6 +178,7 @@ import {
   type TranscriptWindow,
 } from "./transcriptWindow";
 import { openSessionEventStream } from "./sessionEventStream";
+import { armMonitor, disarmMonitor, listenToMonitor } from "./monitorBridge";
 import {
   createBufferedAssistantView,
   withBufferedAssistantEvents,
@@ -2457,6 +2458,27 @@ export default function App() {
   }
 
   const lastSeq = useRef(0);
+  /**
+   * Background run monitoring through the Android shell.
+   *
+   * Once the app is backgrounded the system WebView suspends this page, so
+   * neither its event stream nor its completion toast can run. The shell
+   * keeps the stream open itself and posts a system notification when the run
+   * settles. The page only tells it what to watch, re-arming on every run
+   * boundary so the shell resumes from the newest event already applied here.
+   * In an ordinary browser tab the shell is absent and every call is a no-op.
+   */
+  useEffect(() => {
+    if (!runActive || !sessionId) {
+      disarmMonitor();
+      return;
+    }
+    armMonitor({
+      sessionId,
+      after: lastSeq.current,
+      title: sessionTitles.current.get(sessionId) ?? "",
+    });
+  }, [runActive, sessionId, settleTick]);
   const noteSeq = useRef(0);
   const snapshotMessageIds = useRef(new Set<string>());
   const currentAssistant = useRef<string | null>(null);
@@ -3408,6 +3430,31 @@ export default function App() {
       });
     },
     [clearAccess, notifySessionCompletion],
+  );
+
+  /** Reconcile with what the shell observed while this page was suspended. */
+  const selectRef = useRef(select);
+  selectRef.current = select;
+  useEffect(
+    () =>
+      listenToMonitor(
+        (observed) => {
+          // Route the shell's settlement through the same channel as a live
+          // one so the toast, its failure styling and the already-notified
+          // dedupe all agree. The page's own stream replays the settlement
+          // itself on reconnect, so no transcript state is guessed at here.
+          const seq = observed.seq ?? undefined;
+          notifySessionCompletion(
+            observed.sessionId,
+            sessionTitles.current.get(observed.sessionId),
+            { outcome: observed.outcome, seq },
+            seq,
+          );
+          void refreshSessions();
+        },
+        (target) => void selectRef.current(target),
+      ),
+    [notifySessionCompletion, refreshSessions],
   );
 
   const createSession = useCallback(

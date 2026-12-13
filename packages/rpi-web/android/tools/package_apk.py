@@ -15,6 +15,15 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APPLICATION_ID = "cn.bigfisharc.rpiweb.local"
+# Exactly these, in this order. Anything else fails packaging: the shell must
+# not grow permissions nobody reviewed. FOREGROUND_SERVICE(+_DATA_SYNC) and
+# POST_NOTIFICATIONS exist only for the background session monitor.
+PERMISSIONS = [
+    "android.permission.INTERNET",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.POST_NOTIFICATIONS",
+]
 
 
 def version(root: Path = ROOT) -> tuple[str, int]:
@@ -37,7 +46,7 @@ def check_badging(text: str, variant: str, name: str, code: int) -> None:
     if not re.search(r"^sdkVersion:'26'$", text, re.M) or not re.search(r"^targetSdkVersion:'35'$", text, re.M):
         raise ValueError("Unexpected Android SDK contract")
     permissions = re.findall(r"^uses-permission(?:-sdk-\d+)?: name='([^']+)'", text, re.M)
-    if permissions != ["android.permission.INTERNET"]:
+    if permissions != PERMISSIONS:
         raise ValueError("Unexpected APK permissions")
     debuggable = bool(re.search(r"^application-debuggable$", text, re.M))
     if debuggable != (variant == "debug"):
@@ -116,7 +125,7 @@ def package(variant: str, output: Path, sdk: Path, expected: str | None) -> Path
     target.with_suffix(".apk.sha256").write_bytes(f"{digest}  {target.name}\n".encode("ascii"))
     report = {"applicationId": APPLICATION_ID, "versionName": name, "versionCode": code,
               "variant": variant, "installable": cert is not None, "debuggable": variant == "debug",
-              "minSdk": 26, "targetSdk": 35, "permissions": ["android.permission.INTERNET"],
+              "minSdk": 26, "targetSdk": 35, "permissions": PERMISSIONS,
               "source": source, "certificateSha256": cert, "sha256": digest, "bytes": target.stat().st_size,
               "originConfiguration": "build-environment", "client": "online-system-webview"}
     target.with_suffix(".json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

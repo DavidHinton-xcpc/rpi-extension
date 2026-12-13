@@ -54,6 +54,9 @@ class MainActivity : Activity() {
     private val popups = mutableSetOf<WebView>()
     private val preferences by lazy { getSharedPreferences("connection", MODE_PRIVATE) }
     private var backCallback: OnBackInvokedCallback? = null
+    /** The run the page asked the shell to watch while it is suspended. */
+    private var armed: MonitorBridge.MonitorRequest? = null
+    private var foreground = true
     private val dialogs = mutableSetOf<AlertDialog>()
     private val bg get() = getColor(R.color.shell_background)
     private val textColor get() = getColor(R.color.shell_text)
@@ -69,6 +72,27 @@ class MainActivity : Activity() {
                 onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
             }
         }
+        requestNotificationPermission()
+    }
+
+    /** Explain what a refusal costs: the stream is still kept, only the alert is lost. */
+    @Deprecated("Runtime result of the notification request on API 33+")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != NOTIFICATION_REQUEST) return
+        if (grantResults.isNotEmpty() && grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }) return
+        Toast.makeText(this, R.string.monitor_notification_denied, Toast.LENGTH_LONG).show()
+    }
+
+    /** The result notification is this feature's purpose; ask once, on 33+. */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_REQUEST)
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
@@ -179,6 +203,19 @@ class MainActivity : Activity() {
             }
         }
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        web?.installMonitorBridge(
+            MonitorBridge(
+                currentUrl = { web?.url },
+                trustedOrigin = { origin },
+                onArm = { request ->
+                    // Remember what to watch; the service starts only once
+                    // the Activity is actually paused, so a foreground page
+                    // never shows the ongoing notification.
+                    armed = request
+                },
+                onDisarm = { armed = null },
+            )
+        )
         content.removeAllViews()
         content.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(errorPanel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -543,12 +580,93 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        foreground = false
         web?.onPause()
         CookieManager.getInstance().flush()
+        startMonitorIfArmed()
         super.onPause()
     }
 
-    override fun onResume() { super.onResume(); web?.onResume() }
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        stopMonitor()
+        web?.onResume()
+        deliverMonitorResult()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val session = intent.getStringExtra(EXTRA_OPEN_SESSION) ?: return
+        intent.removeExtra(EXTRA_OPEN_SESSION)
+        openSessionFromNotification(session)
+    }
+
+    /**
+     * Hand the event stream to a foreground service while the page is
+     * suspended, but only when a run is actually in flight: an idle session
+     * needs nothing watched, and a persistent notice for it would be noise.
+     */
+    private fun startMonitorIfArmed() {
+        val request = armed ?: return
+        val cookie = sessionCookie(origin)
+        val service = Intent(this, SessionMonitorService::class.java).apply {
+            putExtra(SessionMonitorService.EXTRA_ORIGIN, origin)
+            putExtra(SessionMonitorService.EXTRA_SESSION, request.sessionId)
+            putExtra(SessionMonitorService.EXTRA_AFTER, request.after)
+            putExtra(SessionMonitorService.EXTRA_TITLE, request.title)
+            putExtra(SessionMonitorService.EXTRA_COOKIE, cookie)
+        }
+        try {
+            startForegroundService(service)
+        } catch (cause: RuntimeException) {
+            // Background-start restrictions or a missing notification channel
+            // must never crash the app; the page simply resumes on return.
+            android.util.Log.w("rpi-monitor", "could not start the session monitor", cause)
+        }
+    }
+
+    private fun stopMonitor() {
+        stopService(Intent(this, SessionMonitorService::class.java))
+    }
+
+    /**
+     * Tell the page what happened while it was suspended, so its own state
+     * and completion toast agree with the notification the user already saw.
+     * The payload is built here from a validated settlement, never from page
+     * data, and is passed as a JSON argument rather than interpolated code.
+     */
+    private fun deliverMonitorResult() {
+        val view = web ?: return
+        val session = armed?.sessionId ?: return
+        val settlement = SessionMonitorService.finished.remove(session) ?: return
+        val json = org.json.JSONObject()
+            .put("sessionId", session)
+            .put("outcome", settlement.outcome)
+            .put("seq", settlement.seq ?: org.json.JSONObject.NULL)
+            .toString()
+        view.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('rpi:monitor', {detail: $json}))",
+            null,
+        )
+    }
+
+    /** The session cookie the WebView already holds for the configured site. */
+    private fun sessionCookie(origin: String): String {
+        val url = "$origin/"
+        return CookieManager.getInstance().getCookie(url) ?: ""
+    }
+
+    private fun openSessionFromNotification(session: String) {
+        // The page owns session selection; the shell only forwards the id it
+        // was handed by its own notification, as data rather than code.
+        val json = org.json.JSONObject().put("sessionId", session).toString()
+        web?.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('rpi:open-session', {detail: $json}))",
+            null,
+        )
+    }
 
     private fun clearPopups() {
         popups.forEach { it.stopLoading(); it.destroy() }
@@ -565,5 +683,10 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    companion object { private const val FILE_REQUEST = 701 }
+    companion object {
+        private const val FILE_REQUEST = 701
+        /** The session a notification should open; consumed in `onNewIntent`. */
+        const val EXTRA_OPEN_SESSION = "cn.bigfisharc.rpiweb.local.OPEN_SESSION"
+        private const val NOTIFICATION_REQUEST = 702
+    }
 }

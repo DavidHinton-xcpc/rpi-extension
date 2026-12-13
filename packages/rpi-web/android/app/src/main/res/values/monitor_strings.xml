@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="monitor_channel_ongoing">运行监控</string>
+    <string name="monitor_channel_result">运行结果</string>
+    <string name="monitor_ongoing_title">rpi 正在运行</string>
+    <string name="monitor_ongoing_text">%1$s</string>
+    <string name="monitor_result_completed">会话已完成</string>
+    <string name="monitor_result_failed">会话失败</string>
+    <string name="monitor_default_title">当前会话</string>
+    <string name="monitor_notification_denied">未授予通知权限，后台只能保持连接，无法提醒运行结果。</string>
+</resources>

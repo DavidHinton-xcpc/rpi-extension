@@ -13,6 +13,9 @@ BADGING = """package: name='cn.bigfisharc.rpiweb.local' versionCode='2' versionN
 sdkVersion:'26'
 targetSdkVersion:'35'
 uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_DATA_SYNC'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
 """
 SIGNATURE = f"Verifies\nSigner #1 certificate DN: CN=rpi Web Android Release\nSigner #1 certificate SHA-256 digest: {CERT}\n"
 
@@ -34,7 +37,12 @@ class PackageContract(unittest.TestCase):
                      BADGING.replace("sdkVersion:'26'", "sdkVersion:'25'"),
                      BADGING.replace("targetSdkVersion:'35'", "targetSdkVersion:'34'"),
                      BADGING + "uses-permission: name='android.permission.CAMERA'\n",
-                     BADGING + "uses-permission-sdk-23: name='android.permission.READ_EXTERNAL_STORAGE'\n"]:
+                     BADGING + "uses-permission-sdk-23: name='android.permission.READ_EXTERNAL_STORAGE'\n",
+                     BADGING + "uses-permission: name='android.permission.WAKE_LOCK'\n",
+                     # The monitor's permissions are allowed only as a complete,
+                     # ordered set: a subset or a reordered list is not.
+                     BADGING.replace("uses-permission: name='android.permission.FOREGROUND_SERVICE_DATA_SYNC'\n", ""),
+                     "\n".join(reversed(BADGING.strip().splitlines())) + "\n"]:
             with self.subTest(text=text), self.assertRaises(ValueError):
                 apk.check_badging(text, "release", "0.1.1", 2)
 
