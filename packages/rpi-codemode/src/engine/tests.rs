@@ -269,6 +269,30 @@ fn logging_and_undefined_return() {
     assert_eq!(r["logs"][0]["text"], "hello {\"n\":1}");
     assert_eq!(r["logs"].as_array().unwrap().len(), 4);
 }
+
+#[test]
+fn print_and_console_share_entry_and_utf8_byte_limits() {
+    // 21,845 three-byte characters leave exactly one byte in the log budget.
+    for (prefix, last) in [
+        ("print('中'.repeat(21845));", "console.info('a');"),
+        (
+            "for (let i = 0; i < 255; i++) console.log('x');",
+            "print('a');",
+        ),
+    ] {
+        let at_limit = format!("{prefix} {last}");
+        let (ok, _) = run_fake(&at_limit, "");
+        assert_eq!(ok["status"], "completed", "{at_limit}: {}", ok["error"]);
+        let overflow = format!("{at_limit} try {{ console.warn('b'); }} catch (_) {{}} return 1;");
+        let (failed, _) = run_fake(&overflow, "");
+        assert_eq!(failed["status"], "error", "{overflow}");
+        assert!(failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("log budget exceeded"));
+    }
+}
+
 #[test]
 fn pending_promise_without_source_fails_promptly() {
     let (r, _) = run_fake("await new Promise(()=>{});", "");

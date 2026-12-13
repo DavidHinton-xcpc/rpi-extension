@@ -8,6 +8,8 @@ static ABI_HOST_TEST_LOCK: Mutex<()> = Mutex::new(());
 fn registration_schema_is_canonical_and_allows_host_injection() {
     let schema = schema();
     assert_eq!(rpi_plugin_sdk::stb_text!(schema.name), "codemode");
+    // Keep the model-facing description compact; protocol details live in the README.
+    assert!(rpi_plugin_sdk::stb_text!(schema.description).len() <= 1200);
     let v: Value = serde_json::from_str(&rpi_plugin_sdk::stb_text!(schema.parameters)).unwrap();
     assert_eq!(v["type"], "object");
     assert_eq!(v["x-rpi-execution-mode"], "sequential");

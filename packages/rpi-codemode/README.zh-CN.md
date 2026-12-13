@@ -10,7 +10,7 @@
 rpi install rpi-codemode
 ```
 
-宿主需提供 ToolProgram action 30、协议 v1，以及 `resultEnvelope`、`hostAccounting`、`parentProgress`、`losslessValues`、`resultReferences` 和 `contentAttachments`。六项能力的值都须是整数 `1`。宿主在调用时注入绑定信息。使用 `--tools` 时，同时启用 `codemode` 和要调用的工具，例如 `--tools read,codemode`。
+协议协商由宿主和扩展负责，不属于面向模型的工具说明。宿主需提供 ToolProgram action 30、协议 v1，以及 `resultEnvelope`、`hostAccounting`、`parentProgress`、`losslessValues`、`resultReferences` 和 `contentAttachments`。六项能力的值都须是整数 `1`。宿主在调用时注入绑定信息。使用 `--tools` 时，同时启用 `codemode` 和要调用的工具，例如 `--tools read,codemode`。
 
 ## 查询目录与执行代码
 
@@ -29,7 +29,7 @@ rpi install rpi-codemode
 }
 ```
 
-可用 `tools.<名称>(参数)` 或 `tools.call(名称, 参数)` 调用工具，参数必须是 JSON 对象。名称含标点或与 `call`、`list`、`emit`、`result`、`release` 冲突时用 `tools.call`。`tools.list()` 返回当前目录的副本。`print` 和 `console` 写入有上限的日志。并发是否成立还取决于宿主对各子工具的调度和审批。
+可用 `tools.<名称>(参数)` 或 `tools.call(名称, 参数)` 调用工具，参数必须是 JSON 对象。名称含标点或与 `call`、`list`、`emit`、`result`、`release` 冲突时用 `tools.call`。`tools.list()` 返回当前目录的副本。`print` 和 `console.log/info/warn/error` 共用每个程序的日志额度：最多 256 条，UTF-8 文本总计不超过 64 KiB。超过任一上限都会使程序失败。请返回简短摘要，不要把完整的工具结果写入日志。并发是否成立还取决于宿主对各子工具的调度和审批。
 
 ## 返回结果
 

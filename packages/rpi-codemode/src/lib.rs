@@ -271,7 +271,25 @@ extern "C" fn destroy(handle: StepHandle) {
 fn schema() -> rpi_plugin_sdk::StableToolSchema {
     rpi_plugin_sdk::StableToolSchema {
         name: StbString::from_string("codemode".into()),
-        description: StbString::from_string("Execute a bounded JavaScript async body (with return) using the current invocation's tools, without another model turn or MCP. tools.name(args) / tools.call(name,args) return finalized tool results; Promise.all runs at most 8 active calls concurrently (128 total); batch larger sets yourself. print / console capture bounded logs. action=list pages the effective catalog. Fresh JS; RegExp literals/constructor and regex-backed string operations are unsupported (the pinned native regex engine cannot be interrupted). No direct filesystem/network/process. Business JSON property names are preserved losslessly (requires losslessValues:1); actual invocation credentials are never guest APIs. Calls retain host approvals and may have irreversible side effects; errors/cancellation never roll back or retry. tools.result(nativeResultOrErrorResult) selects exact native content/details/isError once, without tools.emit; tools.emit(resultOrContentArray, indices?) explicitly selects native output; returning a result with content also selects it (text/image only, 128 blocks / 1 MiB). Ordinary JSON stays summary data. Failures retain structured details through the native result envelope. Requires ToolProgram action 30 / protocol v1 with resultEnvelope:1, hostAccounting:1, parentProgress:1, losslessValues:1, resultReferences:1, contentAttachments:1. Results up to 1 MiB remain mutable guest objects; larger results (advertised JSON at most 32 MiB) are immutable lazy native receipts (inspection uses the same 32 MiB guest heap, not unlimited memory). Native retention is limited to 16 receipts and a shared 64 MiB invocation-tree storage quota; tools.result(receipt) forwards without materialization; tools.emit(receipt, indices?) selects native content without reads and mixes with inline output in order (128 parts/blocks, 32 MiB serialized content array; generated inline total stays 1 MiB); tools.release(receipt) frees retained storage and invalidates reading/forwarding. Use tools.call for a native tool named release.".into()),
+        description: StbString::from_string(concat!(
+            "Batch independent tool calls or filter large results in async JS. ",
+            "Use await tools.name(args) or await tools.call(name,args) with exact names from tools.list() or action=list. ",
+            "Use Promise.all for batches of up to 8. A ninth active call fails the program. ",
+            "128 calls per tree. Return compact JSON (1 MiB max). Top-level content selects native output. ",
+            "print and console share 256 entries and 64 KiB of UTF-8 text. ",
+            "Exceeding either limit fails the program. Fresh JS, 32 MiB heap. ",
+            "No RegExp, regex literals or implicit regex (match/search/matchAll). ",
+            "Plain string replace/split work. No direct filesystem/network/process. Host approvals apply. ",
+            "Errors/cancellation never roll back or retry calls. ",
+            "tools.result(r) forwards one exact native result (error.result for caught tool errors). ",
+            "Do not mix it with emit or returned content. ",
+            "tools.emit(r, indices?) forwards selected text/images alongside a summary. ",
+            "Results over 1 MiB are lazy read-only receipts (16 retained, 64 MiB per tree). ",
+            "Field access loads the whole receipt. Forward without reading. ",
+            "tools.release(r) frees unselected receipts. ",
+            "Native output up to 128 blocks/32 MiB, inline up to 1 MiB. ",
+            "Use tools.call for a tool named release.",
+        ).into()),
         parameters: StbString::from_string(json!({
             "type":"object", "x-rpi-execution-mode":"sequential", "x-rpi-result-envelope":1, "properties": {
                 "action":{"type":"string","enum":["list","execute"],"default":"execute","description":"execute (default) runs code; list pages the effective invocation catalog without running code. Follow nextOffset until null."},

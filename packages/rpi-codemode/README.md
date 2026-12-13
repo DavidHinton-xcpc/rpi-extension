@@ -23,10 +23,11 @@ cargo build --locked -p rpi-codemode --release
 rpi install rpi-codemode --path packages/rpi-codemode --force
 ```
 
-The companion native host must expose ToolProgram action **30**, protocol v1,
-with all **six capabilities set to the integer 1**.
-`resultEnvelope`, `hostAccounting`, `parentProgress`, `losslessValues`, and
-`resultReferences` and `contentAttachments`. The bridge authenticates with
+Protocol negotiation is a host/extension concern, not part of the model-facing
+tool description. The companion native host must expose ToolProgram action
+**30**, protocol v1, with all **six capabilities set to the integer 1**:
+`resultEnvelope`, `hostAccounting`, `parentProgress`, `losslessValues`,
+`resultReferences`, and `contentAttachments`. The bridge authenticates with
 host-injected, per-invocation `runtimeHandle` and `runtimeKey`.
 An older/missing/mismatched host fails before guest execution or list output.
 There is **no direct-call, subprocess or legacy-parser fallback**.
@@ -98,8 +99,10 @@ configuration uses the documented parameters.
   result with authoritative `isError`. The helper returns `undefined`.
 - `tools.release(nativeResult)` releases a large receipt. It is a native no-op
   for an authenticated small materialized result. It is not a host tool call.
-- `print`, `console.log/info/warn/error` capture bounded logs. Non-string values
-  serialize as JSON and can throw. Do not log whole large receipts.
+- `print`, `console.log/info/warn/error` share a budget of 256 entries and 64 KiB
+  of UTF-8 text per program. Exceeding either limit fails the program.
+  Non-string values serialize as JSON and can throw. Return compact summaries
+  instead of logging whole tool results.
 - Helpers/globals are frozen/nonreplaceable and capture bridge dependencies.
   No direct filesystem, network, process, require, timers, module loader or
   ambient host context is installed. Allowed native tools retain their authority.
