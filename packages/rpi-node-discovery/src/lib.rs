@@ -1,10 +1,15 @@
-//! Multicast DNS service discovery for nodes on the local network.
+//! Local mDNS service discovery and optional discovery for bound remote devices.
 //!
 //! mDNS is deliberately used as a locator only. A discovered service should
 //! still be fetched through `/.well-known/rpi-node` and authenticated before
 //! any operation is attempted.
 
 #![forbid(unsafe_code)]
+
+#[cfg(feature = "remote")]
+mod remote;
+#[cfg(feature = "remote")]
+pub use remote::{discover_bound, validate_contacts, RemoteMode, RemoteRoute, MAX_CONTACTS};
 
 use std::{collections::BTreeMap, future::Future, pin::Pin, time::Duration};
 

@@ -6,10 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "LAN discovery provider for rpi nodes, using multicast DNS"
+description = "LAN and bound remote endpoint discovery for rpi nodes"
 readme = "README.md"
 
+[features]
+remote = ["dep:url", "dep:serde"]
+
 [dependencies]
+serde = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
 mdns-sd = "0.21.7"
 rpi-node-core = { path = "../rpi-node-core", version = "0.1.2" }
 tokio = { workspace = true, features = ["sync", "time"] }

@@ -3309,7 +3309,9 @@ version = "0.1.2"
 dependencies = [
  "mdns-sd",
  "rpi-node-core",
+ "serde",
  "tokio",
+ "url",
 ]
 
 [[package]]

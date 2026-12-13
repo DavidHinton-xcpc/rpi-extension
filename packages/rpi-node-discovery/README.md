@@ -44,3 +44,12 @@ multicast loopback and checks that repeated discovery tracks both changes.
 cargo test --locked -p rpi-node-discovery
 cargo test --locked -p rpi-node-discovery -- --ignored
 ```
+
+## Bound remote discovery
+
+Enable `remote` for `discover_bound` and `validate_contacts`. Supply a
+directory obtained from the authenticated node and the selected binding ID.
+Only an exact match with a valid, ordered list of up to 16 distinct WSS/TCP/UDP
+contacts is returned. Remote results are private and carry no credentials.
+The node connection checks revocation and expiry before discovery, then
+handles dialing. This API neither advertises devices nor scans the internet.

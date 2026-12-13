@@ -53,6 +53,21 @@ jobs:
         run: cargo check --locked -p rpi-node-core -p rpi-node-discovery -p rpi-node -p rpi-mess -p rpi-a2a -p rpi-a2a-core -p rpi-httpcore
       - name: Strict node Clippy
         run: cargo clippy --locked -p rpi-node-core -p rpi-node-discovery -p rpi-node -p rpi-mess -p rpi-a2a -p rpi-a2a-core -p rpi-httpcore --no-deps -- -D warnings
+      - name: Test mobile network ABI
+        run: cargo test --locked -p rpi-node --no-default-features --features mobile
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        if: runner.os == 'Linux'
+      - name: Test pinned Dart connections against the mobile library
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p rpi-node --no-default-features --features mobile
+          export RPI_NODE_MOBILE_LIBRARY="$PWD/target/debug/librpi_node.so"
+          cd packages/rpi-node/dart
+          dart pub get
+          dart analyze
+          dart test
+      - name: Test bound remote discovery
+        run: cargo test --locked -p rpi-node-discovery --features remote
       - name: Test the EasyTier SDK adapter
         run: cargo test --locked -p rpi-node --features easy-tier
       - name: Check the EasyTier SDK adapter

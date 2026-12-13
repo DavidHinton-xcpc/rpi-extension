@@ -1,4 +1,5 @@
 //! Optional userspace mesh inside the rpi-node extension.
+use crate::connection::easytier::{host_config as instance_config, parse_peers};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -20,31 +21,49 @@ pub(super) struct Supervisor {
     sdk: std::sync::Arc<sdk::Library>,
     directory: tempfile::TempDir,
     relay: String,
+    peers: Vec<String>,
 }
 
 impl Supervisor {
     pub(super) fn configured() -> Result<Option<Self>, String> {
-        let relay = std::env::var("RPI_NODE_EASYTIER_RELAY")
-            .ok()
-            .or_else(|| option_env!("RPI_NODE_EASYTIER_RELAY").map(str::to_owned));
-        let Some(relay) = relay.filter(|value| !value.is_empty()) else {
-            return Ok(None);
+        let contacts = match std::env::var("RPI_NODE_EASYTIER_PEERS") {
+            Ok(value) => parse_peers(&value)?,
+            Err(std::env::VarError::NotPresent) => {
+                let relay = std::env::var("RPI_NODE_EASYTIER_RELAY")
+                    .ok()
+                    .or_else(|| option_env!("RPI_NODE_EASYTIER_RELAY").map(str::to_owned));
+                let Some(relay) = relay.filter(|value| !value.is_empty()) else {
+                    return Ok(None);
+                };
+                if relay.len() > 512 || relay.chars().any(char::is_control) {
+                    return Err("Invalid EasyTier relay address".into());
+                }
+                vec![relay]
+            }
+            Err(_) => return Err("Invalid EasyTier peers".into()),
         };
-        if relay.len() > 512 || relay.chars().any(char::is_control) {
-            return Err("Invalid EasyTier relay address".into());
-        }
+        let (relay, peers) = contacts.split_first().expect("non-empty peer list");
         let directory = control_directory().map_err(|error| error.to_string())?;
-        std::fs::write(directory.path().join("relay"), &relay)
-            .map_err(|error| error.to_string())?;
+        std::fs::write(directory.path().join("relay"), relay).map_err(|error| error.to_string())?;
         let sdk = sdk::Library::open(&library_path(directory.path())?)?;
         if sdk.supports_credentials() {
+            fs::write(
+                directory.path().join("peers.json"),
+                json!(contacts).to_string(),
+            )
+            .map_err(|e| e.to_string())?;
+            // An explicit capability lets newer hosts refuse older supervisors
+            // without changing the credential format used by existing clients.
+            fs::write(directory.path().join("isolation"), "app-tls-only-v1")
+                .map_err(|error| error.to_string())?;
             fs::write(directory.path().join("protocol"), PROTOCOL)
                 .map_err(|error| error.to_string())?;
         }
         Ok(Some(Self {
             sdk,
             directory,
-            relay,
+            relay: relay.clone(),
+            peers: peers.to_vec(),
         }))
     }
 
@@ -96,10 +115,12 @@ impl Supervisor {
                 }
                 let network = Network::load(&profile.storage)?;
                 let config = instance_config(
+                    "work-node",
                     &network.name,
                     &network.secret,
                     profile.port,
                     &self.relay,
+                    &self.peers,
                     Some(&profile.storage),
                 )?;
                 (config, Some((network, profile.port)))
@@ -253,7 +274,15 @@ impl LegacyProfile {
         {
             return Err("Invalid WorkrPi tunnel profile");
         }
-        instance_config(&self.network, &self.secret, self.port, relay, None)
+        instance_config(
+            "work-node",
+            &self.network,
+            &self.secret,
+            self.port,
+            relay,
+            &[],
+            None,
+        )
     }
 }
 
@@ -323,66 +352,27 @@ fn save_json(path: &Path, value: &impl Serialize) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn instance_config(
-    name: &str,
-    secret: &str,
-    port: u16,
-    relay: &str,
-    storage: Option<&Path>,
-) -> Result<CString, &'static str> {
-    if port == 0 {
-        return Err("Invalid EasyTier service port");
+#[test]
+fn peers_are_provider_neutral_and_ordered() {
+    let peers = [
+        "wss://one.example/signal",
+        "tcp://two.example:11010",
+        "udp://three.example:11010",
+        "wss://four.example",
+    ];
+    assert_eq!(parse_peers(&json!(peers).to_string()).unwrap(), peers);
+    for bad in [
+        json!([]),
+        json!(["tcp://host"]),
+        json!(["wss://first", "wss://FIRST/"]),
+        json!(["wss://user@host"]),
+        json!(["udp://host:0"]),
+        json!(["wss://host?secret=x"]),
+        json!([{"mode":"p2p","url":"wss://host"}]),
+        json!(["ws://host"]),
+    ] {
+        assert!(parse_peers(&bad.to_string()).is_err());
     }
-    let quote = |value: &str| serde_json::to_string(value).map_err(|_| "Invalid EasyTier string");
-    let (credential_file, secure_mode) = if let Some(storage) = storage {
-        let path = storage.join("credentials.json");
-        let path = quote(path.to_str().ok_or("Invalid EasyTier credentials path")?)?;
-        (
-            format!("credential_file = {path}\n"),
-            "[secure_mode]\nenabled = true\n",
-        )
-    } else {
-        (String::new(), "")
-    };
-    let relay = quote(relay)?;
-    let name = quote(name)?;
-    let secret = quote(secret)?;
-    let config = format!(
-        r#"instance_name = "work-node"
-ipv4 = "10.201.17.2"
-listeners = []
-{credential_file}
-[network_identity]
-network_name = {name}
-network_secret = {secret}
-
-{secure_mode}
-[flags]
-no_tun = true
-encryption_algorithm = "aes-gcm"
-enable_ipv6 = false
-disable_kcp_input = true
-disable_quic_input = true
-
-[[peer]]
-uri = {relay}
-
-[[acl.acl_v1.chains]]
-name = "workrpi_tls"
-chain_type = 1
-enabled = true
-default_action = 2
-
-[[acl.acl_v1.chains.rules]]
-name = "allow_workrpi_app"
-priority = 1000
-protocol = 1
-ports = ["{port}"]
-action = 1
-enabled = true
-"#,
-    );
-    CString::new(config).map_err(|_| "Invalid EasyTier configuration")
 }
 
 fn library_path(directory: &Path) -> Result<PathBuf, String> {
@@ -493,20 +483,39 @@ mod tests {
         assert_eq!(network.name, restored.name);
         assert_eq!(network.secret, restored.secret);
         let config = instance_config(
+            "work-node",
             &network.name,
             &network.secret,
             profile.port,
             "tcp://127.0.0.1:11010",
+            &[
+                "wss://signal.example".into(),
+                "udp://relay.example:1234".into(),
+            ],
             Some(&profile.storage),
         )
         .unwrap();
         let config = config.to_str().unwrap();
         assert!(config.contains("[secure_mode]\nenabled = true"));
         assert!(config.contains("credential_file = "));
+        assert_eq!(config.matches("[[peer]]").count(), 3);
+        assert!(
+            config.contains("wss://signal.example") && config.contains("udp://relay.example:1234")
+        );
         assert!(config.contains("no_tun = true"));
         assert!(config.contains("listeners = []"));
-        assert!(config.contains("default_action = 2"));
-        assert!(config.contains("ports = [\"13033\"]"));
+        assert!(config.contains("disable_relay_data = true"));
+        let chains: Vec<_> = config.split("[[acl.acl_v1.chains]]").skip(1).collect();
+        assert_eq!(chains.len(), 2);
+        for chain in &chains {
+            assert!(chain.contains("enabled = true\ndefault_action = 2"));
+        }
+        assert!(chains[0].contains("chain_type = 1"));
+        assert!(chains[0].contains("protocol = 1\ndestination_ips = [\"10.201.17.2/32\"]"));
+        assert!(chains[0].contains("ports = [\"13033\"]"));
+        assert!(chains[1].contains("chain_type = 3"));
+        assert!(!chains[1].contains("rules"));
+        assert_eq!(config.matches("[[acl.acl_v1.chains.rules]]").count(), 1);
     }
 
     #[test]
@@ -533,6 +542,8 @@ mod tests {
         assert!(!text.contains("secure_mode"));
         assert!(!text.contains("credential_file"));
         assert!(text.contains("no_tun = true"));
+        assert!(text.contains("disable_relay_data = true"));
+        assert!(text.contains("chain_type = 3\nenabled = true\ndefault_action = 2"));
         assert!(text.contains("listeners = []"));
         assert!(text.contains("default_action = 2"));
         assert!(text.contains("ports = [\"13033\"]"));

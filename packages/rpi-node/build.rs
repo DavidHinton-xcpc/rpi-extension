@@ -1,6 +1,9 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    if env::var_os("CARGO_FEATURE_EASY_TIER").is_none() {
+        return;
+    }
     println!("cargo:rerun-if-env-changed=RPI_NODE_BUILTIN_EASYTIER");
     let output =
         PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR")).join("easytier-ffi.bin");

@@ -5,6 +5,10 @@
 //! integrations; HTTP routing remains in `rpi-httpcore`.
 #![deny(unsafe_code)]
 
+/// Shared connection lifecycle, routing, binding and isolation.
+#[cfg(any(feature = "mobile", feature = "easy-tier"))]
+pub mod connection;
+
 #[cfg(feature = "plugin")]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 mod plugin;

@@ -18,3 +18,7 @@ cargo test --locked -p rpi-node-discovery -- --ignored
 第二条命令包含 IPv4 多播回环验证。
 
 [Rust 用法示例](../rpi-node/README.md#lan-discovery-for-rust-callers) · [实现](src/lib.rs)
+
+## 绑定设备的外网发现
+
+启用 `remote` 后，通过 `discover_bound` 解析已认证节点返回的入口列表。仅接受当前绑定 ID 和最多 16 个不同的 WSS、TCP 或 UDP 地址。列表不含密钥，不在局域网广播。`rpi-node` 负责核对撤销状态和有效期，以及实际连接。外网发现仅用于已绑定设备。

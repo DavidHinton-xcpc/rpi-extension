@@ -126,11 +126,33 @@ host to check flag handling, readiness, stable identity and EOF shutdown. On
 Unix it also uses a fixture executable to exercise service handoff, readiness
 relay and cleanup. [Rust tests](src/lib.rs) · [Native smoke](tests/native_smoke.py)
 
+## Mobile client
+
+Build `rpi-node` with `--no-default-features --features mobile` to export
+`rpi_node_mobile_v1` without the desktop plugin. The [Dart bindings](dart/README.md)
+use this ABI for bound discovery, route scheduling and isolated forwarding.
+`rpi-node-discovery` resolves private endpoint updates by binding ID. Device
+credentials remain in `rpi-node` and the embedding application's secure store.
+
 ## EasyTier forwarding
 
 Build with `--features easy-tier` and opt in with `rpi --node=service --node-easytier`
-or `RPI_NODE_EASYTIER=1`. Set `RPI_NODE_EASYTIER_RELAY` at build or run time (for
-example, `tcp://relay.example:11010`). With no relay, the service uses its LAN path.
+or `RPI_NODE_EASYTIER=1`. Set `RPI_NODE_EASYTIER_PEERS` at runtime to a JSON
+array of 1 to 16 distinct Secure Mode addresses. For example, a deployment can
+supply `["wss://one.example/mesh","tcp://two.example:11010"]`. The extension
+joins the contacts in one private network and records the accepted list in
+`peers.json` in its private control directory. The application supplies ordered endpoints and
+permitted modes, authenticates devices and distributes configuration updates.
+
+The [rpi-node connection module](dart/README.md) builds isolated host and
+client configurations. Its Dart SDK dials direct first and uses the shared Rust
+schedule to try P2P, relay or automatic transports within one budget. Reconnects
+prefer the last verified endpoint and mode if still configured. A TLS pin
+mismatch ends the dial. No provider domain is compiled into this library.
+
+The array takes precedence over the legacy `RPI_NODE_EASYTIER_RELAY` build or
+runtime setting. An invalid array disables the tunnel. Without either setting,
+the service uses its LAN path. Legacy profiles use the first contact only.
 
 Set `RPI_NODE_BUILTIN_EASYTIER` at build time to embed the SDK, or set
 `RPI_NODE_EASYTIER_LIBRARY` to an absolute path to load a local replacement.
@@ -139,6 +161,12 @@ sharing or exiting the host stops the instance. The SDK stays loaded until proce
 exit so its background tasks can finish safely. On Windows the bundled DLL is
 cached alongside the node identity, outside the temporary control directory. The
 Windows SDK uses TCP and UDP without requiring a packet capture driver.
+
+The node permits only TCP to its App TLS endpoint and disables peer data relay
+and subnet forwarding. Credential-capable builds write `app-tls-only-v1` to the
+private control directory's `isolation` file. Update every Android client to
+reject unsolicited inbound connections and restrict outbound traffic to the
+paired desktop's App TLS endpoint.
 
 WorkrPi can issue a separate EasyTier credential for each authorized Android device.
 Use a relay with EasyTier secure mode enabled. WorkrPi can revoke an individual
