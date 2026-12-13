@@ -2667,10 +2667,23 @@ export default function App() {
     attachments.length === 0 &&
     ((interrupted && supported.has("resume_pending")) ||
       (failedRun && supported.has("prompt")));
-  const pendingComposerAction = stopping ? "stop" : composerActionPending;
   const localSlash =
     attachments.length === 0 &&
     LOCAL_SLASH_COMMANDS.has(draft.trim().split(/\s+/, 1)[0]);
+  // One source of truth for the button's `disabled` prop and its visual state.
+  // The old inline expression let a restored draft be accepted by `submit()`
+  // while the icon stayed grey during session hydration. Rendering the ready
+  // state from this same condition keeps feedback and the click handler aligned.
+  const composerReady =
+    !stopping &&
+    (localSlash ||
+      (liveReady && (!runtimeRestorePending || composerStopping))) &&
+    (Boolean(composerAbort) ||
+      (Boolean(sessionId) &&
+        (composerContinue || composerDraftReady) &&
+        !sending &&
+        !uploading));
+  const pendingComposerAction = stopping ? "stop" : composerActionPending;
   const t = useCallback(
     (key: MessageKey, values?: Record<string, string | number>) =>
       translate(language, key, values),
@@ -8539,6 +8552,7 @@ export default function App() {
                 <textarea
                   ref={composerInputRef}
                   value={draft}
+                  data-send-ready={composerReady ? "true" : "false"}
                   readOnly={Boolean(visiblePreview)}
                   onPaste={(event) => {
                     if (visiblePreview || !sessionId || !projectId) return;
@@ -8711,20 +8725,7 @@ export default function App() {
                       className={`send-button${pendingComposerAction === "stop" || (!pendingComposerAction && composerStopping) ? " composer-action-stop" : pendingComposerAction === "continue" || (!pendingComposerAction && composerContinue) ? " composer-action-continue" : ""}${pendingComposerAction ? " composer-action-pending" : ""}`}
                       aria-label={composerActionLabel}
                       title={composerActionLabel}
-                      disabled={
-                        stopping ||
-                        (!localSlash &&
-                          (!liveReady ||
-                            (runtimeRestorePending && !composerStopping))) ||
-                        (!composerAbort &&
-                          ((!composerContinue &&
-                            !composerRunningSend &&
-                            !draft.trim() &&
-                            attachments.length === 0) ||
-                            !sessionId ||
-                            sending ||
-                            uploading))
-                      }
+                      disabled={!composerReady}
                       onClick={
                         composerStopping
                           ? () => void abort()

@@ -8,7 +8,13 @@ const capabilities = {
   protocol: "rpi",
   version: "9.9.9",
   piCompatibilityTarget: "1.2.0",
-  supportedCommands: ["get_state", "get_messages", "prompt"],
+  supportedCommands: [
+    "get_state",
+    "get_messages",
+    "prompt",
+    "set_model",
+    "set_thinking_level",
+  ],
   supportedActions: ["projects", "create_project"],
   parityComplete: false,
 };
@@ -95,7 +101,10 @@ async function mockHost(page: Page) {
       const body = route.request().postDataJSON() as { type?: string };
       if (body.type === "get_state")
         return route.fulfill({
-          json: response({ modelId: "m", provider: "p" }, body.type),
+          json: response(
+            { modelId: "remembered", provider: "remembered" },
+            body.type,
+          ),
         });
       if (body.type === "get_history")
         return route.fulfill({
@@ -129,6 +138,13 @@ function focusVisibleCount(page: Page) {
   return page.evaluate(
     () => document.querySelectorAll(":focus-visible").length,
   );
+}
+
+function sendButtonStyle(page: Page) {
+  return page.locator(".composer-controls .send-button").evaluate((button) => {
+    const style = getComputedStyle(button);
+    return { background: style.backgroundColor, disabled: button.disabled };
+  });
 }
 
 test("mobile taps on transcript rows do not create text selections", async ({
@@ -199,4 +215,46 @@ test("mobile taps leave no focus highlight on rows", async ({ page }) => {
   await page.keyboard.press("Tab");
   expect(await focusedControl(page)).not.toBeNull();
   expect(await focusVisibleCount(page)).toBe(1);
+});
+
+test("a restored draft turns the send button ready as soon as it is enabled", async ({
+  page,
+}) => {
+  await page.addInitScript((id) => {
+    localStorage.setItem("rpi-web-language", "en");
+    localStorage.setItem(
+      `rpi-web-session-runtime:${location.origin}:${id}`,
+      JSON.stringify({
+        provider: "remembered",
+        modelId: "remembered",
+        thinkingLevel: "high",
+      }),
+    );
+    localStorage.setItem(
+      "rpi-session-drafts",
+      JSON.stringify({ [id]: "改动后pr" }),
+    );
+  }, sessionId);
+  await page.route(`**/api/v1/sessions/${sessionId}/commands`, async (route) => {
+    const body = route.request().postDataJSON() as { type?: string };
+    if (body.type === "set_model" || body.type === "set_thinking_level") {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return route.fallback();
+  });
+  await mockHost(page);
+  await page.goto(`/?session=${sessionId}`);
+
+  const composer = page.locator(".composer textarea");
+  const send = page.locator(".composer-controls .send-button");
+  await expect(composer).toHaveValue("改动后pr");
+  await expect(send).toBeDisabled();
+  const idle = await sendButtonStyle(page);
+  await expect(send).toBeEnabled();
+  const ready = await sendButtonStyle(page);
+  expect(ready.background).not.toBe(idle.background);
+  expect(ready.disabled).toBe(false);
+
+  await send.tap();
+  await expect(composer).toHaveValue("");
 });
