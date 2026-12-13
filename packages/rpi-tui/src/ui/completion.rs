@@ -1,5 +1,5 @@
 use super::{editor_draft, safe_text};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rpi_tui::{Component, Container, Editor};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -10,6 +10,23 @@ struct Candidate {
     description: String,
     space: bool,
     directory: bool,
+    matches_token: bool,
+}
+
+// The first frame owns the full replacement span and the safe implicit
+// matches. The second supplies the native display order for this prefix.
+pub(crate) fn merge_path_candidates(frame: &mut Value, mut prefix: Value) {
+    if prefix["path"] != true || prefix["start"] != frame["start"] {
+        return;
+    }
+    let (Some(whole), Some(items)) = (frame["items"].as_array(), prefix["items"].as_array_mut())
+    else {
+        return;
+    };
+    for item in items.iter_mut().filter(|v| v.is_object()) {
+        item["matchesToken"] = Value::Bool(whole.iter().any(|row| row["text"] == item["text"]));
+    }
+    frame["items"] = prefix["items"].take();
 }
 
 struct PopupRow(String);
@@ -75,6 +92,15 @@ impl Completion {
     }
 
     pub fn show(&self, draft: (String, usize), reply: &Value) {
+        self.prepare(draft, reply);
+        if let Some(menu) = self.menu.lock().unwrap().as_ref() {
+            self.paint(menu);
+        }
+    }
+
+    // Key-driven lookups may be consumed immediately. Do not resize the
+    // dock to show a menu between the lookup and the accepting key.
+    pub fn prepare(&self, draft: (String, usize), reply: &Value) {
         let mut slot = self.menu.lock().unwrap();
         let previous = slot.take();
         let Some(start) = reply["start"].as_u64().and_then(|n| n.try_into().ok()) else {
@@ -106,6 +132,7 @@ impl Completion {
                     description: single_line(item["description"].as_str().unwrap_or_default()),
                     space: item["space"] == true && item["directory"] != true,
                     directory: item["directory"] == true,
+                    matches_token: item["matchesToken"] != false,
                 })
             })
             .collect();
@@ -127,7 +154,6 @@ impl Completion {
             selected,
             navigated: same.is_some_and(|old| old.navigated),
         };
-        self.paint(&menu);
         *slot = Some(menu);
     }
 
@@ -163,39 +189,87 @@ impl Completion {
         self.slot.replace_children(rows);
     }
 
+    fn navigation(key: &KeyEvent) -> Option<isize> {
+        match (key.code, key.modifiers) {
+            (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::ALT) => Some(-1),
+            (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::ALT) => {
+                Some(1)
+            }
+            _ => None,
+        }
+    }
+
+    // A single input burst may contain both the prefix and the key that
+    // accepts it, before the periodic editor publication paints a popup.
+    pub fn needs_lookup(&self, key: &KeyEvent, editor: &Editor) -> bool {
+        let enter = key.modifiers.is_empty()
+            && matches!(key.code, KeyCode::Enter | KeyCode::Char('\r' | '\n'));
+        if !enter && Self::navigation(key).is_none() {
+            return false;
+        }
+        let draft = editor_draft(editor);
+        let Some(prefix) = draft.0.get(..draft.1) else {
+            return false;
+        };
+        (prefix.starts_with('/') || prefix.contains('@'))
+            && draft.0.len() <= 65_536
+            && !self
+                .menu
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|m| m.draft == draft)
+    }
+
     pub fn key(&self, key: &KeyEvent, editor: &Editor) -> bool {
         let mut slot = self.menu.lock().unwrap();
         let Some(menu) = slot.as_mut() else {
             return false;
         };
-        if editor_draft(editor) != menu.draft || !key.modifiers.is_empty() {
+        let direction = Self::navigation(key);
+        if editor_draft(editor) != menu.draft || (!key.modifiers.is_empty() && direction.is_none())
+        {
             *slot = None;
             self.slot.clear();
             return false;
         }
-        match key.code {
-            KeyCode::Up | KeyCode::Down => {
-                let count = menu.items.len();
-                menu.selected = (menu.selected
-                    + if key.code == KeyCode::Up {
-                        count - 1
-                    } else {
-                        1
-                    })
-                    % count;
-                menu.navigated = true;
-                self.paint(menu);
-                true
+        let before = &menu.draft.0[..menu.start];
+        let path = menu.path && (before.ends_with('@') || before.ends_with("@\""));
+        let slash = !menu.path
+            && menu.start == 0
+            && menu.draft.0.starts_with('/')
+            && !menu.draft.0[..menu.draft.1].contains(char::is_whitespace);
+        let argument = !menu.path
+            && menu.draft.0.starts_with('/')
+            && menu.draft.0.find(char::is_whitespace) == Some(menu.start)
+            && menu.draft.1 > menu.start;
+        if let Some(delta) = direction {
+            if !(path || slash || argument) {
+                return false;
             }
+            menu.selected = menu
+                .selected
+                .saturating_add_signed(delta)
+                .min(menu.items.len() - 1);
+            menu.navigated = true;
+            self.paint(menu);
+            return true;
+        }
+        match key.code {
             KeyCode::Tab | KeyCode::Enter | KeyCode::Char('\r' | '\n') => {
                 let enter = key.code != KeyCode::Tab;
-                let slash = menu.start == 0 && menu.draft.0.starts_with('/');
-                let argument = menu.draft.0.starts_with('/')
-                    && menu.draft.0.find(char::is_whitespace) == Some(menu.start)
-                    && menu.draft.1 > menu.start;
-                let path = menu.path
-                    && (menu.draft.0[..menu.start].ends_with('@')
-                        || menu.draft.0[..menu.start].ends_with("@\""));
+                if menu.path
+                    && !menu.items[menu.selected].matches_token
+                    && !(enter && menu.navigated)
+                {
+                    if !enter {
+                        self.paint(menu);
+                        return true;
+                    }
+                    *slot = None;
+                    self.slot.clear();
+                    return false;
+                }
                 // Tab can replace the token using its prefix. An implicit Enter
                 // must still match the whole typed command before it can run it.
                 let matches_typed_command = !menu.command_name
@@ -225,15 +299,37 @@ impl Completion {
                     ..
                 } = &menu.items[menu.selected];
                 let mut insert = text.clone();
-                if argument && *add_space {
+                // Tab can insert a first argument at the end of the
+                // command, before a space or an argument span exists.
+                if !menu.path
+                    && *add_space
+                    && !*directory
+                    && !before.is_empty()
+                    && !before.ends_with(char::is_whitespace)
+                {
                     insert.insert(0, ' ');
                 }
-                if *add_space && !draft[menu.end..].starts_with(char::is_whitespace) {
-                    insert.push(' ');
+                let suffix = &draft[menu.end..];
+                let mut cursor =
+                    menu.start + insert.len() - usize::from(*directory && insert.ends_with('"'));
+                // The native path provider returns a closing quote. Reuse a
+                // quote already in the draft, keeping directories editable.
+                if menu.path && insert.ends_with('"') && suffix.starts_with('"') {
+                    insert.pop();
+                }
+                if *add_space {
+                    if menu.path && !suffix.is_empty() {
+                        // Move past an existing separator instead of adding
+                        // a gap before the following text or punctuation.
+                        if !suffix.starts_with('"') && suffix.is_char_boundary(1) {
+                            cursor += 1;
+                        }
+                    } else if !suffix.starts_with(char::is_whitespace) {
+                        insert.push(' ');
+                        cursor += 1;
+                    }
                 }
                 draft.replace_range(menu.start..menu.end, &insert);
-                let cursor =
-                    menu.start + insert.len() - usize::from(*directory && insert.ends_with('"'));
                 let prefix = &draft[..cursor];
                 let row = prefix.bytes().filter(|b| *b == b'\n').count();
                 let col = prefix.rsplit('\n').next().unwrap_or_default().len();
@@ -269,8 +365,95 @@ impl Completion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
     use serde_json::json;
+
+    #[test]
+    fn lookup_only_defers_uncached_explicit_completion_keys() {
+        let popup = Completion::new(5);
+        let editor = Editor::simple();
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let next = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT);
+        for text in ["ordinary prompt", "/mod", "看下 @中文"] {
+            editor.set_text(text);
+            editor.set_cursor(0, text.len());
+            assert_eq!(
+                popup.needs_lookup(&enter, &editor),
+                text != "ordinary prompt"
+            );
+            assert_eq!(
+                popup.needs_lookup(&next, &editor),
+                text != "ordinary prompt"
+            );
+            assert!(!popup.needs_lookup(&KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT), &editor));
+        }
+        let draft = editor_draft(&editor);
+        popup.prepare(
+            draft.clone(),
+            &json!({"start":"看下 @".len(),"end":draft.1,
+            "path":true,"items":[{"text":"中文示例.md"}]}),
+        );
+        assert!(popup.slot.render(80).is_empty());
+        assert!(!popup.needs_lookup(&enter, &editor));
+        assert!(popup.key(&enter, &editor));
+        assert_eq!(editor.get_text(), "看下 @中文示例.md");
+    }
+
+    #[test]
+    fn mid_path_navigation_can_override_a_suffix_but_tab_cannot() {
+        let editor = Editor::simple();
+        let menu = Completion::new(5);
+        let text = "查 @中文x keep";
+        let draft = (text.to_owned(), "查 @中文".len());
+        editor.set_text(text);
+        editor.set_cursor(0, draft.1);
+        let mut frame = json!({"path":true, "start":"查 @".len(), "end":draft.1+1,
+                               "items":[{"text":"中文x.md"}]});
+        let prefix = json!({"path":true, "start":"查 @".len(), "end":draft.1,
+                            "items":[{"text":"中文x.md"},{"text":"中文示例.md"}]});
+        merge_path_candidates(&mut frame, prefix);
+        menu.show(draft.clone(), &frame);
+        let key = |code| menu.key(&KeyEvent::new(code, KeyModifiers::NONE), &editor);
+        assert!(key(KeyCode::Down));
+        assert!(key(KeyCode::Tab));
+        assert_eq!(editor_draft(&editor), draft);
+        assert!(key(KeyCode::Enter));
+        assert_eq!(editor.get_text(), "查 @中文示例.md keep");
+
+        editor.set_text(text);
+        editor.set_cursor(0, draft.1);
+        menu.show(draft, &frame);
+        assert!(key(KeyCode::Tab));
+        assert_eq!(editor.get_text(), "查 @中文x.md keep");
+    }
+
+    #[test]
+    fn path_completion_keeps_closing_quotes_and_text_after_the_token() {
+        let editor = Editor::simple();
+        let menu = Completion::new(5);
+        for (left, suffix, item, expected, cursor) in [
+            (
+                r#"@"xy"#,
+                "\" keep",
+                "xyz.txt\"",
+                "@\"xyz.txt\" keep",
+                "@\"xyz.txt\"",
+            ),
+            ("@xy", " keep", "xyz.txt", "@xyz.txt keep", "@xyz.txt "),
+            ("@xy", "）后文", "xyz.txt", "@xyz.txt）后文", "@xyz.txt"),
+        ] {
+            editor.set_text(&format!("{left}{suffix}"));
+            editor.set_cursor(0, left.len());
+            menu.show(
+                editor_draft(&editor),
+                &json!({
+                    "path":true, "start":left.len()-2, "end":left.len(),
+                    "items":[{"text":item, "space":true}]
+                }),
+            );
+            assert!(menu.key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &editor));
+            assert_eq!(editor_draft(&editor), (expected.to_string(), cursor.len()));
+        }
+    }
 
     #[test]
     fn narrowing_results_stays_anchored_until_closed() {
@@ -314,6 +497,24 @@ mod tests {
         assert_eq!(draft.1, draft.0.len());
         assert!(completion.just_completed(&draft));
         assert!(!completion.just_completed(&draft));
+    }
+
+    #[test]
+    fn tab_separates_the_first_argument_at_a_command_boundary() {
+        let editor = Editor::simple();
+        let completion = Completion::new(5);
+        let reply = json!({
+            "start": 4, "end": 4, "items": [{"text":"apmprod@h", "space":true}]
+        });
+        editor.set_text("/msg");
+        editor.set_cursor(0, 4);
+        completion.show(editor_draft(&editor), &reply);
+        assert!(!completion.key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &editor));
+        assert_eq!(editor.get_text(), "/msg");
+        completion.show(editor_draft(&editor), &reply);
+        assert!(completion.key(&KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &editor));
+        let expected = "/msg apmprod@h ";
+        assert_eq!(editor_draft(&editor), (expected.to_owned(), expected.len()));
     }
 
     #[test]

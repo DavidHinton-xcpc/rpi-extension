@@ -305,7 +305,7 @@ impl ResourceBrowser {
             lines.push(format!("  • {}", item.summary(Group::Skills)));
         }
         if page.next_offset.is_some() {
-            lines.push("  … /context skills".into());
+            lines.push("  … /context browse skills".into());
         }
         lines.push("  Invoke with: /skill:<name> [instructions]".into());
         lines.push("  Compatibility: /skills <name> [instructions]".into());
@@ -337,7 +337,7 @@ impl ResourceBrowser {
                 lines.push(format!("    • {}", item.summary(group)));
             }
             if page.next_offset.is_some() {
-                lines.push(format!("    … /context {}", group.wire()));
+                lines.push(format!("    … /context browse {}", group.wire()));
             }
         }
         lines.push(

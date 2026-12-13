@@ -82,6 +82,12 @@ impl Session {
         };
         if let (Some(provider), Some(id)) = (from["provider"].as_str(), model(&from)) {
             if to["provider"] != provider || model(&to).as_ref() != Some(&id) {
+                if target.supports("get_available_models") {
+                    let catalog = target
+                        .command(json!({"type":"get_available_models"}))
+                        .await?;
+                    check_model_route(&catalog, provider, &id)?;
+                }
                 target
                     .command(json!({"type":"set_model","provider":provider,"modelId":id}))
                     .await?;
@@ -147,11 +153,23 @@ impl Session {
         }
     }
 
+    pub(crate) fn prompt_images(&self) -> rpi_extcore::prompt::PromptImages {
+        match self {
+            Self::Local { host, .. } => {
+                rpi_extcore::prompt::PromptImages::from_ready(&host.ready())
+            }
+            Self::Remote(_) => Default::default(),
+        }
+    }
+
     pub async fn submit_prompt(
         &self,
         mut request: Value,
         delivery: Option<&str>,
     ) -> Result<Value, String> {
+        if request.get("contentBlocks").is_some() {
+            crate::attachment::adapt_prompt(&mut request, self.prompt_images())?;
+        }
         if let Some(delivery) = delivery {
             if let Self::Local { host, .. } = self {
                 if host.ready()["semantics"]["promptStreamingBehavior"] != "v1" {
@@ -304,6 +322,32 @@ fn tool_override<'a>(source: &'a Value, target: &Value) -> Option<&'a [Value]> {
     .then_some(tools)
 }
 
+// Older RPC hosts silently pick the first case-insensitive match, even
+// when the caller supplied an exact provider. Never send them a collision.
+pub(crate) fn check_model_route(data: &Value, provider: &str, id: &str) -> Result<(), String> {
+    if data["exactProviderMatch"] == true {
+        return Ok(());
+    }
+    let mut matches = data["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| {
+            model["provider"]
+                .as_str()
+                .is_some_and(|p| p.eq_ignore_ascii_case(provider))
+                && model["id"]
+                    .as_str()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(id))
+        });
+    if matches.nth(1).is_some() {
+        return Err(format!(
+            "This host cannot distinguish multiple matches for {provider}/{id}."
+        ));
+    }
+    Ok(())
+}
+
 // Older local hosts report only the raw override. Expand an empty override
 // only when the host explicitly advertises legacy tool-selection semantics.
 fn apply_legacy_tool_policy(data: &mut Value, policy: &Value) {
@@ -319,6 +363,19 @@ fn apply_legacy_tool_policy(data: &mut Value, policy: &Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_model_routes_reject_case_collisions() {
+        let mut data = json!({"models":[
+            {"provider":"First","id":"one"},
+            {"provider":"first","id":"ONE"},
+            {"provider":"other","id":"one"}
+        ]});
+        assert!(check_model_route(&data, "first", "ONE").is_err());
+        assert!(check_model_route(&data, "other", "one").is_ok());
+        data["exactProviderMatch"] = json!(true);
+        assert!(check_model_route(&data, "first", "ONE").is_ok());
+    }
+
     #[test]
     fn only_transfer_explicit_editable_tool_overrides() {
         let source = json!({"toolsEditable":true,"activeTools":["read"]});

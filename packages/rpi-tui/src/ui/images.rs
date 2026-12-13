@@ -3,23 +3,34 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::attachment;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rpi_extcore::prompt::{
-    PromptBlock, PromptContent, MAX_IMAGES, MAX_IMAGE_BASE64_BYTES, MAX_IMAGE_BYTES,
+    PromptBlock, PromptImages, MAX_IMAGES, MAX_IMAGE_BASE64_BYTES, MAX_IMAGE_BYTES,
     MAX_TOTAL_IMAGE_BYTES,
 };
 use rpi_tui::{get_capabilities, Component, Image, ImageOptions, ImageProtocol, Text};
 use serde_json::{json, Value};
 
 const MAX_PATH_PASTE_BYTES: usize = 16 * 1024;
+const MAX_TOTAL_PIXELS: u64 = MAX_IMAGES as u64 * 4_000_000;
+const PIXEL_LIMIT: &str = "Images exceed 16 million pixels per prompt";
 
 #[derive(Default)]
 pub(super) struct StagedImages {
+    pub(super) policy: PromptImages,
     images: Vec<PromptBlock>,
     bytes: usize,
+    pixels: u64,
 }
 
 impl StagedImages {
+    pub(super) fn clear(&mut self) {
+        self.images.clear();
+        self.bytes = 0;
+        self.pixels = 0;
+    }
+
     pub(super) fn len(&self) -> usize {
         self.images.len()
     }
@@ -32,36 +43,60 @@ impl StagedImages {
         if paths.is_empty() {
             return None;
         }
-        Some(self.stage_paths(&paths))
+        match self.stage_paths(&paths) {
+            // A malformed or oversized first image must not hide a later
+            // text file. On error, inspect signatures only (no body decode).
+            Err(_)
+                if paths.len() > 1 && paths.iter().any(|p| matches!(open_image(p), Ok(None))) =>
+            {
+                None
+            }
+            result => result.transpose(),
+        }
     }
 
-    fn stage_paths(&mut self, paths: &[(PathBuf, &'static str)]) -> Result<(), String> {
-        if self.len() + paths.len() > MAX_IMAGES {
-            return Err(format!("Attach up to {MAX_IMAGES} images per prompt"));
-        }
+    // Do not partially stage a mixed paste. Text (including the name of
+    // an ordinary local file) should still reach the editor unchanged.
+    fn stage_paths(&mut self, paths: &[PathBuf]) -> Result<Option<()>, String> {
         let mut blocks = Vec::new();
         let mut bytes = self.bytes;
-        for (path, mime) in paths {
-            let data = read_image(path, MAX_IMAGE_BYTES.min(MAX_TOTAL_IMAGE_BYTES - bytes))?;
-            if !dimensions_fit(&data, mime, 2000, 4_000_000) {
-                return Err("Attach a PNG or JPEG image up to 2000 × 2000 pixels".into());
+        let mut pixels = self.pixels;
+        for path in paths {
+            let capacity = MAX_IMAGE_BYTES.min(MAX_TOTAL_IMAGE_BYTES - bytes);
+            let Some((data, mime)) = read_image(path, capacity, self.policy)? else {
+                return Ok(None);
+            };
+            if self.len() + blocks.len() >= self.policy.limit() {
+                return Err(format!(
+                    "Attach up to {} images per prompt",
+                    self.policy.limit()
+                ));
+            }
+            pixels += image_pixels(&data, mime, 2000, 4_000_000)
+                .ok_or("Attach an image up to 2000 × 2000 pixels")?;
+            if pixels > MAX_TOTAL_PIXELS {
+                return Err(PIXEL_LIMIT.into());
             }
             bytes += data.len();
             blocks.push(PromptBlock::Image {
                 data: STANDARD.encode(data),
-                mime_type: (*mime).into(),
+                mime_type: mime.into(),
             });
         }
-        PromptContent::new(blocks.clone())?;
+        self.policy.validate(&blocks)?;
         self.images.extend(blocks);
         self.bytes = bytes;
-        Ok(())
+        self.pixels = pixels;
+        Ok(Some(()))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn stage_bitmap(&mut self, bitmap: arboard::ImageData<'_>) -> Result<(), String> {
-        if self.len() >= MAX_IMAGES {
-            return Err(format!("Attach up to {MAX_IMAGES} images per prompt"));
+        if self.len() >= self.policy.limit() {
+            return Err(format!(
+                "Attach up to {} images per prompt",
+                self.policy.limit()
+            ));
         }
         let (width, height) = (bitmap.width, bitmap.height);
         if width == 0
@@ -71,6 +106,10 @@ impl StagedImages {
             || bitmap.bytes.len() != width * height * 4
         {
             return Err("Clipboard images must be at most 2000 × 2000 pixels".into());
+        }
+        let pixels = self.pixels + (width * height) as u64;
+        if pixels > MAX_TOTAL_PIXELS {
+            return Err(PIXEL_LIMIT.into());
         }
         let mut png = Vec::new();
         {
@@ -85,6 +124,7 @@ impl StagedImages {
         if png.len() > MAX_IMAGE_BYTES || png.len() > MAX_TOTAL_IMAGE_BYTES - self.bytes {
             return Err("Clipboard image exceeds the native RPC image byte limit".into());
         }
+        self.pixels = pixels;
         self.bytes += png.len();
         self.images.push(PromptBlock::Image {
             data: STANDARD.encode(&png),
@@ -96,6 +136,10 @@ impl StagedImages {
     pub(super) fn from_reclaimed(images: &[Value]) -> Result<Self, String> {
         let mut blocks = Vec::new();
         let mut bytes = 0;
+        let mut pixels = 0;
+        if images.len() > PromptImages::DRAFT.limit() {
+            return Err("Too many reclaimed images".into());
+        }
         for image in images {
             let data = image["data"]
                 .as_str()
@@ -103,21 +147,34 @@ impl StagedImages {
             let mime_type = image["mediaType"]
                 .as_str()
                 .ok_or("Reclaimed image has no media type")?;
+            if data.len() > MAX_IMAGE_BASE64_BYTES {
+                return Err("Reclaimed image is too large".into());
+            }
             let decoded = STANDARD
                 .decode(data)
                 .map_err(|_| "Reclaimed image is invalid")?;
             bytes += decoded.len();
+            if bytes > MAX_TOTAL_IMAGE_BYTES {
+                return Err("Reclaimed images exceed 2 MiB".into());
+            }
+            pixels += image_pixels(&decoded, mime_type, 2000, 4_000_000)
+                .ok_or("Invalid reclaimed image dimensions")?;
+            if pixels > MAX_TOTAL_PIXELS {
+                return Err(PIXEL_LIMIT.into());
+            }
             blocks.push(PromptBlock::Image {
                 data: data.to_owned(),
                 mime_type: mime_type.to_owned(),
             });
         }
         if !blocks.is_empty() {
-            PromptContent::new(blocks.clone())?;
+            PromptImages::DRAFT.validate(&blocks)?;
         }
         Ok(Self {
+            policy: PromptImages::default(),
             images: blocks,
             bytes,
+            pixels,
         })
     }
 
@@ -126,27 +183,31 @@ impl StagedImages {
             return Ok(json!({"type":"prompt", "message":text}));
         }
         let mut blocks = Vec::with_capacity(self.len() + 1);
-        if !text.trim().is_empty() {
-            blocks.push(PromptBlock::Text { text: text.into() });
-        }
+        // The native user message always starts with its text block.
+        blocks.push(PromptBlock::Text { text: text.into() });
         blocks.extend(self.images.iter().cloned());
-        let blocks = PromptContent::new(blocks)?;
+        self.policy.validate(&blocks)?;
         Ok(json!({"type":"prompt", "contentBlocks":blocks}))
     }
 }
 
 // Support terminal drops with Finder escapes and quoted path lists.
-// Only interpret the paste as attachments if every token is an explicit
+// Only interpret the paste as attachments if every token is a
 // local path to a regular file. Preserve other text in the editor.
-fn pasted_paths(text: &str) -> Option<Vec<(PathBuf, &'static str)>> {
+fn pasted_paths(text: &str) -> Option<Vec<PathBuf>> {
     let regular = |path: &Path| path.symlink_metadata().is_ok_and(|m| m.is_file());
-    if let Some(single) = image_path(text).filter(|(path, _)| regular(path)) {
+    if let Some(single) = image_path(text).filter(|path| regular(path)) {
         return Some(vec![single]);
     }
     let paths = split_paths(text)?;
+    // Probe at most one more file than the largest native batch. Never
+    // classify a prefix alone as a drop and discard unexamined trailing text.
+    if paths.len() > PromptImages::DRAFT.limit() + 1 {
+        return None;
+    }
     paths
         .iter()
-        .map(|path| image_path(path).filter(|(p, _)| regular(p)))
+        .map(|path| image_path(path).filter(|p| regular(p)))
         .collect()
 }
 
@@ -189,7 +250,7 @@ fn split_paths(text: &str) -> Option<Vec<String>> {
     quote.is_none().then_some(paths)
 }
 
-fn image_path(line: &str) -> Option<(PathBuf, &'static str)> {
+fn image_path(line: &str) -> Option<PathBuf> {
     let line = line.trim();
     let path = line
         .strip_prefix('"')
@@ -203,18 +264,43 @@ fn image_path(line: &str) -> Option<(PathBuf, &'static str)> {
         return None;
     }
     let path = PathBuf::from(path.replace("\\ ", " "));
-    if !path.is_absolute() && !path.starts_with(".") {
+    if line.contains("://") || path.as_os_str().is_empty() {
         return None;
     }
-    let mime = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => "image/png",
-        "jpeg" | "jpg" => "image/jpeg",
-        _ => return None,
-    };
-    Some((path, mime))
+    Some(path)
 }
 
-fn read_image(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+type LocalImage = (Vec<u8>, &'static str);
+
+fn read_image(
+    path: &Path,
+    limit: usize,
+    policy: PromptImages,
+) -> Result<Option<LocalImage>, String> {
+    let Some((file, mut data, format)) = open_image(path)? else {
+        return Ok(None);
+    };
+    let over_limit = "Images are limited to 1 MiB each and 2 MiB per prompt";
+    if file
+        .metadata()
+        .map_err(|err| format!("Inspect image: {err}"))?
+        .len()
+        > limit as u64
+    {
+        return Err(over_limit.into());
+    }
+    file.take((limit + 1).saturating_sub(data.len()) as u64)
+        .read_to_end(&mut data)
+        .map_err(|err| format!("Read image: {err}"))?;
+    if data.len() > limit {
+        return Err(over_limit.into());
+    }
+    attachment::prepare(data, format, limit, policy).map(Some)
+}
+
+type ImageHeader = (fs::File, Vec<u8>, image::ImageFormat);
+
+fn open_image(path: &Path) -> Result<Option<ImageHeader>, String> {
     let metadata = fs::symlink_metadata(path).map_err(|err| format!("Open image: {err}"))?;
     if !metadata.is_file() {
         return Err("Attach a regular image file".into());
@@ -226,7 +312,7 @@ fn read_image(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
+    let mut file = options
         .open(path)
         .map_err(|err| format!("Open image: {err}"))?;
     let metadata = file
@@ -235,52 +321,71 @@ fn read_image(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     if !metadata.is_file() {
         return Err("Attach a regular image file".into());
     }
-    let over_limit = "Images are limited to 1 MiB each and 2 MiB per prompt";
-    if metadata.len() > limit as u64 {
-        return Err(over_limit.into());
-    }
+    // Inspect a bounded header before reading an arbitrary pasted path.
     let mut data = Vec::new();
-    file.take(limit as u64 + 1)
+    file.by_ref()
+        .take(32)
         .read_to_end(&mut data)
-        .map_err(|err| format!("Read image: {err}"))?;
-    if data.len() > limit {
-        return Err(over_limit.into());
-    }
-    Ok(data)
+        .map_err(|err| format!("Read image header: {err}"))?;
+    let Some(format) = attachment::format(&data) else {
+        return Ok(None);
+    };
+    Ok(Some((file, data, format)))
 }
 
 #[derive(Default)]
 pub(super) struct ImageBudget {
     count: usize,
-    bytes: usize,
+    input_bytes: usize,
+    preview_bytes: usize,
+    pixels: u64,
 }
 
 impl ImageBudget {
     pub(super) fn decode(&mut self, block: &Value) -> Option<Vec<u8>> {
         let encoded = block["data"].as_str()?;
         let mime = block["mimeType"].as_str()?;
-        if self.count >= MAX_IMAGES || encoded.len() > MAX_IMAGE_BASE64_BYTES {
-            return None;
-        }
-        let data = STANDARD.decode(encoded).ok()?;
-        if data.len() > MAX_IMAGE_BYTES
-            || self.bytes + data.len() > MAX_TOTAL_IMAGE_BYTES
-            || !dimensions_fit(&data, mime, 4096, 8_000_000)
+        if self.count >= PromptImages::DRAFT.limit()
+            || encoded.len() > MAX_IMAGE_BASE64_BYTES
+            || encoded.len() > (MAX_TOTAL_IMAGE_BYTES - self.input_bytes).div_ceil(3) * 4
+            || self.preview_bytes >= MAX_TOTAL_IMAGE_BYTES
         {
             return None;
         }
+        // Charge attempts before decoding. A bad frame or an oversized PNG
+        // still cost us the input scan, bitmap allocation and conversion.
+        self.count += 1;
+        let data = STANDARD.decode(encoded).ok()?;
+        if data.len() > MAX_IMAGE_BYTES || self.input_bytes + data.len() > MAX_TOTAL_IMAGE_BYTES {
+            return None;
+        }
+        self.input_bytes += data.len();
+        // More small previews fit without raising the old aggregate pixel budget.
+        let pixels = image_pixels(&data, mime, 4096, 8_000_000)?;
+        if self.pixels + pixels > MAX_IMAGES as u64 * 8_000_000 {
+            return None;
+        }
+        self.pixels += pixels;
+        let remaining = MAX_TOTAL_IMAGE_BYTES - self.preview_bytes;
         // Kitty's f=100 protocol accepts PNG only. Convert the preview,
         // never the original bytes stored in the prompt or the journal.
-        let data = if get_capabilities().protocol == ImageProtocol::Kitty && mime != "image/png" {
-            if mime != "image/jpeg" {
+        let data = if matches!(mime, "image/gif" | "image/webp")
+            || (get_capabilities().protocol == ImageProtocol::Kitty && mime != "image/png")
+        {
+            let format = match mime {
+                "image/jpeg" => image::ImageFormat::Jpeg,
+                "image/gif" => image::ImageFormat::Gif,
+                "image/webp" => image::ImageFormat::WebP,
+                _ => return None,
+            };
+            attachment::as_png(&data, format, 4096, remaining)?
+        } else {
+            if data.len() > remaining {
                 return None;
             }
-            jpeg_preview(&data, MAX_TOTAL_IMAGE_BYTES - self.bytes)?
-        } else {
             data
         };
-        self.count += 1;
-        self.bytes += data.len();
+        self.preview_bytes += data.len();
         Some(data)
     }
 
@@ -311,37 +416,26 @@ impl ImageBudget {
     }
 }
 
-fn jpeg_preview(bytes: &[u8], capacity: usize) -> Option<Vec<u8>> {
-    use image::{ImageFormat, ImageReader, Limits};
-    use std::io::Cursor;
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg);
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
+fn image_pixels(data: &[u8], mime: &str, max_side: u32, max_pixels: u64) -> Option<u64> {
+    // Decode only the header. The widget's fast WebP estimator misses
+    // extended canvases and can mistake VP8L chunk lengths for dimensions.
+    let format = match mime {
+        "image/png" => image::ImageFormat::Png,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        "image/gif" => image::ImageFormat::Gif,
+        "image/webp" => image::ImageFormat::WebP,
+        _ => return None,
+    };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_side);
+    limits.max_image_height = Some(max_side);
     limits.max_alloc = Some(40 * 1024 * 1024);
     reader.limits(limits);
-    let bitmap = reader.decode().ok()?;
-    let mut output = vec![0; capacity.min(MAX_IMAGE_BYTES)];
-    let mut writer = Cursor::new(output.as_mut_slice());
-    bitmap.write_to(&mut writer, ImageFormat::Png).ok()?;
-    let size = writer.position() as usize;
-    output.truncate(size);
-    Some(output)
-}
-
-fn dimensions_fit(data: &[u8], mime: &str, max_side: u32, max_pixels: u64) -> bool {
-    let size = match mime {
-        "image/png" => rpi_tui::get_png_dimensions(data),
-        "image/jpeg" => rpi_tui::get_jpeg_dimensions(data),
-        "image/gif" => rpi_tui::get_gif_dimensions(data),
-        "image/webp" => rpi_tui::get_webp_dimensions(data),
-        _ => None,
-    };
-    size.is_some_and(|size| {
-        (1..=max_side).contains(&size.width)
-            && (1..=max_side).contains(&size.height)
-            && u64::from(size.width) * u64::from(size.height) <= max_pixels
-    })
+    let (width, height) = reader.into_dimensions().ok()?;
+    let pixels = u64::from(width) * u64::from(height);
+    ((1..=max_side).contains(&width) && (1..=max_side).contains(&height) && pixels <= max_pixels)
+        .then_some(pixels)
 }
 
 #[cfg(test)]
@@ -362,7 +456,7 @@ mod tests {
         let image = &prompt["contentBlocks"][1];
         assert_eq!(image["mimeType"], "image/png");
         let bytes = STANDARD.decode(image["data"].as_str().unwrap()).unwrap();
-        assert!(dimensions_fit(&bytes, "image/png", 1, 1));
+        assert_eq!(image_pixels(&bytes, "image/png", 1, 1), Some(1));
         assert_eq!(images.len(), 1);
     }
 
@@ -373,10 +467,59 @@ mod tests {
             .write_to(&mut data, image::ImageFormat::Jpeg)
             .unwrap();
         let data = data.into_inner();
+        let jpeg_preview = |bytes: &[u8], capacity| {
+            attachment::as_png(bytes, image::ImageFormat::Jpeg, 4096, capacity)
+        };
         let png = jpeg_preview(&data, 4096).unwrap();
-        assert!(dimensions_fit(&png, "image/png", 3, 6));
+        assert_eq!(image_pixels(&png, "image/png", 3, 6), Some(6));
         assert!(jpeg_preview(&data, 12).is_none());
         assert!(jpeg_preview(&data[..4], 4096).is_none());
+    }
+
+    #[test]
+    fn failed_conversions_spend_the_input_and_pixel_budget() {
+        let data = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+        let block = json!({"mimeType":"image/gif","data":data});
+        let input_size = STANDARD.decode(data).unwrap().len();
+        let mut budget = ImageBudget {
+            preview_bytes: MAX_TOTAL_IMAGE_BYTES - 1,
+            ..Default::default()
+        };
+        // The GIF is valid but one remaining byte cannot hold its PNG.
+        assert!(budget.decode(&block).is_none());
+        assert_eq!(budget.count, 1);
+        assert_eq!(budget.input_bytes, input_size);
+        assert_eq!(budget.pixels, 1);
+        assert_eq!(budget.preview_bytes, MAX_TOTAL_IMAGE_BYTES - 1);
+        budget.preview_bytes = 0;
+        assert!(budget.decode(&block).is_some());
+        assert_eq!(budget.input_bytes, 2 * input_size);
+        assert!(budget.preview_bytes > input_size);
+        budget.input_bytes = MAX_TOTAL_IMAGE_BYTES;
+        assert!(budget.decode(&block).is_none());
+        assert_eq!(budget.pixels, 2);
+    }
+
+    #[test]
+    fn lossless_webp_uses_the_canvas_size_and_converts_only_the_preview() {
+        let data = STANDARD
+            .decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")
+            .unwrap();
+        assert_eq!(image_pixels(&data, "image/webp", 1, 1), Some(1));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.webp");
+        fs::write(&path, &data).unwrap();
+        let mut staged = StagedImages {
+            policy: PromptImages::DRAFT,
+            ..Default::default()
+        };
+        staged.stage(path.to_str().unwrap()).unwrap().unwrap();
+        let prompt = staged.prompt("describe").unwrap();
+        let block = &prompt["contentBlocks"][1];
+        assert_eq!(block["mimeType"], "image/webp");
+        assert_eq!(block["data"], STANDARD.encode(&data));
+        let preview = ImageBudget::default().decode(block).unwrap();
+        assert_eq!(image_pixels(&preview, "image/png", 1, 1), Some(1));
     }
 
     #[test]
@@ -394,18 +537,75 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_only_explicit_local_image_paths() {
-        assert!(image_path("notes.png").is_none());
+    fn paths_require_a_regular_file_and_recognized_bytes() {
+        assert_eq!(image_path("notes.png"), Some("notes.png".into()));
+        assert_eq!(image_path("sub/shot"), Some("sub/shot".into()));
         assert!(image_path("https://example.org/photo.png").is_none());
-        assert!(image_path("./image.svg").is_none());
-        assert_eq!(
-            image_path("'./a photo.JPG'"),
-            Some((PathBuf::from("./a photo.JPG"), "image/jpeg"))
+        assert_eq!(image_path("'./a photo.JPG'"), Some("./a photo.JPG".into()));
+        assert_eq!(image_path("./a\\ photo.png"), Some("./a photo.png".into()));
+        let dir = tempfile::tempdir().unwrap();
+        let text = dir.path().join("notes.png");
+        fs::write(&text, b"BMP text is not an image").unwrap();
+        let mut staged = StagedImages::default();
+        assert!(staged.stage(text.to_str().unwrap()).is_none());
+        let long = format!(
+            "{}ordinary text",
+            format!("{}\n", text.display()).repeat(64)
         );
-        assert_eq!(
-            image_path("./a\\ photo.png"),
-            Some((PathBuf::from("./a photo.png"), "image/png"))
-        );
+        assert!(pasted_paths(&long).is_none());
+        let bad = dir.path().join("broken.jpg");
+        fs::write(&bad, b"\xff\xd8\xff\xaa").unwrap();
+        assert!(staged
+            .stage(&format!("{}\n{}", bad.display(), text.display()))
+            .is_none());
+        assert_eq!(staged.len(), 0);
+        for format in [
+            image::ImageFormat::Gif,
+            image::ImageFormat::WebP,
+            image::ImageFormat::Bmp,
+        ] {
+            let path = dir.path().join("dotless");
+            let mut data = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(3, 2)
+                .write_to(&mut data, format)
+                .unwrap();
+            fs::write(&path, data.get_ref()).unwrap();
+            assert!(attachment::as_png(data.get_ref(), format, 2, MAX_IMAGE_BYTES).is_none());
+            assert!(read_image(&path, 10, PromptImages::default()).is_err());
+            assert!(staged
+                .stage(&format!("{}\n{}", path.display(), text.display()))
+                .is_none());
+            staged.stage(path.to_str().unwrap()).unwrap().unwrap();
+        }
+        let drop =
+            vec![dir.path().join("dotless").display().to_string(); MAX_IMAGES + 2].join("\n");
+        let mut empty = StagedImages::default();
+        assert!(empty.stage(&drop).unwrap().is_err());
+        assert_eq!(empty.len(), 0);
+        empty.policy = PromptImages::DRAFT;
+        empty.stage(&drop).unwrap().unwrap();
+        assert_eq!(empty.len(), MAX_IMAGES + 2);
+        let mut previews = ImageBudget::default();
+        for block in &empty.images {
+            assert!(previews
+                .decode(&serde_json::to_value(block).unwrap())
+                .is_some());
+        }
+        empty.pixels = MAX_TOTAL_PIXELS;
+        assert_eq!(empty.stage(&drop).unwrap().unwrap_err(), PIXEL_LIMIT);
+        assert_eq!(empty.len(), MAX_IMAGES + 2);
+        empty.clear();
+        assert_eq!(empty.policy, PromptImages::DRAFT);
+        assert_eq!(empty.pixels, 0);
+        assert_eq!(staged.len(), 3);
+        let prompt = staged.prompt("").unwrap();
+        let blocks = prompt["contentBlocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 4);
+        for block in &blocks[1..] {
+            assert_eq!(block["mimeType"], "image/png");
+            let data = STANDARD.decode(block["data"].as_str().unwrap()).unwrap();
+            assert_eq!(image_pixels(&data, "image/png", 3, 6), Some(6));
+        }
     }
 
     #[test]
@@ -417,7 +617,12 @@ mod tests {
             data: png.into(),
             mime_type: "image/png".into(),
         });
-        assert_eq!(images.prompt("").unwrap()["contentBlocks"][0]["data"], png);
+        let only_image = images.prompt("").unwrap();
+        assert_eq!(
+            only_image["contentBlocks"][0],
+            json!({"type":"text","text":""})
+        );
+        assert_eq!(only_image["contentBlocks"][1]["data"], png);
         let prompt = images.prompt("describe this").unwrap();
         assert_eq!(prompt["contentBlocks"][0]["text"], "describe this");
         assert_eq!(prompt["contentBlocks"][1]["mimeType"], "image/png");

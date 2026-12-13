@@ -2,6 +2,7 @@
 
 mod app;
 mod appearance;
+mod attachment;
 mod changelog;
 mod durable;
 mod footer;
@@ -154,6 +155,29 @@ pub fn run_cli(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
         }
     }
     options.finish_launch()?;
+    #[cfg(windows)]
+    {
+        terminal_thread()
+            .spawn(move || run_standalone(options))
+            .map_err(|error| error.to_string())?
+            .join()
+            .map_err(|_| "terminal worker panicked".to_owned())?
+    }
+    #[cfg(not(windows))]
+    run_standalone(options)
+}
+
+// The thread calling block_on polls the input and submission futures.
+// On Windows the default main stack can overflow on the first prompt.
+// Use the native CLI's stack budget for both terminal entry points.
+fn terminal_thread() -> std::thread::Builder {
+    let builder = std::thread::Builder::new().name("rpi-tui".into());
+    #[cfg(windows)]
+    let builder = builder.stack_size(8 * 1024 * 1024);
+    builder
+}
+
+fn run_standalone(options: Options) -> Result<(), String> {
     if matches!(options.open, Open::Remote(_)) {
         if options.host_socket.is_some()
             || options.launch.resource_config.is_some()

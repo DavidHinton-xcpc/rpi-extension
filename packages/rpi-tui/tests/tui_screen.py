@@ -93,6 +93,17 @@ def screen(output, rows, width, *, styles=False):
                 lines[row][col:] = [" "] * max(0, width - col)
                 if styles:
                     colors[row][col:] = [()] * max(0, width - col)
+        elif op == b"J" and a == 0 and row < rows:
+            # ED(0) erases from the cursor through the bottom, including
+            # the last cell when a full-width write has wrap pending.
+            start = min(col, width - 1)
+            lines[row][start:] = [" "] * (width - start)
+            if styles:
+                colors[row][start:] = [()] * (width - start)
+            for index in range(row + 1, rows):
+                lines[index] = [" "] * width
+                if styles:
+                    colors[index] = [()] * width
         elif op == b"J" and a == 2:
             lines = [[" "] * width for _ in range(rows)]
             if styles:

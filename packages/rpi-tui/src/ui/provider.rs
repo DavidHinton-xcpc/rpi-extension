@@ -1,8 +1,6 @@
 use super::{safe_text, DialogEditor, Question, Screen};
 use crate::provider_auth::{Login, ProviderForm};
-use rpi_tui::{
-    Container, DynamicBorder, Focusable, Input, SelectItem, SelectList, Spacer, Text, TUI,
-};
+use rpi_tui::{Container, DynamicBorder, Input, SelectItem, SelectList, Spacer, Text, TUI};
 use std::sync::Arc;
 
 enum Field<'a> {
@@ -67,12 +65,6 @@ impl Screen {
         if question.as_ref().is_some_and(|q| q.id == id) {
             return;
         }
-        if let Some(previous) = question.take() {
-            previous.editor.focus(false);
-        }
-        self.dialog.clear();
-        self.clear_completion();
-        self.editor.set_focused(false);
         let mut details = None;
         let editor = match field {
             Field::Protocol => {
@@ -93,7 +85,6 @@ impl Screen {
                 single_line("Paste OAuth code or response", true)
             }
         };
-        editor.focus(true);
         let frame = Arc::new(Container::new());
         frame.add_child(Arc::new(DynamicBorder::new()));
         frame.add_child(Arc::new(Spacer::new(1)));
@@ -109,18 +100,14 @@ impl Screen {
         frame.add_child(Arc::new(Text::new(hint.to_owned(), 0, 0)));
         frame.add_child(Arc::new(Spacer::new(1)));
         frame.add_child(Arc::new(DynamicBorder::new()));
-        self.editor_slot.replace_children(vec![frame]);
-        self.terminal
-            .set_focus((!matches!(editor, DialogEditor::Waiting)).then(|| editor.component()));
-        *question = Some(Question { id, editor });
-        self.terminal.request_render(false);
+        self.install_dialog(&mut question, Question { id, editor }, frame);
     }
 }
 
 fn single_line(placeholder: &str, masked: bool) -> DialogEditor {
     let input = Arc::new(Input::with_placeholder(placeholder));
     input.set_masked(masked);
-    DialogEditor::SingleLine(input)
+    DialogEditor::ProviderField(input)
 }
 
 // Keep /login arguments in a separate, disposable editing buffer. Only the

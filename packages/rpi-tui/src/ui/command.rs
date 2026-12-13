@@ -14,12 +14,6 @@ impl Screen {
         if question.as_ref().is_some_and(|q| q.id == "command-dialog") {
             return;
         }
-        if let Some(previous) = question.take() {
-            previous.editor.focus(false);
-        }
-        self.dialog.clear();
-        self.clear_completion();
-        self.editor.set_focused(false);
         let initial = value["initialText"]
             .as_str()
             .or_else(|| value["text"].as_str())
@@ -67,7 +61,6 @@ impl Screen {
                 "Enter submit · Esc/Ctrl+C cancel",
             )
         };
-        editor.focus(true);
         let colors = theme().colors;
         let frame = Arc::new(Container::new());
         frame.add_child(Arc::new(DynamicBorder::new()));
@@ -79,13 +72,14 @@ impl Screen {
         frame.add_child(Arc::new(Text::new(colors.muted.fg(hint), 1, 0)));
         frame.add_child(Arc::new(Spacer::new(1)));
         frame.add_child(Arc::new(DynamicBorder::new()));
-        self.editor_slot.replace_children(vec![frame]);
-        self.terminal.set_focus(Some(editor.component()));
-        *question = Some(Question {
-            id: "command-dialog".into(),
-            editor,
-        });
-        self.terminal.request_render(false);
+        self.install_dialog(
+            &mut question,
+            Question {
+                id: "command-dialog".into(),
+                editor,
+            },
+            frame,
+        );
     }
 
     pub(crate) fn command_markdown(&self, value: &Value) {
@@ -110,10 +104,12 @@ impl Screen {
         let Some(previous) = self.question.lock().expect("question editor").take() else {
             return;
         };
-        previous.editor.focus(false);
-        self.editor_slot.replace_children(vec![self.editor.clone()]);
-        self.terminal.set_focus(Some(self.editor.clone()));
-        self.editor.set_focused(true);
+        self.terminal.update_components(|| {
+            previous.editor.focus(false);
+            self.editor_slot.replace_children(vec![self.editor.clone()]);
+            self.terminal.set_focus(Some(self.editor.clone()));
+            self.editor.set_focused(true);
+        });
         self.terminal.request_render(false);
     }
 }

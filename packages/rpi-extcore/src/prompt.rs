@@ -39,9 +39,52 @@ pub struct PromptContent {
     blocks: Vec<PromptBlock>,
 }
 
-impl PromptContent {
-    pub fn new(blocks: Vec<PromptBlock>) -> Result<Self, String> {
+/// Optional native prompt extension. The ordinary v1 profile, including
+/// ACP and HTTP callers, keeps its exact four-image contract.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PromptImages {
+    batch: bool,
+    gif_webp: bool,
+}
+
+impl PromptImages {
+    /// Structural ceiling for drafts prepared before session selection.
+    /// Only from_ready() determines what the selected host can receive.
+    pub const DRAFT: Self = Self {
+        batch: true,
+        gif_webp: true,
+    };
+    pub const ORIGINAL_FORMATS: &'static str = "gif-webp-v1";
+
+    pub fn from_ready(ready: &Value) -> Self {
+        if PromptProfile::from_ready(&ready["promptContent"]).is_err() {
+            return Self::default();
+        }
+        Self {
+            batch: ready["semantics"]["promptImageBatch"] == "v1",
+            gif_webp: ready["semantics"]["promptImageFormats"] == Self::ORIGINAL_FORMATS,
+        }
+    }
+
+    pub fn limit(self) -> usize {
+        if self.batch {
+            MAX_CONTENT_BLOCKS - 1
+        } else {
+            MAX_IMAGES
+        }
+    }
+
+    pub fn preserves_gif_webp(self) -> bool {
+        self.gif_webp
+    }
+
+    pub fn validate_value(self, blocks: &[Value]) -> Result<(), String> {
+        validate_blocks(self, blocks.len(), blocks.iter().map(parse_block))
+    }
+
+    pub fn validate(self, blocks: &[PromptBlock]) -> Result<(), String> {
         validate_blocks(
+            self,
             blocks.len(),
             blocks.iter().map(|block| {
                 Ok(match block {
@@ -49,7 +92,13 @@ impl PromptContent {
                     PromptBlock::Image { data, mime_type } => BlockRef::Image(data, mime_type),
                 })
             }),
-        )?;
+        )
+    }
+}
+
+impl PromptContent {
+    pub fn new(blocks: Vec<PromptBlock>) -> Result<Self, String> {
+        PromptImages::default().validate(&blocks)?;
         Ok(Self { blocks })
     }
 
@@ -57,7 +106,7 @@ impl PromptContent {
     /// Validate borrowed data before allocating any owned payload copies.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let blocks = value.as_array().ok_or("prompt content must be an array")?;
-        validate_blocks(blocks.len(), blocks.iter().map(parse_block))?;
+        PromptImages::default().validate_value(blocks)?;
         let blocks = blocks
             .iter()
             .map(|block| match parse_block(block) {
@@ -127,6 +176,7 @@ fn add_bytes(
 }
 
 fn validate_blocks<'a>(
+    policy: PromptImages,
     count: usize,
     blocks: impl Iterator<Item = Result<BlockRef<'a>, String>>,
 ) -> Result<(), String> {
@@ -145,8 +195,12 @@ fn validate_blocks<'a>(
                 "aggregate prompt text exceeds 32768 UTF-8 bytes",
             )?,
             BlockRef::Image(data, mime_type) => {
-                add_bytes(&mut image_count, 1, MAX_IMAGES, "prompt exceeds 4 images")?;
-                let size = validate_image(data, mime_type)?;
+                image_count += 1;
+                let image_limit = policy.limit();
+                if image_count > image_limit {
+                    return Err(format!("prompt exceeds {image_limit} images"));
+                }
+                let size = validate_image(data, mime_type, policy.gif_webp)?;
                 add_bytes(
                     &mut image_bytes,
                     size,
@@ -159,8 +213,10 @@ fn validate_blocks<'a>(
     Ok(())
 }
 
-fn validate_image(data: &str, mime_type: &str) -> Result<usize, String> {
-    if !matches!(mime_type, "image/png" | "image/jpeg") {
+fn validate_image(data: &str, mime_type: &str, gif_webp: bool) -> Result<usize, String> {
+    if !(matches!(mime_type, "image/png" | "image/jpeg")
+        || gif_webp && matches!(mime_type, "image/gif" | "image/webp"))
+    {
         return Err("image MIME must be image/png or image/jpeg".into());
     }
     if data.is_empty() || data.len() > MAX_IMAGE_BASE64_BYTES {
@@ -177,6 +233,8 @@ fn validate_image(data: &str, mime_type: &str) -> Result<usize, String> {
     }
     let signature_matches = match mime_type {
         "image/png" => plain_png_signature(&bytes),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
         "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff") && bytes.get(3) != Some(&0xf7),
         _ => false,
     };
@@ -256,7 +314,7 @@ fn validate_command_with_limit(command: &Value, limit: usize) -> Result<(), Stri
     let remaining = limit.checked_sub(1).ok_or("invalid prompt byte budget")?;
     serde_json::to_writer(Budget { remaining }, command)
         .map_err(|_| "serialized prompt command plus LF exceeds byte budget")?;
-    validate_blocks(blocks.len(), blocks.iter().map(parse_block))
+    PromptImages::default().validate_value(blocks)
 }
 
 /// Fixed v1 client profile. Accept only complete, exact v1 structural bounds;

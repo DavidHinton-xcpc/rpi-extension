@@ -72,31 +72,6 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::process::Command;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new() -> Self {
-            let nonce = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "rpi-tui-registry-owner-{}-{nonce}",
-                std::process::id()
-            ));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn rejects_another_process_and_releases_when_a_process_exits() {
         const CHILD_REGISTRY: &str = "RPI_TUI_REGISTRY_OWNER_TEST_CHILD_PATH";
@@ -108,8 +83,8 @@ mod tests {
             }
             return;
         }
-        let root = Scratch::new();
-        let path = root.0.join("sessions.json");
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sessions.json");
         let spawn_contender = || {
             Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -124,7 +99,7 @@ mod tests {
         fs::write(&path, original).unwrap();
         let owner = RegistryOwner::acquire(&path).unwrap();
         assert_eq!(spawn_contender().status.code(), Some(42));
-        let other = RegistryOwner::acquire(&root.0.join("other.json")).unwrap();
+        let other = RegistryOwner::acquire(&root.path().join("other.json")).unwrap();
         assert_ne!(owner.path(), other.path());
         drop(owner);
         let child = spawn_contender();
@@ -138,10 +113,10 @@ mod tests {
     fn aliases_share_ownership_before_and_after_the_index_exists() {
         use std::os::unix::fs::symlink;
 
-        let root = Scratch::new();
-        let directory = root.0.join("actual");
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("actual");
         fs::create_dir(&directory).unwrap();
-        let alias = root.0.join("alias");
+        let alias = root.path().join("alias");
         symlink(&directory, &alias).unwrap();
         let path = directory.join("sessions.json");
         let owner = RegistryOwner::acquire(&alias.join("sessions.json")).unwrap();
@@ -153,7 +128,7 @@ mod tests {
             .unwrap_err()
             .contains("already in use"));
         fs::write(&path, b"{\"sessions\":[]}").unwrap();
-        let index_alias = root.0.join("index.json");
+        let index_alias = root.path().join("index.json");
         symlink(&path, &index_alias).unwrap();
         assert!(RegistryOwner::acquire(&index_alias)
             .unwrap_err()

@@ -82,15 +82,12 @@ extern "C" fn start(_: StablePluginEvent, token: *mut c_void) -> i32 {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        let result = std::thread::Builder::new()
-            .name("rpi-tui".into())
-            .spawn(move || {
-                let result =
-                    rpi_plugin_sdk::guard_or(Err("terminal worker panicked".into()), || {
-                        run_plugin(&api, shutdown, reservation)
-                    });
-                finish(&api, result);
+        let result = crate::terminal_thread().spawn(move || {
+            let result = rpi_plugin_sdk::guard_or(Err("terminal worker panicked".into()), || {
+                run_plugin(&api, shutdown, reservation)
             });
+            finish(&api, result);
+        });
         match result {
             Ok(thread) => *worker = Some(thread),
             Err(error) => finish(&api, Err(error.to_string())),

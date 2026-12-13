@@ -1,5 +1,6 @@
 //! The startup and in-session choosers share the same native file index.
 use crate::options_picker::{clean, PickerView};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rpi_extcore::service::{self, LocalSessionIndex, LocalSessionSummary, Service};
 use rpi_tui::{SearchableSelectList, SelectItem, SelectList, SelectListLayoutOptions};
 use std::{path::PathBuf, sync::Arc};
@@ -9,11 +10,12 @@ pub(crate) struct SessionMenu {
     index: LocalSessionIndex,
     project: String,
     exclude: Option<String>,
-    startup: bool,
+    pub startup: bool,
     all: bool,
     rows: Vec<LocalSessionSummary>,
     visible: usize,
-    initial_empty: bool,
+    // Owned by this menu so closing it or a failed scan drops the key.
+    pub pending_key: Option<KeyEvent>,
 }
 
 impl SessionMenu {
@@ -27,7 +29,7 @@ impl SessionMenu {
             .await
             .map_err(discovery_error)?;
         let mut menu = Self {
-            view: selector(&[], false, false, false, None),
+            view: selector(startup, false),
             project,
             index,
             exclude: launcher.map(str::to_owned),
@@ -35,7 +37,7 @@ impl SessionMenu {
             all: false,
             rows: vec![],
             visible: 0,
-            initial_empty: true,
+            pending_key: None,
         };
         menu.load_more().await?;
         Ok(menu)
@@ -53,8 +55,26 @@ impl SessionMenu {
         Ok(())
     }
 
-    /// Yield to the input loop between bounded batches. Rebuild geometrically
-    /// for large directories, keeping the selected row and filter intact.
+    /// A later page can outrank an earlier fuzzy hit. Keep navigation and
+    /// confirmation in input order until the whole list can be ranked.
+    pub fn defer_key(&mut self, key: KeyEvent) -> bool {
+        if !self.has_more() || key.kind == KeyEventKind::Release {
+            return false;
+        }
+        let list_key = matches!(
+            key.code,
+            KeyCode::Enter | KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+        ) || (key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('j' | 'k' | 'n' | 'p')));
+        if list_key {
+            self.pending_key = Some(key);
+        }
+        list_key
+    }
+
+    /// Yield to the input loop between bounded batches and rebuild
+    /// geometrically. Preserve the text editor, including its caret, but
+    /// recompute the default selection whenever better matches arrive.
     pub async fn load_more(&mut self) -> Result<bool, String> {
         self.rows.extend(
             self.index
@@ -67,21 +87,25 @@ impl SessionMenu {
         if self.visible > 0 && self.rows.len() < self.visible * 2 && self.index.has_more() {
             return Ok(false);
         }
-        if !self.all {
-            self.initial_empty = self.rows.is_empty();
+        if !self.all && self.rows.is_empty() && !self.has_more() {
+            let query = self.view.query();
+            self.view = selector(self.startup, true);
+            if let PickerView::Search(search) = self.view.as_ref() {
+                search.set_search_text(&query);
+            }
+        } else if let PickerView::Search(search) = self.view.as_ref() {
+            search
+                .list()
+                .set_items(items(&self.rows, self.all, self.startup));
+            search.list().set_filter(&self.view.query());
         }
-        let previous = (self.visible > 0).then_some(self.view.index()).flatten();
-        let query = self.view.query();
-        self.view = selector(
-            &self.rows,
-            self.all,
-            self.startup,
-            self.initial_empty,
-            Some((&query, previous)),
-        );
         self.visible = self.rows.len();
         Ok(true)
     }
+    pub fn contains_id(&self, id: &str) -> bool {
+        self.index.matching(id).is_ok_and(|entry| entry.id == id)
+    }
+
     pub fn has_more(&self) -> bool {
         self.index.has_more()
     }
@@ -121,20 +145,13 @@ fn modified_age(now: i64, modified: i64) -> String {
     }
 }
 
-fn selector(
-    rows: &[LocalSessionSummary],
-    all: bool,
-    startup: bool,
-    initial_empty: bool,
-    previous: Option<(&str, Option<usize>)>,
-) -> Arc<PickerView> {
+fn items(rows: &[LocalSessionSummary], all: bool, startup: bool) -> Vec<SelectItem> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .min(i64::MAX as u128) as i64;
-    let items = rows
-        .iter()
+    rows.iter()
         .enumerate()
         .map(|(index, row)| {
             let title = clean(
@@ -174,18 +191,11 @@ fn selector(
                     row.file_stem
                 )))
         })
-        .collect::<Vec<_>>();
-    let (query, old) = previous.unwrap_or_default();
-    let selected = old.and_then(|index| {
-        if query.is_empty() {
-            return Some(index);
-        }
-        let id = index.to_string();
-        rpi_tui::fuzzy_filter(&items, query, |item| item.search_key())
-            .iter()
-            .position(|item| item.value == id)
-    });
-    let mut list = SelectList::new(items, if startup { 12 } else { 10 });
+        .collect()
+}
+
+fn selector(startup: bool, initial_empty: bool) -> Arc<PickerView> {
+    let mut list = SelectList::new(Vec::new(), if startup { 12 } else { 10 });
     list.set_layout(SelectListLayoutOptions {
         min_primary_column_width: Some(28),
         max_primary_column_width: Some(72),
@@ -197,11 +207,5 @@ fn selector(
         "Type to filter · Tab: all projects"
     };
     let view = SearchableSelectList::new(Some("Resume session"), Some(hint), Arc::new(list));
-    if !query.is_empty() {
-        view.set_search_text(query);
-    }
-    if let Some(i) = selected {
-        view.list().set_selected_index(i);
-    }
     Arc::new(PickerView::Search(Arc::new(view)))
 }

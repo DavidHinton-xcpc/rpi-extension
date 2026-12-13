@@ -4,7 +4,7 @@ use super::{safe_text, DialogEditor, Question, Screen};
 use crossterm::event::{KeyCode, KeyEvent};
 use rpi_tui::{
     Component, Container, DynamicBorder, Focusable, Input, Markdown, SelectItem, SelectList,
-    Spacer, Text, TUI,
+    Spacer, Text,
 };
 use serde_json::Value;
 use std::sync::{
@@ -181,21 +181,15 @@ impl Screen {
         {
             return;
         }
-        if let Some(previous) = question.take() {
-            previous.editor.focus(false);
-        }
-        self.dialog.clear();
-        self.clear_completion();
-        self.editor.set_focused(false);
         let answer = Arc::new(Answer::new(ui));
-        answer.focus(true);
-        self.editor_slot.replace_children(vec![answer.clone()]);
-        self.terminal.set_focus(Some(answer.clone()));
-        *question = Some(Question {
-            id: id.into(),
-            editor: DialogEditor::Ask(answer),
-        });
-        self.terminal.request_render(false);
+        self.install_dialog(
+            &mut question,
+            Question {
+                id: id.into(),
+                editor: DialogEditor::Ask(answer.clone()),
+            },
+            answer,
+        );
     }
 
     pub(crate) fn freeform_answer(&self) -> bool {

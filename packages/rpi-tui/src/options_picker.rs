@@ -27,10 +27,12 @@ pub(crate) enum Pick {
     Model {
         request: Value,
         display: String,
+        ambiguous: bool,
     },
     Provider {
         id: String,
         description: String,
+        keywords: String,
     },
     RemoveProvider,
     DeleteProvider {
@@ -68,6 +70,8 @@ pub(crate) enum Pick {
 
 pub(crate) struct OptionRow {
     pub label: String,
+    // A provider may supply a literal " (current)" in a model ID or title.
+    pub current: bool,
     pub pick: Pick,
 }
 
@@ -81,27 +85,7 @@ pub(crate) enum PickerView {
     List(Arc<SelectList>),
     Search(Arc<SearchableSelectList>),
     Page(Arc<SearchableSelectList>),
-    Tools(Arc<SearchableSelectList>),
     Settings(Arc<SettingsList>),
-}
-
-// Native /tools opens as a compact checklist. Keep type-to-filter available
-// without reserving space for a search box until the first character.
-struct ToolList(Arc<SearchableSelectList>);
-impl Component for ToolList {
-    fn render(&self, width: usize) -> Vec<String> {
-        if self.0.input().get_value().is_empty() {
-            self.0.list().render(width)
-        } else {
-            self.0.render(width)
-        }
-    }
-    fn invalidate(&self) {
-        self.0.invalidate()
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 // get_available_tools returns registry names only. Match the built-in snippets
@@ -123,14 +107,13 @@ impl PickerView {
     pub fn component(&self) -> Arc<dyn Component> {
         match self {
             Self::List(list) => list.clone(),
-            Self::Tools(list) => Arc::new(ToolList(list.clone())),
             Self::Page(list) | Self::Search(list) => list.clone(),
             Self::Settings(list) => list.clone(),
         }
     }
 
     pub fn focus(&self, focused: bool) {
-        if let Self::Page(list) | Self::Tools(list) | Self::Search(list) = self {
+        if let Self::Page(list) | Self::Search(list) = self {
             list.set_focused(focused)
         }
     }
@@ -138,19 +121,19 @@ impl PickerView {
     pub fn key(&self, key: KeyEvent) {
         match self {
             Self::List(list) => list.handle_key(key),
-            Self::Page(list) | Self::Tools(list) | Self::Search(list) => list.handle_key(key),
+            Self::Page(list) | Self::Search(list) => list.handle_key(key),
             Self::Settings(list) => list.handle_key(key),
         }
     }
 
     pub fn paste(&self, text: &str) {
-        if let Self::Page(list) | Self::Tools(list) | Self::Search(list) = self {
+        if let Self::Page(list) | Self::Search(list) = self {
             list.input().handle_paste(text)
         }
     }
 
     pub fn query(&self) -> String {
-        if let Self::Page(view) | Self::Tools(view) | Self::Search(view) = self {
+        if let Self::Page(view) | Self::Search(view) = self {
             view.input().get_value()
         } else {
             String::new()
@@ -160,9 +143,7 @@ impl PickerView {
     pub fn index(&self) -> Option<usize> {
         match self {
             Self::List(list) => list.get_selected_item()?.value,
-            Self::Page(list) | Self::Tools(list) | Self::Search(list) => {
-                list.list().get_selected_item()?.value
-            }
+            Self::Page(list) | Self::Search(list) => list.list().get_selected_item()?.value,
             Self::Settings(list) => list.get_selected()?.key,
         }
         .parse()
@@ -183,11 +164,34 @@ pub(crate) fn clean(text: &str) -> String {
         .collect()
 }
 
+// The native fuzzy matcher scores all tokens. Include a supplied display
+// name once and leave the fallback title out of the search key.
+fn model_search_text(mut identity: String, display: &str) -> String {
+    if !display.is_empty() {
+        identity.push(' ');
+        identity.push_str(display);
+    }
+    clean(&identity)
+}
+
+pub(crate) fn model_title(request: &Value, display: &str) -> String {
+    let id = request["modelId"].as_str().unwrap_or_default();
+    let title = if display.is_empty() {
+        id.rsplit([':', '/'])
+            .next()
+            .filter(|part| !part.is_empty())
+            .unwrap_or(id)
+    } else {
+        display
+    };
+    clean(title)
+}
+
 fn item(index: usize, row: &OptionRow) -> SelectItem {
     let key = index.to_string();
     let label = clean(&row.label);
-    let name = label.strip_suffix(" (current)").unwrap_or(&label);
-    let selected = &label[name.len()..];
+    let name = label.as_str();
+    let selected = if row.current { " (current)" } else { "" };
     let (title, description) = match &row.pick {
         Pick::AddProvider => {
             return SelectItem::new(&key, "+ Add new provider")
@@ -207,11 +211,15 @@ fn item(index: usize, row: &OptionRow) -> SelectItem {
                 ))
                 .with_search_text(&clean(&format!("{display} {id} remove delete")));
         }
-        Pick::Provider { id, description } => {
+        Pick::Provider {
+            id,
+            description,
+            keywords,
+        } => {
             let display = clean(crate::provider_menu::display_name(id));
             return SelectItem::new(&key, &display)
                 .with_description(&clean(&format!("{description}{selected}")))
-                .with_search_text(&clean(&format!("{display} {id} {description}")));
+                .with_search_text(&clean(&format!("{display} {id} {keywords}")));
         }
         Pick::Login {
             provider,
@@ -244,24 +252,21 @@ fn item(index: usize, row: &OptionRow) -> SelectItem {
             let status = if on { "in scope" } else { "off" };
             return SelectItem::new(&key, &clean(&format!("{mark} {id}")))
                 .with_description(&clean(&format!("{provider} · {status}")))
-                .with_search_text(&clean(&format!("{provider} {id} {name} {label}")));
+                .with_search_text(&model_search_text(format!("{provider} {id}"), &label));
         }
         Pick::Model {
             request: data,
             display,
+            ..
         } => {
             let id = data["modelId"].as_str().unwrap_or_default();
             let provider = data["provider"].as_str().unwrap_or_default();
-            let title = if display.is_empty() {
-                id.rsplit([':', '/']).next().unwrap_or(id)
-            } else {
-                display
-            };
-            return SelectItem::new(&key, &clean(title))
-                .with_description(&label)
-                .with_search_text(&clean(&format!(
-                    "{provider} {name} {provider} {id} {title}"
-                )));
+            return SelectItem::new(&key, &model_title(data, display))
+                .with_description(&format!("{name}{selected}"))
+                .with_search_text(&model_search_text(
+                    format!("{provider} {name} {provider} {id}"),
+                    display,
+                ));
         }
         Pick::Set(data) if data["thinkingLevel"].is_string() || data["level"].is_string() => (
             name,
@@ -331,10 +336,11 @@ impl OptionsPicker {
             });
         }
         let list = Arc::new(list);
-        if let Some(i) = rows.iter().position(|r| r.label.ends_with(" (current)")) {
+        if let Some(i) = rows.iter().position(|r| r.current) {
             list.set_selected_index(i)
         }
         let search = match title {
+            "Filter tools" => Some((title, "Type to filter · Enter toggles · Esc closes")),
             "Models" => Some(("Select model", "Type to filter by name, provider, or id")),
             "Default model" => Some(("Default model", "Type to filter by name, provider, or id")),
             "Providers" => Some((
@@ -359,9 +365,6 @@ impl OptionsPicker {
                 Some(hint),
                 list,
             ))),
-            None if title == "Tools" => {
-                PickerView::Tools(Arc::new(SearchableSelectList::new(None, None, list)))
-            }
             None => PickerView::List(list),
         };
         Ok(Self {
@@ -384,28 +387,49 @@ impl OptionsPicker {
         Some(self.rows.get(self.view.index()?)?.pick.clone())
     }
 
-    pub fn restore_cursor(&self, old: &Self) {
-        let (PickerView::Search(new) | PickerView::Tools(new)) = self.view.as_ref() else {
-            return;
+    // Replacing the input to restore its text also moves the caret to the
+    // end. Only the checkbox rows change when a model or tool is toggled.
+    fn refresh_toggles(&self) {
+        let list = match self.view.as_ref() {
+            PickerView::Search(view) => view.list(),
+            PickerView::List(list) => list,
+            _ => return,
         };
-        let query = old.view.query();
-        new.set_search_text(&query);
-        if let Some(index) = old.view.index() {
-            let items = self
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(i, row)| item(i, row))
-                .collect::<Vec<_>>();
-            let filtered = rpi_tui::fuzzy_filter(&items, &query, |i| i.search_key());
-            let key = index.to_string();
-            if let Some(position) = filtered.iter().position(|item| item.value == key) {
-                new.list().set_selected_index(position)
+        let query = self.view.query();
+        let items = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| item(i, row))
+            .collect::<Vec<_>>();
+        let selected = self.view.index().and_then(|index| {
+            if query.is_empty() {
+                return Some(index);
             }
+            let key = index.to_string();
+            rpi_tui::fuzzy_filter(&items, &query, |i| i.search_key())
+                .iter()
+                .position(|i| i.value == key)
+        });
+        list.set_items(items);
+        if !query.is_empty() {
+            list.set_filter(&query);
+        }
+        if let Some(position) = selected {
+            list.set_selected_index(position);
         }
     }
 
-    pub fn toggle_scope(&self, key: &str) -> Result<Self, String> {
+    pub fn update_tools(&mut self, rows: Vec<OptionRow>) -> Result<(), String> {
+        if rows.is_empty() {
+            return Err("Tools are unavailable for this session".into());
+        }
+        self.rows = rows;
+        self.refresh_toggles();
+        Ok(())
+    }
+
+    pub fn toggle_scope(&mut self, key: &str) -> Result<(), String> {
         let mut scope = self.scope.clone().ok_or("No active model scope")?;
         let (_, id) = key.split_once('/').ok_or("Invalid model identity")?;
         let bare = scope.iter().any(|entry| entry.eq_ignore_ascii_case(id));
@@ -428,24 +452,14 @@ impl OptionsPicker {
                 }
             }
         }
-        let rows = self
-            .rows
-            .iter()
-            .map(|row| {
-                let mut pick = row.pick.clone();
-                if let Pick::ToggleScopedModel { name, enabled } = &mut pick {
-                    *enabled = in_scope(&scope, name);
-                }
-                OptionRow {
-                    label: row.label.clone(),
-                    pick,
-                }
-            })
-            .collect();
-        let mut picker = Self::new("Cycle scope", rows)?;
-        picker.scope = Some(scope);
-        picker.restore_cursor(self);
-        Ok(picker)
+        for row in &mut self.rows {
+            if let Pick::ToggleScopedModel { name, enabled } = &mut row.pick {
+                *enabled = in_scope(&scope, name);
+            }
+        }
+        self.scope = Some(scope);
+        self.refresh_toggles();
+        Ok(())
     }
 
     pub fn settings(items: Vec<(SettingItem, Pick)>, selected: usize) -> Self {
@@ -458,6 +472,7 @@ impl OptionsPicker {
                 item.value = clean(&item.value);
                 rows.push(OptionRow {
                     label: item.label.clone(),
+                    current: false,
                     pick,
                 });
                 item
@@ -658,6 +673,7 @@ mod tests {
             .into_iter()
             .map(|name| OptionRow {
                 label: name.to_owned(),
+                current: false,
                 pick: Pick::ToggleScopedModel {
                     name: name.to_owned(),
                     enabled: in_scope(&scope, name),
@@ -679,10 +695,61 @@ mod tests {
             panic!()
         };
         assert_eq!(name, "b/shared");
-        let next = picker.toggle_scope(&name).unwrap();
-        assert_eq!(next.view.query(), "shared");
-        assert_eq!(next.view.index(), Some(1));
-        assert_eq!(next.scope.unwrap(), ["a/shared"]);
+        picker
+            .view
+            .key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        picker.toggle_scope(&name).unwrap();
+        assert_eq!(picker.view.query(), "shared");
+        assert_eq!(picker.view.index(), Some(1));
+        assert!(matches!(
+            picker.selected(),
+            Some(Pick::ToggleScopedModel { enabled: false, .. })
+        ));
+        picker.view.paste("X");
+        assert_eq!(picker.view.query(), "shareXd");
+        assert_eq!(picker.scope.unwrap(), ["a/shared"]);
+    }
+
+    #[test]
+    fn filtered_tool_refresh_preserves_the_insertion_point() {
+        let rows = |mark| {
+            vec![OptionRow {
+                label: format!("[{mark}] read"),
+                current: false,
+                pick: Pick::ToggleTool("read".into()),
+            }]
+        };
+        let mut picker = OptionsPicker::new("Filter tools", rows('x'))
+            .unwrap()
+            .with_filter("red");
+        picker
+            .view
+            .key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        picker.update_tools(rows(' ')).unwrap();
+        picker
+            .view
+            .key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        assert_eq!(picker.view.query(), "read");
+        assert_eq!(picker.view.index(), Some(0));
+    }
+
+    #[test]
+    fn model_title_fallback_does_not_add_query_tokens() {
+        for (id, title) in [("odd:", "odd:"), ("dir/", "dir/"), ("dir/model", "model")] {
+            let row = OptionRow {
+                label: format!("p/{id}"),
+                current: true,
+                pick: Pick::Model {
+                    request: serde_json::json!({"provider":"p","modelId":id}),
+                    display: String::new(),
+                    ambiguous: false,
+                },
+            };
+            let result = item(1, &row);
+            assert_eq!(result.label, title);
+            assert_eq!(result.search_key(), format!("p p/{id} p {id}"));
+            assert_eq!(result.description.unwrap(), format!("p/{id} (current)"));
+        }
     }
 
     #[test]

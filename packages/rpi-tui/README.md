@@ -44,8 +44,13 @@ cargo build --locked --manifest-path packages/rpi-tui/Cargo.toml
 
 Run from the project directory with a model configured in rpi. `--rpi` defaults
 to `rpi` on `PATH`. Use `--resume` to choose a saved session in the current
-project. Tab switches between this project and all workspaces in the native session directory. Type a title or ID fragment to filter, move with the arrow keys and press Enter
-to resume. Esc clears the filter, then exits when the filter is empty. `--session-id ID` opens a native transcript
+project. Tab switches between the project and all workspaces in the native
+session directory. Type or paste a title or ID fragment to filter. Move with
+the arrow keys and press Enter to resume. During discovery, the picker waits
+for older pages to be ranked before applying navigation and Enter. The mouse
+wheel moves the selection at startup and scrolls the transcript inside an
+active session. At startup Esc clears the filter, then exits when the filter
+is empty. `--session-id ID` opens a native transcript
 in the current project, including one created outside the TUI index. `--session-dir`
 overrides the native transcript directory. `--registry` overrides the TUI index at
 `~/.rpi-tui/sessions.json`. The default index has one writer. Another local window
@@ -56,10 +61,22 @@ To send prompts on launch, pass one argument per turn. For example,
 requests in order. With the plugin, use `rpi --tui=true "Review the notes"`
 to keep the first prompt separate from the optional flag value.
 The frontend resolves `@FILE` arguments in the launch directory. It attaches
-UTF-8 text and PNG or JPEG images to the first turn. The RPC limits are
-32 KiB of text per turn and up to four images, 1 MiB each and 2 MiB combined.
+UTF-8 text and images to the first turn. PNG and JPEG are sent unchanged.
+Local hosts advertising `semantics.promptImageFormats` as `gif-webp-v1`
+receive original GIF and WebP data for both file arguments and pasted images.
+Other hosts receive a PNG of the first frame. BMP input is always converted
+to a still PNG. Terminal preview conversion does not change the model input.
+An ordered RPC prompt can carry 32 KiB of text and four images. A local
+host advertising `semantics.promptImageBatch: "v1"` accepts up to 63 small
+images, reserving one of the 64 blocks for text. The limits remain 1 MiB per
+image, 2 MiB combined, 2000 pixels per side and 16 million pixels combined.
+Older hosts and remote sessions keep the four-image limit.
 Esc cancels the active run and drops remaining launch prompts. Session
 switches do not repeat these prompts.
+
+In Apple Terminal, iTerm2 and SSH or Mosh sessions, the startup logo uses
+colored terminal cells to avoid gaps between block glyphs. It keeps the same
+eight-row layout and switches to a six-row wordmark in a narrow pane.
 
 Use `--tui-mode regular` for terminal scrollback or `fullscreen` for the default
 scrollable viewport.
@@ -97,13 +114,22 @@ reserves exact startup for RPC children and rejects stdio-owning plugins in an
 exact resource profile. `--tui-footer` accepts `full`, `context`, `hidden` or `auto`.
 
 In a locally owned session, `/session` opens the saved-session picker and
-`/resume ID` opens a known session directly. `/new` starts a session and keeps
-the previous transcript. During a reply, a session switch waits for the
-current turn to settle. Unsent editor text stays in the editor. A running
+`/resume ID` opens a session by its full ID in the current project.
+An unknown ID or an ID from another project opens the picker.
+`/new` starts a session and keeps the previous transcript. During a reply,
+a session switch waits for the current turn to settle. Unsent editor text stays in the editor. A running
 `!` shell command must finish or be cancelled before a switch.
 `/clone` duplicates the current branch and `/fork ID`
 starts a new session at the specified entry. `/name TITLE` names the current
-session in the local index.
+session in the local index. An explicit entry UUID that cannot be found
+leaves the source session active. Staged images stay with the unsent draft
+across a fresh `/new` or `/clear` in the same project. Other successful
+session switches clear the images and show a notice. A failed switch or
+resuming the current session keeps staged images and recovered drafts.
+A fresh session also keeps drafts recovered from the queue. Review any
+remaining drafts with `/draft-next` before switching to another conversation.
+The editor shows the number of images carried over with a draft.
+Forking at an entry keeps the active model, thinking level and tool choices.
 
 On Unix, `--host-socket /absolute/path/to/rpc.sock --session-dir /absolute/path`
 uses a running local Host through the existing private socket transport. On
@@ -136,10 +162,17 @@ Ctrl+G edits the draft with `RPI_EXTERNAL_EDITOR`, `VISUAL` or `EDITOR` when the
 session is idle. Ctrl+Shift+F or `/find QUERY` searches loaded transcript rows.
 Enter and Shift+Enter move through matches. Esc closes search.
 The terminal reads the native agent's `settings.json` keybindings. `/hotkeys`
-shows the active bindings. Use `/hotkeys all` for the additional terminal shortcuts. On Unix, Ctrl+Z hands the terminal back to the shell.
+shows the active bindings. Use `/hotkeys extended` for the additional terminal
+shortcuts. Prompt bindings for clear and interrupt do not replace a selector’s
+own Escape key. Double Escape requires consecutive presses with no text or
+images in the editor. On Unix, Ctrl+Z hands the terminal back to the shell.
 Run `fg` to return to the same draft and session.
 During a run, Enter queues steering and Alt+Enter queues a
-follow-up on hosts that support it. A rejected prompt keeps the draft available.
+follow-up on hosts that support it. In the prompt editor, Alt+Enter sends
+the message directly, including lines beginning with `!`, `!!` or a slash
+command. Use plain Enter to run a command. Credential entry stays in the
+login flow. Submitted text is trimmed at both ends. A rejected prompt
+keeps the original draft available.
 `/queue` lists pending messages. The dock also shows pending steering and
 follow-up messages. With a host that advertises draft recovery,
 `/dequeue` recalls them without interrupting the current run. Esc and `/abort`
@@ -148,13 +181,21 @@ retain their individual text and attachments. The next recovered draft loads
 when the current draft is sent, or use `/draft-next` when the editor is empty.
 `/compact` summarizes a conversation, with optional guidance after the command.
 `/resume-pending` continues an interrupted native run when one is available.
-`/model`, `/provider`, `/thinking`, and `/tools` open selectors. Type to
-filter and use ↑/↓ to highlight a row. In `/tools`, Enter toggles the highlighted
-tool. The session must keep at least one active tool.
+Use ↑/↓ to highlight a row in a selector. Type to filter in `/model` and
+`/provider`. In the `/tools` checklist, Enter toggles the highlighted tool.
+Use `/tools filter` for a searchable checklist. The session must keep at least
+one active tool. In editor suggestions, ↑/↓ and Alt+P/N stop at the first
+and last rows. Enter accepts a highlighted slash command even when the keys
+arrive together. An unambiguous `@file` completion stays in the editor.
+In the middle of a filename, explicitly select a candidate and press Enter
+to replace the whole token. Tab preserves mismatched suffixes. Ordinary
+paths leave the arrow keys available for editor movement and history.
 `/models` lists models and `/model [provider/]id` selects one directly.
 `/thinking LEVEL` sets the reasoning level directly. `/quit` and Ctrl+D with an
-empty draft exit. Ctrl+C clears the draft. Press it twice to exit. In fullscreen mode, Page Up and Page Down scroll by
-one viewport with four lines of overlap. At the edge of the viewport they
+empty draft exit. Saved local sessions print a resume command on exit.
+Temporary sessions omit it. Ctrl+C clears the draft. Press it twice to exit.
+In fullscreen mode, Page Up and Page Down scroll by one viewport with
+four lines of overlap. At the edge of the viewport they
 switch history pages. End jumps to the latest message. Use `/history older`,
 `/history newer` and `/history latest` for the same page navigation. The
 terminal reads up to 50 native entries at a time and retains cursors for the
@@ -168,7 +209,8 @@ A continuation mark indicates more entries. `/skills` and `/context` display
 omits this flag, an owned local session checks the first 16 KiB of the selected
 skill files on startup and successful reload. Paths must belong to a permitted
 skill source and the name and description must match the inventory. Shared
-and exact sessions rely on host metadata. `/context files`, `/context skills` and `/context templates`
+and exact sessions rely on host metadata.
+`/context browse files`, `/context browse skills` and `/context browse templates`
 open paged lists. Type to filter the current page. Page Down applies a new
 query across pages, then Page Down and Page Up browse the results.
 
@@ -187,10 +229,21 @@ commands. Commands that return a
 selector or editor can continue through the TUI. User questions use a separate
 input area, preserving the current chat draft. Use ↑/↓ and Enter to select,
 Space to toggle multiple answers, or choose “Type another answer…” when
-offered. Esc cancels the question. Paste explicit local PNG or JPEG paths to
-stage images. Separate paths with newlines or use quotes and escaped spaces.
-Ctrl+V accepts local bitmaps and file lists from Finder or Explorer.
-Use `/detach-images` to remove staged images. Click reasoning to expand or
+offered. Esc cancels the question. Paste local image paths to stage images.
+Relative paths and extensionless files work too. The frontend detects the format from the bytes
+and applies the same conversion as for startup attachments. A symbolic
+link or a path with an unfinished quote stays in the editor as text.
+Newline-separated paths accept Finder's escaped spaces. Drops exceeding any negotiated image limit
+leave existing attachments unchanged.
+Separate paths with newlines or use quotes and escaped spaces. The editor
+treats pastes larger than 16 KiB or containing more than 64 paths as text.
+Check the draft before sending a long file list. When a picker, search box or
+dialog has focus, pasted paths stay in that field or are ignored.
+Ctrl+V accepts local bitmaps and file lists from Finder or Explorer. Over SSH
+or Mosh, use the terminal’s paste command to supply text from the client.
+An image-only draft keeps Ctrl+D from exiting. Enter runs `/detach-images`
+locally, even while a reply is streaming. Alt+Enter sends literal prompt text
+and any staged images. Click reasoning to expand or
 collapse it. Images and commands depend on the model and transport capabilities.
 
 SSH and Mosh clients copy via OSC 52. Paste from the client terminal in
@@ -225,8 +278,9 @@ Startup leaves the saved choice intact. The terminal checks the
 active theme file once a second. A failed edit keeps the previous palette
 and reports the error. A successful edit reapplies the palette and saves the active theme.
 Switching to a preset stops the watch. After the active file is deleted,
-`/reload` falls back to dark. `/images [on|off]` controls inline
-image rendering, including images already in the transcript. The frontend saves
+`/reload` falls back to dark. `/images` opens the inline image selector, including
+when given `on` or `off`. Use `/images set on` or `/images set off` to apply
+the change directly, including to images already in the transcript. The frontend saves
 these choices in the native agent’s `settings.json`. Existing `tui-settings.json` preferences supply defaults for unset fields.
 
 `/name NAME` saves a display name in the native transcript. `/export [md|html|jsonl]`
@@ -295,11 +349,13 @@ workflow status and outstanding counts without showing queue text.
 
 With a host that advertises tree RPC, `/tree` opens the current session tree.
 The selector opens on the current leaf, with entries in chronological order.
-Type to filter by type, sequence, ID or preview. For trees larger than 320
-entries, Page Up reads the previous window and Page Down the next, keeping
-the filter in place. Press Enter on a highlighted
-row to move to that entry, or Esc to cancel. Continuing from an older
-entry creates a new branch. `/reload` asks a supporting native RPC session to
+Type to search by type, sequence, ID or preview. On trees larger than 640
+entries, the selector scans older metadata in 40-entry pages and ranks the
+best 640 matches. Editing the query restarts the scan. Page Up and Page Down
+browse individual windows with the same filter. Enter moves to the highlighted
+entry. If the search is still running, Enter waits for the final ranking.
+Editing the query, paging or pressing Esc cancels a pending selection.
+Continuing from an older entry creates a new branch. `/reload` asks a supporting native RPC session to
 reload extensions, skills, prompts and settings in place. Frozen named Host
 profiles and exact resource selections require a host-side restart or rebind.
 
@@ -317,17 +373,23 @@ Exact resource profiles retain their pinned resources and owner-managed settings
 
 ## Compare with the built-in terminal
 
-The full-screen reference is [pi-rust f1ebb788](https://github.com/bigfish1913/pi-rust/tree/f1ebb7886eb4e5cde5cc992238e39963fef4472a)
-with `--native-tui`. The same executable serves the extension's RPC session.
-Use the source revision to identify the reference because different builds
-can report the same rpi version.
+The installed TUI workflow builds two native references. The current one
+uses the exact `rpi-tui` revision in [Cargo.toml](Cargo.toml), including the
+main-screen repaint fix from [pi-rust #605](https://github.com/bigfish1913/pi-rust/pull/605).
+The compatibility reference is [pi-rust f1ebb788](https://github.com/bigfish1913/pi-rust/tree/f1ebb7886eb4e5cde5cc992238e39963fef4472a).
+Different revisions can report the same version. In each comparison the
+same binary runs the native UI with `--native-tui` and serves the RPC child.
 
 The screen comparison runs both frontends in temporary agent directories with
 the same loopback model. It replays terminal output at 116×38, 80×32 and 80×24,
-checking text, color, emphasis and editor cursor placement. For a native host
-with the responsive rPi logo it compares the full viewport. For older builds
-that print a built-in TUI retirement notice it compares the shared header,
-active dock and matching transcript blocks. The extension omits that notice.
+checking text, color, emphasis and editor cursor placement. When the native
+host displays its migration notice, the test compares the visible launch
+header and dock, then opens fresh sessions to compare every row and column.
+The extension omits the native migration notice.
+
+The editor also closes obsolete suggestions after Alt+Enter and reuses
+an existing closing quote in a completed path. These prevent a popup for
+an empty editor and a second quote after the filename.
 
 ```sh
 python3 packages/rpi-tui/tests/native_parity.py \
@@ -339,7 +401,23 @@ python3 packages/rpi-tui/tests/native_parity.py \
 For a matching native build, add `--all target/debug/librpi_ask_user.dylib`
 to either command to run the main suites. This includes a 42×24 comparison
 of the compact logo, wrapped notices, selectors, and footer, which can also
-be run separately with `--narrow`. Use `--regular` to compare 100×50
+be run separately with `--narrow`. Use `--completion` to check the Apple
+Terminal and SSH logo, burst input, mid-token completion, literal follow-ups,
+selector keys and the saved session ID printed on exit. The installed TUI
+workflow exercises plain `rpi` after installing a temporary release. On Linux
+and macOS it runs `--all` on the compatibility reference and `--shared` on
+the current reference, for both plugin and standalone entry points.
+`--shared` covers fullscreen, narrow and regular modes, selectors, session
+changes during streaming and long trees. Use `--session-filter` to exercise
+both session pickers with more than one page of journals. It checks immediate
+Enter, delayed selection, Tab, explicit navigation, wheel routing and Escape
+against the model request history and the journal that received the prompt.
+The workflow also checks the real
+RPC queue, draft and image recovery, progress negotiation, double Escape,
+live reload and session switches on the current host. Use `--selectors` for Chinese
+filters, duplicate IDs, provider aliases, stale model scopes, key remapping
+and shrinking and restoring a live picker. Use `--long-tree` to
+search and navigate a 690-entry session created by the native fixture. Use `--regular` to compare 100×50
 main-screen rendering through menus, two replies, usage and recall. It checks
 the displayed leaf UUID against each journal and verifies that neither frontend
 opens the alternate screen. Use `--startup` for the launch-time
@@ -372,6 +450,25 @@ Use `--resources` to check hidden flags across reloads, search, completion, and 
 activation during a turn. The loopback model checks the received text
 after a skill file changes and for both forms of a template name.
 Use `--clipboard` for two pasted images, OSC 52 payload bytes and size limits.
+Run `native_parity.py --host-alignment` with `--host` and either `--extension`
+or `--tui` against the matching native build. This separate suite requires
+batch and original GIF/WebP support, plus a host that reports
+`exactProviderMatch: true` in `get_available_models`. Two local model servers
+check that cycling between providers differing only in case reaches the
+selected endpoint. Older hosts cannot safely route these collisions, so the
+frontend rejects ambiguous switches. The suite compares macOS and SSH logo cells,
+quoted completions, picker and search paste, image removal, damaged images
+and exact branch selection. It checks ordered image bytes at the loopback
+model, entry IDs in the destination journal and the first prompt sent
+immediately after a clone. This suite also needs the native fixes for
+consecutive submissions, focused paste, startup filter editing, repeated search and configured
+`/hotkeys extended`. It submits a prompt, `/new` and more typing in one PTY
+write and verifies the resulting journals. It also sends Esc, Ctrl+Shift+F
+and a bracketed image path in one PTY write. The path must stay in search.
+Esc followed directly by the same paste must attach the image to the draft.
+Both builds need the [Unix input fix](../../vendor/crossterm/README.md).
+The native-only migration notice is specific to launch. Comparisons with
+a host showing this notice use a fresh session for the shared UI.
 This uses a pseudo-terminal and leaves the system clipboard alone.
 Use `--turns` for `/new` during generation, checking both journals and the
 draft after the switch. It also covers search, navigation and exit.
@@ -401,7 +498,7 @@ Use `--tasks target/debug/librpi_plan_mode.dylib target/debug/librpi_todo.dylib`
 after building `rpi-plan-mode` and `rpi-todo`. The test exercises repeated
 updates to both panels, Ctrl+O, `/plan show`, `/plan status` and journal restore.
 To reproduce the complete screen checks on macOS, build the fixtures in
-this checkout and set `HOST` to the reference executable. On Linux change
+this checkout and set `HOST` to the compatibility executable. On Linux change
 the library suffix to `.so`.
 
 ```sh
@@ -426,6 +523,18 @@ the status glyph, viewport, styles, token totals, cursor visibility and editor
 caret. A hidden terminal pen in a selection-only list has no visible position.
 The extension uses its own `rpi-tui` identifier for OSC 7501. Successful
 turns report `done`, cancellations report `idle` and failures report `error`.
+`RPI_PROGRAM_STATUS` takes precedence over `PI_PROGRAM_STATUS`. Use `1`, `true`
+or `on` to enable, `0`, `false` or `off` to disable, or `auto` for discovery.
+
+Run the following against the paired host to test both frontends and the
+native UI. Add `--frontends-only` to the progress test when the native build
+predates the draft and double-Escape fixes.
+
+```sh
+python3 packages/rpi-tui/tests/pty_progress_escape.py \
+  --host "$HOST" --tui target/debug/rpi-tui \
+  --extension target/debug/librpi_tui_extension.dylib
+```
 
 ## Verify with a pseudo-terminal
 
