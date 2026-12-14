@@ -485,9 +485,80 @@ test("related files list every touched path and previews project files", async (
     outside.getByRole("button", { name: /Copy path/ }),
   ).toBeVisible();
   await expect(outside.getByRole("button", { name: "Preview" })).toHaveCount(0);
+  // Project-contained rows expose a download action; outside paths never do.
+  await expect(
+    panel.getByRole("button", { name: "Download src/main.rs", exact: true }),
+  ).toBeVisible();
+  await expect(outside.getByRole("button", { name: /Download/ })).toHaveCount(
+    0,
+  );
   // A project-contained path opens the shared preview, with download.
   await panel.getByText("main.rs").click();
   await expect(page.getByText("src/main.rs")).toBeVisible({
     timeout: 10_000,
   });
+});
+
+test("workbench downloads files from every tab", async ({ page }) => {
+  const downloads: Array<{ path: string; root: string | null }> = [];
+  await mockHost(page, {});
+  await page.route("**/api/v1/**", async (route: Route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/v1/projects/project-a/related-files") {
+      return route.fulfill({ json: { files: related, truncated: false } });
+    }
+    if (/\/projects\/[^/]+\/download$/.test(url.pathname)) {
+      downloads.push({
+        path: url.searchParams.get("path") ?? "",
+        root: url.searchParams.get("root"),
+      });
+      return route.fulfill({
+        status: 200,
+        contentType: "application/octet-stream",
+        body: "file bytes",
+      });
+    }
+    return route.fallback();
+  });
+  await page.goto("/?session=session-1");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Toggle project files" }).click();
+  const workbench = page.getByRole("complementary", {
+    name: "Project files and changes",
+  });
+  const panel = workbench.locator(".workbench-browser");
+  // Files tab: a download icon next to each file, not directories.
+  await expect(
+    panel.getByRole("button", { name: "Download README.md", exact: true }),
+  ).toBeVisible();
+  await panel
+    .getByRole("button", { name: "Download README.md", exact: true })
+    .click();
+  await expect(workbench.getByRole("status")).toContainText("Download started");
+  // Open the file so the heading-level download action appears.
+  await panel.getByRole("button", { name: "README.md", exact: true }).click();
+  await expect(workbench.getByLabel("File contents")).toBeVisible();
+  await workbench
+    .locator(".source-heading")
+    .getByRole("button", { name: "Download README.md", exact: true })
+    .click();
+  // Changes tab: a download icon next to the changed file.
+  await workbench.getByRole("tab", { name: /Changes/ }).click();
+  await workbench
+    .locator(".change-group")
+    .filter({ hasText: "Staged" })
+    .getByRole("button", { name: "Download README.md", exact: true })
+    .click();
+  await workbench.getByRole("tab", { name: "Related" }).click();
+  await panel
+    .getByRole("button", { name: "Download src/main.rs", exact: true })
+    .click();
+  expect(downloads).toEqual([
+    { path: "README.md", root: null },
+    { path: "README.md", root: null },
+    { path: "README.md", root: null },
+    { path: "src/main.rs", root: null },
+  ]);
 });

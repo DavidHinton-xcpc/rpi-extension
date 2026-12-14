@@ -3,6 +3,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  Download,
   Eye,
   FileCode2,
   Files,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  ApiError,
   type ChangedFile,
   type FileEntry,
   type GitStatus,
@@ -261,6 +263,43 @@ export function Workbench({
     };
   }, [project.id, active, refresh, tick]);
 
+  const [downloading, setDownloading] = useState("");
+  const [downloadNotice, setDownloadNotice] = useState("");
+  /** Download a project-contained file with the same opaque-bytes API the preview uses. */
+  async function downloadFile(path: string, root?: string) {
+    const key = `${root ?? ""}:${path}`;
+    if (downloading === key) return;
+    setDownloading(key);
+    setDownloadNotice("");
+    try {
+      const blob = await api.download(project.id, path, { root });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = path.split("/").pop() || "download";
+      anchor.rel = "noopener";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      setDownloadNotice(zh ? "已开始下载" : "Download started");
+    } catch (cause) {
+      const routeMissing =
+        cause instanceof ApiError && cause.code === "route-missing";
+      setDownloadNotice(
+        routeMissing
+          ? zh
+            ? "当前服务版本不支持下载"
+            : "This service cannot download files"
+          : cause instanceof Error
+            ? cause.message
+            : String(cause),
+      );
+    } finally {
+      setDownloading("");
+    }
+  }
+
   function open(view: View) {
     setViews((current) =>
       current.some((item) => viewKey(item) === viewKey(view))
@@ -290,20 +329,35 @@ export function Workbench({
             <span>{files.length}</span>
           </h3>
           {files.map((file) => (
-            <button
+            <div
               key={file.path}
               className={`workspace-file-row ${active?.mode === "diff" && active.path === file.path && active.staged === staged ? "selected" : ""}`}
-              onClick={() => open({ path: file.path, mode: "diff", staged })}
               title={
                 file.originalPath
                   ? `${file.originalPath} → ${file.path}`
                   : file.path
               }
             >
-              <FileCode2 size={14} />
-              <span>{file.path}</span>
+              <button
+                type="button"
+                className="workspace-file-open"
+                onClick={() => open({ path: file.path, mode: "diff", staged })}
+                title={file.path}
+              >
+                <FileCode2 size={14} />
+                <span>{file.path}</span>
+              </button>
               <code className="git-status-label">{file.status.trim()}</code>
-            </button>
+              <button
+                type="button"
+                className="icon-button workspace-file-download"
+                aria-label={`${zh ? "下载" : "Download"} ${file.path}`}
+                title={zh ? "下载文件" : "Download file"}
+                onClick={() => void downloadFile(file.path)}
+              >
+                <Download size={14} />
+              </button>
+            </div>
           ))}
         </section>
       )
@@ -384,14 +438,31 @@ export function Workbench({
                       )}
                     </span>
                     {link ? (
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-label={zh ? "预览" : "Preview"}
-                        onClick={() => onPreview?.(link)}
-                      >
-                        <FileCode2 size={13} />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={zh ? "预览" : "Preview"}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onPreview?.(link);
+                          }}
+                        >
+                          <FileCode2 size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`${zh ? "下载" : "Download"} ${file.path}`}
+                          title={zh ? "下载文件" : "Download file"}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void downloadFile(link.path, link.root);
+                          }}
+                        >
+                          <Download size={13} />
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
@@ -469,6 +540,11 @@ export function Workbench({
             )}
           </button>
         </div>
+        {downloadNotice && (
+          <span className="workbench-download-notice" role="status">
+            {downloadNotice}
+          </span>
+        )}
         <button
           className="icon-button"
           aria-label={zh ? "刷新项目" : "Refresh project"}
@@ -559,30 +635,46 @@ export function Workbench({
               </p>
             ) : (
               entries.map((entry) => (
-                <button
+                <div
                   key={entry.path}
                   className={`workspace-file-row ${active?.mode === "file" && active.path === entry.path ? "selected" : ""}`}
-                  onClick={() =>
-                    entry.kind === "directory"
-                      ? setDirectory(entry.path)
-                      : isRichPreviewPath(entry.path)
-                        ? setPreview({ path: entry.path })
-                        : open({
-                            path: entry.path,
-                            mode: "file",
-                            staged: false,
-                          })
-                  }
                   title={entry.path}
                 >
-                  {entry.kind === "directory" ? (
-                    <Folder size={14} />
-                  ) : (
-                    <FileCode2 size={14} />
+                  <button
+                    type="button"
+                    className="workspace-file-open"
+                    onClick={() =>
+                      entry.kind === "directory"
+                        ? setDirectory(entry.path)
+                        : isRichPreviewPath(entry.path)
+                          ? setPreview({ path: entry.path })
+                          : open({
+                              path: entry.path,
+                              mode: "file",
+                              staged: false,
+                            })
+                    }
+                  >
+                    {entry.kind === "directory" ? (
+                      <Folder size={14} />
+                    ) : (
+                      <FileCode2 size={14} />
+                    )}
+                    <span>{entry.name}</span>
+                    {entry.kind === "directory" && <ChevronRight size={12} />}
+                  </button>
+                  {entry.kind === "file" && (
+                    <button
+                      type="button"
+                      className="icon-button workspace-file-download"
+                      aria-label={`${zh ? "下载" : "Download"} ${entry.path}`}
+                      title={zh ? "下载文件" : "Download file"}
+                      onClick={() => void downloadFile(entry.path)}
+                    >
+                      <Download size={14} />
+                    </button>
                   )}
-                  <span>{entry.name}</span>
-                  {entry.kind === "directory" && <ChevronRight size={12} />}
-                </button>
+                </div>
               ))
             )}
           </>
@@ -673,6 +765,16 @@ export function Workbench({
                   ? "只读"
                   : "Read only"}
             </span>
+            <button
+              type="button"
+              className="source-download"
+              aria-label={`${zh ? "下载" : "Download"} ${active.path}`}
+              title={zh ? "下载文件" : "Download file"}
+              onClick={() => void downloadFile(active.path)}
+            >
+              <Download size={14} aria-hidden="true" />
+              {zh ? "下载" : "Download"}
+            </button>
           </div>
           <div
             className="source-preview"

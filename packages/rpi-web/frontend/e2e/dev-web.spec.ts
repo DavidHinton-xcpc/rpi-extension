@@ -1567,7 +1567,7 @@ test("file previews, staged diffs and project switching use the selected root", 
   await workbench
     .locator(".change-group")
     .filter({ hasText: "Staged" })
-    .getByRole("button")
+    .getByRole("button", { name: "README.md", exact: true })
     .click();
   await expect(workbench.getByLabel("File contents")).toContainText(
     "+staged change",
@@ -1576,7 +1576,7 @@ test("file previews, staged diffs and project switching use the selected root", 
   await workbench
     .locator(".change-group")
     .filter({ hasText: "Working changes" })
-    .getByRole("button")
+    .getByRole("button", { name: "README.md", exact: true })
     .click();
   await expect(workbench.getByLabel("File contents")).toContainText(
     "+working change",
@@ -10755,7 +10755,7 @@ test("bash card folds a multiline command into one line and strips ANSI output",
             toolName: "bash",
             isError: false,
             content: [
-              { type: "text", text: "\u001b[32mok\u001b[0m\n2 passing" },
+              { type: "text", text: "^[[32mok^[[0m\n2 passing" },
             ],
           },
         ],
@@ -10776,7 +10776,7 @@ test("bash card folds a multiline command into one line and strips ANSI output",
   await expect(page.locator(".shell-description")).toHaveText("Run tests");
   await expect(page.locator(".shell-input")).toContainText("detectOpenHandles");
   await expect(page.locator(".shell-output")).toHaveText("ok 2 passing");
-  await expect(page.locator(".tool-card")).not.toContainText("\u001b");
+  await expect(page.locator(".tool-card")).not.toContainText("^[");
   await page.setViewportSize({ width: 390, height: 844 });
   expect(
     await page.evaluate(

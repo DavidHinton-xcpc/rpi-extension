@@ -191,6 +191,34 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.workspace-file-open {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.workspace-file-open > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-file-download {
+  width: 24px;
+  height: 24px;
+  margin-left: 2px;
+}
+.workspace-file-row.selected .workspace-file-download {
+  color: var(--blue-text);
+}
 .workspace-file-row.selected {
   background: var(--blue-soft);
   color: var(--blue-text);
@@ -279,6 +307,34 @@
   gap: 4px;
   font-size: 11px;
   white-space: nowrap;
+}
+.source-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--soft);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+@media (hover: hover) {
+  .source-download:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+.workbench-download-notice {
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 30%;
 }
 .source-preview {
   flex: 1;
