@@ -5627,43 +5627,62 @@ test("image viewer reaches every overflowing edge without page zoom", async ({
     )
     .toBeGreaterThan(3);
 
-  // Expose the far edge: image left reaches viewport left (and vice versa).
-  const directionNames = {
-      left: { x: 1, y: 0 },
-      right: { x: -1, y: 0 },
-    } as const;
-  for (const [key, direction] of Object.entries(directionNames) as [
-    keyof typeof directionNames,
-    { x: number; y: number },
+  // Expose every far edge on axes that overflow: image boundary reaches the
+  // viewport boundary. Pan limits must be computed from the scaled image.
+  const directions = {
+    left: { axis: "x", sign: 1 },
+    right: { axis: "x", sign: -1 },
+    up: { axis: "y", sign: 1 },
+    down: { axis: "y", sign: -1 },
+  } as const;
+  for (const [edge, direction] of Object.entries(directions) as [
+    keyof typeof directions,
+    { axis: "x" | "y"; sign: number },
   ][]) {
+    const axis = direction.axis;
+    const length = axis === "x" ? box.width : box.height;
+    const scale = await image.evaluate((element: HTMLImageElement) => {
+      const match = /scale\(([0-9.]+)\)/.exec(element.style.transform);
+      return match ? Number(match[1]) : 1;
+    });
+    const overflow =
+      (axis === "x" ? fitted.width : fitted.height) * scale -
+      (axis === "x" ? box.width : box.height);
+    if (overflow <= 4) continue;
     for (let repeat = 0; repeat < 12; repeat++) {
-      const start = {
-        x: origin.x - direction.x * (box.width / 2 - 8),
-        y: origin.y,
-      };
-      await page.mouse.move(start.x, start.y);
+      const dragStart =
+        axis === "x"
+          ? origin.x - direction.sign * (length / 2 - 8)
+          : origin.y - direction.sign * (length / 2 - 8);
+      const dragEnd = dragStart + direction.sign * (length - 16);
+      await page.mouse.move(
+        axis === "x" ? dragStart : origin.x,
+        axis === "y" ? dragStart : origin.y,
+      );
       await page.mouse.down();
       await page.mouse.move(
-        start.x + direction.x * (box.width - 16),
-        start.y,
+        axis === "x" ? dragEnd : origin.x,
+        axis === "y" ? dragEnd : origin.y,
         { steps: 4 },
       );
       await page.mouse.up();
     }
     const reached = await image.evaluate(
-      (element, edge) => {
+      (element, edgeName) => {
         const rect = element.getBoundingClientRect();
-        const viewport = element.parentElement!.getBoundingClientRect();
+        const viewportRect = element.parentElement!.getBoundingClientRect();
         const checks: Record<string, boolean> = {
-          left: Math.abs(rect.left - viewport.left) <= 2,
-          right: Math.abs(rect.right - viewport.right) <= 2,
+          left: Math.abs(rect.left - viewportRect.left) <= 2,
+          right: Math.abs(rect.right - viewportRect.right) <= 2,
+          up: Math.abs(rect.top - viewportRect.top) <= 2,
+          down: Math.abs(rect.bottom - viewportRect.bottom) <= 2,
         };
-        if (checks[edge]) return "ok";
-        return `${edge}: ${element.style.transform}|${rect.left}|${rect.right}|${viewport.left}|${viewport.right}`;
+        if (checks[edgeName]) return "ok";
+        return `${edgeName}: ${element.style.transform}|${rect.left}|${rect.right}|${rect.top}|${rect.bottom}|${viewportRect.left}|${viewportRect.right}|${viewportRect.top}|${viewportRect.bottom}`;
       },
-      key,
+      edge,
     );
-    expect(reached, `${key} edge: ${reached}`).toMatch(/^ok$/);
+    expect(reached, `${edge} edge: ${reached}`).toMatch(/^ok$/);
   }
 
   expect(await page.evaluate(() => visualViewport.scale)).toBe(pageBefore.scale);
