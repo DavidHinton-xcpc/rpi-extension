@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, Copy, FileText, X } from "lucide-react";
+import { writeClipboardText } from "./clipboard";
 import { translate, type Language } from "./i18n";
 import { userMessageParts } from "./attachments";
 import { ZoomableImage } from "./ZoomableImage";
@@ -95,13 +96,9 @@ export function AttachmentCard({
           className="attachment-copy"
           aria-label={copied ? t("copied") : t("copyAttachmentPath")}
           onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(path);
-              setCopied(true);
-              setCopyFailed(false);
-            } catch {
-              setCopyFailed(true);
-            }
+            const success = await writeClipboardText(path);
+            setCopied(success);
+            setCopyFailed(!success);
           }}
         >
           {copied ? <Check size={13} /> : <Copy size={13} />}

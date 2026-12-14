@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError, type Project } from "./api";
+import { writeClipboardText } from "./clipboard";
 import { lookupProjectPath, type ProjectFileMatch } from "./fileLookup";
 import { readWorkbook, type WorkbookPreview } from "./spreadsheet";
 import { translate, type Language } from "./i18n";
@@ -407,14 +408,14 @@ export function FilePreview({
       targetRef.current?.scrollIntoView({ block: "center" });
   }, [content]);
   async function copy(value: string, label: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(label);
-    } catch {
-      setCopied(
-        zh ? "复制失败，请手动选择" : "Copy unavailable; select text manually",
-      );
-    }
+    const success = await writeClipboardText(value);
+    setCopied(
+      success
+        ? label
+        : zh
+          ? "复制失败，请手动选择"
+          : "Copy unavailable; select text manually",
+    );
   }
   return createPortal(
     <dialog

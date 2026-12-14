@@ -21,6 +21,7 @@ import {
   type Project,
   type RelatedFile,
 } from "./api";
+import { writeClipboardText } from "./clipboard";
 import { FilePreview } from "./FilePreview";
 import { projectFileLink, type ProjectFileLink } from "./messageLinks";
 import type { Language } from "./i18n";
@@ -401,9 +402,7 @@ export function Workbench({
                             ? "复制路径（项目外暂不可下载）"
                             : "Copy path (outside the project)"
                         }
-                        onClick={() =>
-                          void navigator.clipboard?.writeText(file.path)
-                        }
+                        onClick={() => void writeClipboardText(file.path)}
                       >
                         <Copy size={13} />
                       </button>

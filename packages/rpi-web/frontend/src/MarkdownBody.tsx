@@ -15,6 +15,7 @@ import { Check, Copy } from "lucide-react";
 import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
+import { writeClipboardText } from "./clipboard";
 import { translate, type Language } from "./i18n";
 import { ZoomableImage } from "./ZoomableImage";
 import { MermaidBlock } from "./MermaidBlock";
@@ -102,6 +103,7 @@ function CodeBlock({
   firstLine?: number;
 }) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [wrap, setWrap] = useState(false);
   const text = codeText(children).replace(/\n$/, "");
   const numbered = useMemo(() => {
@@ -122,13 +124,13 @@ function CodeBlock({
 
   async function copyCode() {
     if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // Clipboard access can be denied; the code remains selectable.
-    }
+    const success = await writeClipboardText(text);
+    setCopied(success);
+    setCopyFailed(!success);
+    window.setTimeout(() => {
+      setCopied(false);
+      setCopyFailed(false);
+    }, 1600);
   }
 
   return (
@@ -153,11 +155,17 @@ function CodeBlock({
           aria-label={
             copied
               ? translate(language, "copied")
-              : translate(language, "copyCode")
+              : copyFailed
+                ? translate(language, "copyFailed")
+                : translate(language, "copyCode")
           }
         >
           {copied ? <Check size={12} /> : <Copy size={12} />}
-          {!header && translate(language, copied ? "copied" : "copyCode")}
+          {!header &&
+            translate(
+              language,
+              copied ? "copied" : copyFailed ? "copyFailed" : "copyCode",
+            )}
         </button>
       </div>
       <pre>{numbered}</pre>

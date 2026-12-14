@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { writeClipboardText } from "./clipboard";
 import { translate, type Language } from "./i18n";
 import { ZoomableImage } from "./ZoomableImage";
 import { renderMermaid } from "./mermaidRenderer";
@@ -16,6 +17,7 @@ export function MermaidBlock({
   );
   const [sourceMode, setSourceMode] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [result, setResult] = useState<{
     key: string;
     url?: string;
@@ -61,12 +63,9 @@ export function MermaidBlock({
     return () => clearTimeout(timer);
   }, [copied]);
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(source);
-      setCopied(true);
-    } catch {
-      /* Source remains selectable. */
-    }
+    const success = await writeClipboardText(source);
+    setCopied(success);
+    setCopyFailed(!success);
   }
 
   return (
@@ -89,10 +88,12 @@ export function MermaidBlock({
             type="button"
             className="markdown-copy"
             onClick={() => void copy()}
-            aria-label={t(copied ? "copied" : "copyCode")}
+            aria-label={t(
+              copied ? "copied" : copyFailed ? "copyFailed" : "copyCode",
+            )}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
-            {t(copied ? "copied" : "copyCode")}
+            {t(copied ? "copied" : copyFailed ? "copyFailed" : "copyCode")}
           </button>
         </div>
       </div>
