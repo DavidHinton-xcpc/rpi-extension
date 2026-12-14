@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- *(web)* download buttons across the project file panel: each file row in the Files/Changes/Related tabs and the active file's toolbar now downloads the file directly
+
 ## [0.2.1-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.0...rpi-web-v0.2.1-preview) - 2026-12-14
 
 ### Fixed

@@ -1567,7 +1567,7 @@ test("file previews, staged diffs and project switching use the selected root", 
   await workbench
     .locator(".change-group")
     .filter({ hasText: "Staged" })
-    .getByRole("button")
+    .getByRole("button", { name: "README.md", exact: true })
     .click();
   await expect(workbench.getByLabel("File contents")).toContainText(
     "+staged change",
@@ -1576,7 +1576,7 @@ test("file previews, staged diffs and project switching use the selected root", 
   await workbench
     .locator(".change-group")
     .filter({ hasText: "Working changes" })
-    .getByRole("button")
+    .getByRole("button", { name: "README.md", exact: true })
     .click();
   await expect(workbench.getByLabel("File contents")).toContainText(
     "+working change",

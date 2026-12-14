@@ -200,6 +200,12 @@ async function mockHost(
           branch: "main",
           files: [
             { path: "README.md", status: "MM", staged: true, unstaged: true },
+            {
+              path: "removed.txt",
+              status: "D ",
+              staged: true,
+              unstaged: false,
+            },
           ],
         },
       });
@@ -485,9 +491,97 @@ test("related files list every touched path and previews project files", async (
     outside.getByRole("button", { name: /Copy path/ }),
   ).toBeVisible();
   await expect(outside.getByRole("button", { name: "Preview" })).toHaveCount(0);
+  // Project-contained rows expose a download action; outside paths never do.
+  await expect(
+    panel.getByRole("button", { name: "Download src/main.rs", exact: true }),
+  ).toBeVisible();
+  await expect(outside.getByRole("button", { name: /Download/ })).toHaveCount(
+    0,
+  );
   // A project-contained path opens the shared preview, with download.
   await panel.getByText("main.rs").click();
   await expect(page.getByText("src/main.rs")).toBeVisible({
     timeout: 10_000,
   });
+});
+
+test("workbench downloads the working copy and labels staged or deleted files", async ({
+  page,
+}) => {
+  const downloads: Array<{ path: string; root: string | null; bytes: string }> =
+    [];
+  await mockHost(page, {});
+  await page.route("**/api/v1/**", async (route: Route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/v1/projects/project-a/related-files") {
+      return route.fulfill({ json: { files: related, truncated: false } });
+    }
+    if (/\/projects\/[^/]+\/download$/.test(url.pathname)) {
+      const path = url.searchParams.get("path") ?? "";
+      const bytes = `bytes for ${path}`;
+      downloads.push({ path, root: url.searchParams.get("root"), bytes });
+      return route.fulfill({
+        status: 200,
+        contentType: "application/octet-stream",
+        body: bytes,
+      });
+    }
+    return route.fallback();
+  });
+  await page.goto("/?session=session-1");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Toggle project files" }).click();
+  const workbench = page.getByRole("complementary", {
+    name: "Project files and changes",
+  });
+  const panel = workbench.locator(".workbench-browser");
+  // Files tab: a download icon next to each file, not directories.
+  const workingLabel = "Download README.md (working copy)";
+  await expect(
+    panel
+      .getByRole("button", { name: "Download README.md", exact: true })
+      .first(),
+  ).toBeVisible();
+  await panel
+    .getByRole("button", { name: "Download README.md", exact: true })
+    .first()
+    .click();
+  await expect(workbench.getByRole("status")).toContainText("Download started");
+  // Open the file so the heading-level download action appears.
+  await panel.getByRole("button", { name: "README.md", exact: true }).click();
+  await expect(workbench.getByLabel("File contents")).toBeVisible();
+  await workbench
+    .locator(".source-heading")
+    .getByRole("button", { name: workingLabel, exact: true })
+    .click();
+  // Changes tab: staged and working rows are explicit; deleted rows are disabled.
+  await workbench.getByRole("tab", { name: /Changes/ }).click();
+  await workbench
+    .locator(".change-group")
+    .filter({ hasText: "Staged" })
+    .getByRole("button", {
+      name: "Download README.md (staged version)",
+      exact: true,
+    })
+    .click();
+  const deleted = workbench
+    .locator(".change-group")
+    .filter({ hasText: "Staged" })
+    .getByRole("button", {
+      name: "Download removed.txt (staged version)",
+      exact: true,
+    });
+  await expect(deleted).toBeDisabled();
+  await workbench.getByRole("tab", { name: "Related" }).click();
+  await panel
+    .getByRole("button", { name: "Download src/main.rs", exact: true })
+    .click();
+  expect(downloads).toEqual([
+    { path: "README.md", root: null, bytes: "bytes for README.md" },
+    { path: "README.md", root: null, bytes: "bytes for README.md" },
+    { path: "README.md", root: null, bytes: "bytes for README.md" },
+    { path: "src/main.rs", root: null, bytes: "bytes for src/main.rs" },
+  ]);
 });
