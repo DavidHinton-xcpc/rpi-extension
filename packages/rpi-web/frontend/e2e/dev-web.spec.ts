@@ -5517,22 +5517,6 @@ test("image viewer supports keyboard open, trapped focus, Escape and backdrop cl
   await expect(
     viewer.getByRole("button", { name: "Close dialog" }),
   ).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(
-    viewer.getByRole("button", { name: "Original size" }),
-  ).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(
-    viewer.getByRole("button", { name: "Close dialog" }),
-  ).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await expect(
-    viewer.getByRole("button", { name: "Original size" }),
-  ).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await expect(
-    viewer.getByRole("button", { name: "Close dialog" }),
-  ).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(viewer).toHaveCount(0);
   await expect(thumbnail).toBeFocused();
@@ -5543,7 +5527,7 @@ test("image viewer supports keyboard open, trapped focus, Escape and backdrop cl
   await expect(thumbnail).toBeFocused();
 });
 
-test("image viewer fits a mobile viewport and toggles original size in Chinese", async ({
+test("image viewer fits a mobile viewport and resets local zoom in Chinese", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -5552,6 +5536,11 @@ test("image viewer fits a mobile viewport and toggles original size in Chinese",
   );
   await mockImageViewer(page);
   await page.goto("/");
+  const pageBefore = await page.evaluate(() => ({
+    scale: visualViewport.scale,
+    offsetX: visualViewport.offsetLeft,
+    offsetY: visualViewport.offsetTop,
+  }));
   await page.getByAltText("Markdown photo").click();
   const viewer = page.getByRole("dialog", { name: "图片查看器", exact: true });
   await expect(viewer).toBeVisible();
@@ -5562,24 +5551,148 @@ test("image viewer fits a mobile viewport and toggles original size in Chinese",
   const fitted = await image.boundingBox();
   expect(fitted!.width).toBeLessThan(390);
   expect(fitted!.height).toBeLessThan(844);
-  await viewer.getByRole("button", { name: "原始尺寸" }).click();
-  await expect
-    .poll(() =>
-      image.evaluate((e: HTMLImageElement) => e.getBoundingClientRect().width),
-    )
-    .toBe(3000);
+  await expect(viewer.getByRole("button", { name: "复位" })).toHaveCount(0);
   const viewport = viewer.locator(".image-viewer-viewport");
-  expect(await viewport.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(
-    true,
-  );
-  await viewer.getByRole("button", { name: "适应窗口" }).click();
+  const viewportBox = (await viewport.boundingBox())!;
+  const centerX = viewportBox.x + viewportBox.width / 2;
+  const centerY = viewportBox.y + viewportBox.height / 2;
+  await page.mouse.move(centerX, centerY);
+  await page.mouse.wheel(0, -300);
   await expect
     .poll(() =>
-      image.evaluate((e: HTMLImageElement) => e.getBoundingClientRect().width),
+      image.evaluate(
+        (e: HTMLImageElement) => e.getBoundingClientRect().width,
+      ),
     )
-    .toBeLessThan(390);
+    .toBeGreaterThan(fitted!.width);
+  await expect(viewer.getByRole("button", { name: "复位" })).toBeVisible();
+  await page.mouse.move(centerX, centerY);
+  await page.mouse.down();
+  await page.mouse.move(centerX + 40, centerY + 24, { steps: 4 });
+  await page.mouse.up();
+  const moved = await image.evaluate((e: HTMLImageElement) => e.style.transform);
+  expect(moved).not.toBe("");
+  expect(await viewport.evaluate((e) => getComputedStyle(e).overflowX)).toBe(
+    "hidden",
+  );
+  expect(await page.evaluate(() => visualViewport.scale)).toBe(pageBefore.scale);
+  await viewer.getByRole("button", { name: "复位" }).click();
+  await expect
+    .poll(() => image.evaluate((e: HTMLImageElement) => e.style.transform))
+    .toMatch(/^((?:translate(?:3d)?\(0px(?:, 0px){1,2}\) )?)scale\(1\)$/);
+  await expect(viewer.getByRole("button", { name: "复位" })).toHaveCount(0);
   await viewer.getByRole("button", { name: "关闭对话框" }).click();
   await expect(viewer).toHaveCount(0);
+  const pageAfter = await page.evaluate(() => ({
+    scale: visualViewport.scale,
+    offsetX: visualViewport.offsetLeft,
+    offsetY: visualViewport.offsetTop,
+  }));
+  expect(pageAfter).toEqual(pageBefore);
+});
+
+test("image viewer reaches every overflowing edge without page zoom", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockImageViewer(page);
+  await page.goto("/");
+  const pageBefore = await page.evaluate(() => ({
+    scale: visualViewport.scale,
+    offsetX: visualViewport.offsetLeft,
+    offsetY: visualViewport.offsetTop,
+  }));
+  await page.getByAltText("Markdown photo").click();
+  const viewer = page.getByRole("dialog", { name: "Image viewer", exact: true });
+  await expect(viewer).toBeVisible();
+  const image = viewer.locator("img");
+  await expect
+    .poll(() => image.evaluate((e: HTMLImageElement) => e.naturalWidth))
+    .toBe(3000);
+  const viewport = viewer.locator(".image-viewer-viewport");
+  const box = (await viewport.boundingBox())!;
+  const fitted = (await image.boundingBox())!;
+  const origin = {
+    x: box.x + box.width / 2,
+    y: box.y + box.height / 2,
+  };
+  await page.mouse.move(origin.x, origin.y);
+  for (let step = 0; step < 6; step++) await page.mouse.wheel(0, -300);
+  await expect
+    .poll(() =>
+      image.evaluate((e) => {
+        const match = /scale\(([0-9.]+)\)/.exec(e.style.transform);
+        return match ? Number(match[1]) : 1;
+      }),
+    )
+    .toBeGreaterThan(3);
+
+  // Expose every far edge on axes that overflow: image boundary reaches the
+  // viewport boundary. Pan limits must be computed from the scaled image.
+  const directions = {
+    left: { axis: "x", sign: 1 },
+    right: { axis: "x", sign: -1 },
+    up: { axis: "y", sign: 1 },
+    down: { axis: "y", sign: -1 },
+  } as const;
+  for (const [edge, direction] of Object.entries(directions) as [
+    keyof typeof directions,
+    { axis: "x" | "y"; sign: number },
+  ][]) {
+    const axis = direction.axis;
+    const length = axis === "x" ? box.width : box.height;
+    const scale = await image.evaluate((element: HTMLImageElement) => {
+      const match = /scale\(([0-9.]+)\)/.exec(element.style.transform);
+      return match ? Number(match[1]) : 1;
+    });
+    const overflow =
+      (axis === "x" ? fitted.width : fitted.height) * scale -
+      (axis === "x" ? box.width : box.height);
+    if (overflow <= 4) continue;
+    for (let repeat = 0; repeat < 12; repeat++) {
+      const dragStart =
+        axis === "x"
+          ? origin.x - direction.sign * (length / 2 - 8)
+          : origin.y - direction.sign * (length / 2 - 8);
+      const dragEnd = dragStart + direction.sign * (length - 16);
+      await page.mouse.move(
+        axis === "x" ? dragStart : origin.x,
+        axis === "y" ? dragStart : origin.y,
+      );
+      await page.mouse.down();
+      await page.mouse.move(
+        axis === "x" ? dragEnd : origin.x,
+        axis === "y" ? dragEnd : origin.y,
+        { steps: 4 },
+      );
+      await page.mouse.up();
+    }
+    const reached = await image.evaluate(
+      (element, edgeName) => {
+        const rect = element.getBoundingClientRect();
+        const viewportRect = element.parentElement!.getBoundingClientRect();
+        const checks: Record<string, boolean> = {
+          left: Math.abs(rect.left - viewportRect.left) <= 2,
+          right: Math.abs(rect.right - viewportRect.right) <= 2,
+          up: Math.abs(rect.top - viewportRect.top) <= 2,
+          down: Math.abs(rect.bottom - viewportRect.bottom) <= 2,
+        };
+        if (checks[edgeName]) return "ok";
+        return `${edgeName}: ${element.style.transform}|${rect.left}|${rect.right}|${rect.top}|${rect.bottom}|${viewportRect.left}|${viewportRect.right}|${viewportRect.top}|${viewportRect.bottom}`;
+      },
+      edge,
+    );
+    expect(reached, `${edge} edge: ${reached}`).toMatch(/^ok$/);
+  }
+
+  expect(await page.evaluate(() => visualViewport.scale)).toBe(pageBefore.scale);
+  await viewer.getByRole("button", { name: "Reset" }).click();
+  await expect
+    .poll(() => image.evaluate((e) => e.style.transform))
+    .toMatch(/^((?:translate(?:3d)?\(0px(?:, 0px){1,2}\) )?)scale\(1\)$/);
+  await viewer.getByRole("button", { name: "Close dialog" }).click();
+  await expect(viewer).toHaveCount(0);
+  expect(await page.evaluate(() => visualViewport.scale)).toBe(pageBefore.scale);
 });
 
 test("streamed markdown handles incomplete fences and stays formatted in dark mode", async ({
@@ -14383,12 +14496,31 @@ test.describe("Mermaid diagrams", () => {
     const box = await viewer.locator("img").boundingBox();
     expect(box!.width).toBeLessThan(390);
     expect(box!.height).toBeLessThan(844);
+    const viewport = await viewer
+      .locator(".image-viewer-viewport")
+      .boundingBox();
+    await page.mouse.move(
+      viewport!.x + viewport!.width / 2,
+      viewport!.y + viewport!.height / 2,
+    );
+    await page.mouse.wheel(0, -300);
+    await expect
+      .poll(() =>
+        viewer
+          .locator("img")
+          .evaluate((e: HTMLImageElement) => e.getBoundingClientRect().width),
+      )
+      .toBeGreaterThan(box!.width);
     await viewer
-      .getByRole("button", { name: "Original size", exact: true })
+      .getByRole("button", { name: "Reset", exact: true })
       .click();
-    await viewer
-      .getByRole("button", { name: "Fit to window", exact: true })
-      .click();
+    await expect
+      .poll(() =>
+        viewer
+          .locator("img")
+          .evaluate((e: HTMLImageElement) => e.style.transform),
+      )
+      .toMatch(/^((?:translate(?:3d)?\(0px(?:, 0px){1,2}\) )?)scale\(1\)$/);
     await page.keyboard.press("Escape");
     await expect(viewer).toHaveCount(0);
     await expect(enlarge).toBeFocused();
