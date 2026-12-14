@@ -1367,10 +1367,14 @@ test("native summary pagination is single-flight, exclusive and pins its branch 
   await expect(earlier(page)).toHaveCount(0);
 });
 for (const width of [1280, 390]) {
-test(`native historical click replaces the main transcript with bounded pages at ${width}px`, async ({ page, host }) => {
+test(`native historical click extends the main transcript with contiguous pages at ${width}px`, async ({ page, host }) => {
   await page.setViewportSize({ width, height: 860 });
   enableNative(host);
-  host.windows.push({ data: nativeWindowPage() }, { data: nativeWindowPage(12, 3, false) }, { data: nativeWindowPage() });
+  host.windows.push(
+    { data: nativeWindowPage() },
+    { data: nativeWindowPage(12, 3, false) },
+    { data: { ...nativeWindowPage(), hasMoreBefore: false } },
+  );
   await open(page, 10);
   await nodes(page).first().click();
   await expect(transcript(page)).toHaveAttribute("data-history-window", "true");
@@ -1383,15 +1387,15 @@ test(`native historical click replaces the main transcript with bounded pages at
   await page.screenshot({ path: test.info().outputPath(`native-inline-history-${width}.png`) });
   await historyPages(page).getByRole("button", { name: "Later page", exact: true }).click();
   await expect(historicalMessage(page, 14)).toBeVisible();
-  await expect(historicalMessage(page, 10)).toHaveCount(0);
-  await expect(transcript(page).locator("[data-transcript-row]")).toHaveCount(3);
+  await expect(historicalMessage(page, 10)).toBeVisible();
+  await expect(transcript(page).locator("[data-transcript-row]")).toHaveCount(6);
   await expect(historyPages(page).getByRole("button", { name: "Later page", exact: true })).toBeDisabled();
   expect(host.queryReads[2].params).toEqual({ limit: "48", afterId: "native-11", leafId: "native-pinned-leaf" });
   await historyPages(page).getByRole("button", { name: "Earlier page", exact: true }).click();
   await expect(historicalMessage(page, 10)).toBeVisible();
-  await expect(historicalMessage(page, 14)).toHaveCount(0);
-  expect(host.queryReads[3].params).toEqual({ limit: "48", beforeId: "native-12", leafId: "native-pinned-leaf" });
-  await expect(transcript(page).locator("[data-transcript-row]")).toHaveCount(3);
+  await expect(historicalMessage(page, 14)).toBeVisible();
+  expect(host.queryReads[3].params).toEqual({ limit: "48", beforeId: "native-9", leafId: "native-pinned-leaf" });
+  await expect(transcript(page).locator("[data-transcript-row]")).toHaveCount(6);
   expect(host.reads).toHaveLength(0);
   await latestMessages(page).click();
   await expect(transcript(page)).not.toHaveAttribute("data-history-window", "true");
@@ -1662,16 +1666,16 @@ for (const toolOnly of [false, true]) {
       await expect(main).toHaveAttribute("data-history-window", "true");
       await expect(main).toHaveAttribute("data-test-instance", "pinned-transcript");
       await expect(historicalMessage(page, 14)).toBeVisible();
-      await expect(main.locator("[data-transcript-row]")).toHaveCount(3);
+      await expect(main.locator("[data-transcript-row]")).toHaveCount(6);
       await expect(main).not.toContainText(toolOnly ? "src/file-0.ts" : "Question native 20");
       expect(host.queryReads.filter(read => read.type === "message-window")).toHaveLength(2);
       summaries.release();
-      await expect(nodes(page)).toHaveCount(10);
+      await expect(nodes(page)).toHaveCount(12);
       await settle(page);
       await expect(main).toHaveAttribute("data-history-window", "true");
       await expect(main).toHaveAttribute("data-test-instance", "pinned-transcript");
       await expect(historicalMessage(page, 14)).toBeVisible();
-      await expect(main.locator("[data-transcript-row]")).toHaveCount(3);
+      await expect(main.locator("[data-transcript-row]")).toHaveCount(6);
       expect(host.queryReads.filter(read => read.type === "message-window")).toHaveLength(2);
       expect(host.queryReads.filter(read => read.type === "message-window").every(read => read.params.leafId === "native-pinned-leaf")).toBe(true);
       await latestMessages(page).click();
