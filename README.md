@@ -35,12 +35,16 @@ workspace. The submission page also provides a downloadable
 
 Before submitting:
 
-1. Add a root `rpi-extension.json` with `name`, `version`, `type: "extension"`,
-   `targets`, and a complete install command such as
-   `rpi install rpi-your-extension --github OWNER/REPO`.
-2. Provide an installable package: a Cargo `cdylib` for source builds, or
-   platform-specific prebuilt libraries in GitHub Releases (recommended). Use
-   release tags in the `<name>-v<version>` format.
+1. Add `rpi-extension.json` to the default branch at the repository root. Set
+   `name`, `description` (Chinese), `descriptionEn` (English), `version`, and
+   `type: "extension"`. The catalog generates the install command; `nameEn` is
+   an optional English display-name override.
+2. Publish a `<name>-v<version>` GitHub Release with platform archives and its
+   own `rpi-extension.json` install manifest. Verify it with
+   `rpi install rpi-your-extension --github OWNER/REPO`, which installs the latest
+   stable release.
+   For source-only submissions, set `build: "source"` in the root manifest,
+   provide a matching root Cargo `cdylib` crate, and verify `rpi install --path .`.
 3. Add the `rpi-extension` GitHub repository topic so the catalog discovery task
    can find it. Community repositories enter a review queue; automatic approval
    and the official badge are reserved for the official repositories.
@@ -314,7 +318,6 @@ into the `rpi` host:
 
 ```powershell
 rpi install rpi-todo --github pi-rust/rpi-extension
-rpi install rpi-todo --github pi-rust/rpi-extension --version 0.3.4
 ```
 
 To install GitHub prebuilt archives from this repository, specify `--github`:

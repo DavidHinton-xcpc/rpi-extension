@@ -593,6 +593,29 @@ test("extension tool messages show native targets, structured results and saved 
   await expect(unknown.locator(".tool-result-pre")).toContainText("second");
 });
 
+test("grouped extension messages count categories and retain every call", async ({ page }) => {
+  const names = ["functions.codegraph_callers", "office_excel_read_range", "codegraph_search", "workflow"];
+  await mockHost(page, {
+    toolMessageDisplay: "grouped",
+    snapshotMessages: [
+      { role: "assistant", content: names.map((name, index) => ({
+        type: "toolCall", id: `entry-${index}`, name, arguments: {},
+      })) },
+      ...names.map((toolName, index) => ({
+        role: "toolResult", toolName, toolCallId: `entry-${index}`,
+        content: [{ type: "text", text: "ready" }],
+      })),
+    ],
+  });
+  await page.goto(`/?session=${sessionId}`);
+  const group = page.locator(".grouped-tool-card");
+  await expect(group.locator(":scope > summary .tool-target")).toHaveText(
+    "Diagnostics ×2 · Office ×1 · Workflow ×1",
+  );
+  await group.locator(":scope > summary").click();
+  await expect(group.locator(".grouped-tool-item .tool-action")).toHaveText(names);
+});
+
 test("message search finds loaded conversation text", async ({ page }) => {
   await mockHost(page, {
     snapshotMessages: [
@@ -4355,11 +4378,35 @@ test("a dropped image uploads once, reports byte progress and opens in the viewe
   await expect(card.locator(".attachment-name")).toHaveText("chart.png");
 });
 
-test("a slow upload shows progress at the attachment control without moving the draft", async ({
+test("a slow upload draws a progress ring around the attachment icon without moving the draft", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockHost(page);
+  await page.addInitScript(() => {
+    const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (body) {
+      if (body instanceof FormData && body.has("file")) {
+        const upload = this.upload;
+        const report = upload.onprogress;
+        upload.onprogress = null;
+        window.addEventListener("fixture-upload-progress", (event) => {
+          const loaded = (event as CustomEvent<number | null>).detail;
+          report?.call(
+            upload,
+            new ProgressEvent("progress", {
+              lengthComputable: loaded !== null,
+              loaded: loaded ?? 0,
+              total: loaded === null ? 0 : 100,
+            }),
+          );
+        });
+      }
+      send.call(this, body);
+    };
+  });
+  let arrived!: () => void;
+  const requestStarted = new Promise<void>((resolve) => { arrived = resolve; });
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -4367,15 +4414,17 @@ test("a slow upload shows progress at the attachment control without moving the 
   await page.route("**/api/v1/projects/*/upload", async (route) => {
     const body = route.request().postDataBuffer()!.toString();
     const name = /filename="([^"]+)"/.exec(body)![1];
+    arrived();
     await gate;
     await route.fulfill({
       json: { name, path: `.rpi/uploads/${name}`, size: 5 },
     });
   });
   await page.goto(`/?session=${sessionId}`, { waitUntil: "domcontentloaded" });
-  await expect(page.getByRole("button", { name: "Attach files" })).toBeEnabled();
-  // The progress rail is absent at rest and appears only while bytes move.
-  await expect(page.locator(".composer-upload")).toHaveCount(0);
+  const attach = page.getByRole("button", { name: "Attach files" });
+  const ring = page.locator(".composer-attachment-control > .composer-upload-ring");
+  await expect(attach).toBeEnabled();
+  await expect(ring).toHaveCount(0);
   const composer = page.locator(".composer");
   const draft = composer.locator("textarea");
   const offset = () => draft.evaluate((node) => node.offsetTop);
@@ -4385,25 +4434,38 @@ test("a slow upload shows progress at the attachment control without moving the 
     mimeType: "application/octet-stream",
     buffer: Buffer.alloc(64 * 1024, 1),
   });
-  const bar = page.locator(".composer-upload");
-  await expect(bar).toBeVisible();
-  await expect(
-    composer.locator(".composer-attachment-control > .composer-upload"),
-  ).toBeVisible();
-  expect(await offset()).toBe(draftOffset);
-  await expect(bar).toHaveCSS("height", "2px");
-  await expect(bar).toHaveAttribute("role", "progressbar");
-  await expect(bar).toHaveAttribute("aria-valuenow", /^\d+$/);
-  // A half-sent file cannot be submitted.
-  await expect(
-    page.getByRole("button", { name: "Send message", exact: true }),
-  ).toBeDisabled();
-  release();
-  await upload;
-  await expect(bar).toHaveCount(0);
+  try {
+    await requestStarted;
+    const reportProgress = (detail: number | null) =>
+      page.evaluate((detail) => {
+        window.dispatchEvent(new CustomEvent("fixture-upload-progress", { detail }));
+      }, detail);
+    const progress = page.locator('.composer-attachment-control [role="progressbar"]');
+    await expect(attach.locator(".spin")).toBeVisible();
+    await expect(progress).not.toHaveAttribute("aria-valuenow");
+    await reportProgress(40);
+    await expect(ring).toBeVisible();
+    await expect(ring).toHaveAttribute("role", "progressbar");
+    await expect(ring).toHaveAttribute("aria-valuenow", "40");
+    expect(await ring.evaluate((node) => getComputedStyle(node, "::before").backgroundImage)).toContain("40%");
+    await expect(attach.locator(".lucide-paperclip")).toBeVisible();
+    await expect(attach).toBeDisabled();
+    expect(await offset()).toBe(draftOffset);
+    await reportProgress(null);
+    await expect(attach.locator(".spin")).toBeVisible();
+    await expect(progress).not.toHaveAttribute("aria-valuenow");
+    await expect(ring).toHaveCount(0);
+    // A half-sent file cannot be submitted.
+    await expect(
+      page.getByRole("button", { name: "Send message", exact: true }),
+    ).toBeDisabled();
+  } finally {
+    release();
+    await upload;
+  }
+  await expect(ring).toHaveCount(0);
+  await expect(attach).toBeEnabled();
   await expect(page.locator(".composer-attachment")).toContainText("big.bin");
-  // Uploads sit in their own strip above the composer box, so a long draft can
-  // never squeeze them; the strip itself stays transparent.
   await expect(page.locator(".composer-area > .composer-attachments")).toHaveCSS(
     "background-color",
     "rgba(0, 0, 0, 0)",

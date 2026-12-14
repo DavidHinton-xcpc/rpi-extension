@@ -37,6 +37,43 @@ fn command(blocks: Vec<PromptBlock>) -> Value {
     json!({"type":"prompt", "id":"test", "contentBlocks":blocks})
 }
 
+#[test]
+fn image_batches_need_a_complete_advertisement_and_keep_standard_clients_unchanged() {
+    let mut ready = json!({"promptContent":profile()});
+    let five = vec![png(64); 5];
+    assert!(PromptImages::from_ready(&ready).validate(&five).is_err());
+    ready["semantics"] = json!({"promptImageBatch":"v1"});
+    let policy = PromptImages::from_ready(&ready);
+    assert!(policy.validate(&five).is_ok());
+    assert!(policy.validate(&vec![png(64); MAX_CONTENT_BLOCKS]).is_err());
+    assert!(policy.validate(&vec![png(420_000); 5]).is_err());
+    assert!(validate_command(&command(five.clone())).is_err());
+    assert!(PromptContent::new(five.clone()).is_err());
+    ready["promptContent"]["maxImages"] = json!(6);
+    assert!(PromptImages::from_ready(&ready).validate(&five).is_err());
+}
+
+#[test]
+fn gif_webp_requires_a_separate_advertisement_and_matching_signature() {
+    let mut ready = json!({"promptContent":profile(), "semantics":{"promptImageBatch":"v1"}});
+    let mut gif = json!({"type":"image", "mimeType":"image/gif", "data":"R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="});
+    let accepts = |r: &Value, b: &Value| {
+        PromptImages::from_ready(r)
+            .validate_value(std::slice::from_ref(b))
+            .is_ok()
+    };
+    assert!(!accepts(&ready, &gif));
+    ready["semantics"]["promptImageFormats"] = json!("gif-webp-v1");
+    assert!(accepts(&ready, &gif));
+    assert!(PromptContent::from_value(&json!([gif.clone()])).is_err());
+    gif["mimeType"] = json!("image/webp");
+    assert!(!accepts(&ready, &gif));
+    gif["data"] = json!(STANDARD.encode(b"RIFF0000WEBP"));
+    assert!(accepts(&ready, &gif));
+    ready["semantics"]["promptImageFormats"] = json!("gif-webp-v2");
+    assert!(!accepts(&ready, &gif));
+}
+
 fn profile() -> Value {
     // Exact native prompt_capabilities() fixture advertised as ready.promptContent.
     json!({

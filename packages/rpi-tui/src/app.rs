@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -67,8 +67,9 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
         let session = Session::Remote(remote.clone());
         let mut projection = rpi_extcore::message::LiveMessageProjection::default();
         let mut commands = JoinSet::new();
+        let mut state = ViewState::default();
         let result = tokio::select! {
-            result = run_session(&session, &mut screen, &mut commands, SessionMode::Fixed, None, initial, async || {
+            result = run_session(&session, &mut screen, &mut commands, &mut state, None, initial, async || {
                 match events.recv().await? {
                     RemoteEvent::Native(mut value) => {
                         projection.project(&mut value);
@@ -111,6 +112,10 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
     } else {
         SessionMode::Local
     };
+    let session_dir = config.session_dir.clone();
+    let default_dir = std::env::var_os("RPI_CODING_AGENT_SESSION_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| config.project.join(".rpi/sessions"));
     let service = match options.host_socket {
         Some(socket) => Service::with_local_host_socket(config, socket).await,
         None => {
@@ -123,11 +128,57 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
     .map_err(|error| error.to_string())?;
     let result = tokio::select! {
         result = run_local(service.clone(), &mut screen, options.open, options.launcher_session.as_deref(), mode, initial) => result,
-        _ = &mut stop => Ok(()),
+        _ = &mut stop => Ok(None),
     };
     drop(screen);
     service.shutdown().await;
-    result
+    if let Some((id, mode)) = result? {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        if mode == SessionMode::Local {
+            let custom = session_dir.as_deref().filter(|dir| *dir != default_dir);
+            if let Some(command) = resume_command(&id, custom) {
+                let _ = writeln!(out, "\x1b[2mTo resume this session:\x1b[0m {command}");
+            }
+        }
+        let _ = writeln!(out, "\nGoodbye!");
+    }
+    Ok(())
+}
+
+fn native_id(text: &str) -> bool {
+    text.len() == 36 && uuid::Uuid::try_parse(text).is_ok()
+}
+
+// Print only a usable local command after the terminal has been restored.
+// Session directories may contain shell metacharacters or control bytes.
+fn resume_command(id: &str, custom: Option<&std::path::Path>) -> Option<String> {
+    if !native_id(id) {
+        return None;
+    }
+    let mut command = String::from("rpi");
+    if let Some(dir) = custom {
+        let path = dir.to_str()?;
+        if path.is_empty() || path.contains(char::is_control) {
+            return None;
+        }
+        command.push_str(" --session-dir ");
+        if path
+            .chars()
+            .all(|c| c.is_alphanumeric() || "/._-".contains(c))
+        {
+            command.push_str(path);
+        } else if path.contains(['$', '`', '!', '"', '\\']) {
+            command.push('\'');
+            command.push_str(&path.replace('\'', "'\\''"));
+            command.push('\'');
+        } else {
+            command.push('"');
+            command.push_str(path);
+            command.push('"');
+        }
+    }
+    Some(format!("{command} --session {id}"))
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -152,13 +203,17 @@ async fn run_local(
     screen: &mut Screen,
     open: Open,
     launcher: Option<&str>,
-    mut mode: SessionMode,
+    mode: SessionMode,
     mut initial: VecDeque<Value>,
-) -> Result<(), String> {
+) -> Result<Option<(String, SessionMode)>, String> {
     let Some(mut id) = open_session(&service, screen, open, launcher).await? else {
-        return Ok(());
+        return Ok(None);
     };
     let mut notice = None;
+    let mut state = ViewState {
+        mode,
+        ..Default::default()
+    };
     loop {
         let host = service
             .live_session(&id)
@@ -175,7 +230,7 @@ async fn run_local(
             host,
             id: id.clone(),
         };
-        let action = run_session(&session, screen, &mut JoinSet::new(), mode, notice.take(), std::mem::take(&mut initial), async || {
+        let action = run_session(&session, screen, &mut JoinSet::new(), &mut state, notice.take(), std::mem::take(&mut initial), async || {
             tokio::select! {
                 _ = closed.wait_for(|closed| *closed) => Err("native RPC session closed".into()),
                 update = events.recv() => match update {
@@ -186,7 +241,7 @@ async fn run_local(
             }
         }).await?;
         let Some(action) = action else {
-            return Ok(());
+            return Ok(Some((id, state.mode)));
         };
         let entering_saved = matches!(
             action,
@@ -197,17 +252,17 @@ async fn run_local(
         } else {
             service.clone()
         };
-        match open_next(&target, screen, &id, &action).await {
+        let switched = match open_next(&target, screen, &id, &action).await {
             Ok(Some(next)) if next != id => {
                 if entering_saved {
-                    mode = SessionMode::Local;
+                    state.mode = SessionMode::Local;
                     service = target;
                 }
                 let mut message = action.notice(
                     &next,
-                    matches!(mode, SessionMode::Mini | SessionMode::Ephemeral),
+                    matches!(state.mode, SessionMode::Mini | SessionMode::Ephemeral),
                 );
-                if matches!(action, SessionAction::New | SessionAction::Fork(None)) {
+                if action.carries_lane_choices() {
                     if let Err(error) = session.carry_lane_choices(&next).await {
                         message.push_str(&format!(" Could not restore session settings: {error}"));
                     }
@@ -216,13 +271,26 @@ async fn run_local(
                 if let Err(error) = checked(reply.kind, reply.value) {
                     message.push_str(&format!(" Previous session is still owned: {error}"));
                 }
+                // A fresh session in the current project keeps the pending
+                // prompt, including staged images. Don't transfer files to
+                // another project or an existing conversation silently.
+                if action.carries_drafts() {
+                    screen.show_staged_image_count();
+                } else if screen.has_attachments() {
+                    screen.clear_attachments();
+                    message.push_str(" Cleared staged images on session switch.");
+                }
                 notice = Some(Ok(message));
-                screen.clear_attachments();
                 id = next;
+                true
             }
-            Ok(_) => {}
-            Err(error) => notice = Some(Err(error)),
-        }
+            Ok(_) => false,
+            Err(error) => {
+                notice = Some(Err(error));
+                false
+            }
+        };
+        state.reset_after_switch(switched.then_some(&action));
     }
 }
 
@@ -241,6 +309,14 @@ enum SessionAction {
 }
 
 impl SessionAction {
+    fn carries_drafts(&self) -> bool {
+        matches!(self, Self::New)
+    }
+
+    fn carries_lane_choices(&self) -> bool {
+        matches!(self, Self::New | Self::Fork(_))
+    }
+
     fn busy_shell(&self) -> &'static str {
         match self {
             Self::New => "Wait for the !command to finish before starting a new session, or press Esc to cancel it.",
@@ -315,7 +391,17 @@ async fn open_next(
                 },
             )
             .await;
-            Ok(Some(required_id(&checked(reply.kind, reply.value)?)?))
+            let result = checked(reply.kind, reply.value).map_err(|error| {
+                if let Some(id) = entry_id {
+                    if error.contains("Entry not found:") {
+                        return format!(
+                            "Could not fork session: entry {id} not found. Check /tree."
+                        );
+                    }
+                }
+                error
+            })?;
+            Ok(Some(required_id(&result)?))
         }
     }
 }
@@ -330,17 +416,17 @@ async fn run_session(
     session: &Session,
     screen: &mut Screen,
     commands: &mut JoinSet<(String, Result<Value, String>)>,
-    mode: SessionMode,
+    state: &mut ViewState,
     notice: Option<Result<String, String>>,
     mut initial: VecDeque<Value>,
     mut next: impl AsyncFnMut() -> Result<Update, String>,
 ) -> Result<Option<SessionAction>, String> {
-    let can_switch = mode.can_switch();
-    let mut state = ViewState {
-        mode,
-        ..Default::default()
-    };
+    let can_switch = state.mode.can_switch();
+    // A failed switch or a resume of the current session refreshes the
+    // same transcript. Keep its temporary notices until the next turn.
+    let prior_notices = (!matches!(notice, Some(Ok(_)))).then(|| screen.current_notices());
     screen.reset_prompt_history();
+    screen.configure_images(session.prompt_images());
     state.startup = screen.configure_project(session.local_resources().await);
     // Quiet startup only suppresses the initial banner. Native switches rebuild
     // the capability header when the new session has been admitted.
@@ -369,6 +455,9 @@ async fn run_session(
     screen.set_panels(Value::Null);
     state.configure_extension_ui(session, screen).await;
     state.render_status(screen);
+    if let Some(rows) = prior_notices {
+        screen.restore_notices(rows);
+    }
     match notice {
         Some(Ok(message)) => screen.notice(&message),
         Some(Err(error)) => screen.error(&error),
@@ -439,13 +528,45 @@ async fn run_session(
                 if state.git_branch!=branch {state.git_branch=branch;state.render_status(screen);}
             }
             _ = tick.tick() => {
-                let input = if state.sessions.is_some() && state.dialogs.is_empty() {
-                    screen.poll_picker()?
+                let input = if let Some(menu) = state.sessions.as_mut().filter(|_| state.dialogs.is_empty()) {
+                    screen.poll_picker(menu)?
                 } else {
-                    screen.poll()?.or_else(|| state.editor_auto_submit(screen))
+                    match screen.poll()? {
+                        // Finish this key before a new dialog or an extension
+                        // edit can change what Enter would act on.
+                        Some(Input::Shortcut(Shortcut::ResolveCompletion(key))) => {
+                            match state.lookup_completion(session, screen).await {
+                                Ok(()) => screen.finish_completion(key)?,
+                                Err(error) => {
+                                    screen.notice(&error);
+                                    None
+                                }
+                            }
+                        }
+                        input => input.or_else(|| state.editor_auto_submit(screen)),
+                    }
                 };
                 if input.is_none() {
                     state.load_session_rows(screen).await;
+                    if let Some(tree) = &mut state.tree {
+                        match tree.search_step(session).await {
+                            Ok(true) => {
+                                screen.refresh_picker();
+                                if let Some(target) = tree.take_pending_selection() {
+                                    if let Err(error) = state.navigate_tree(session, screen, target).await {
+                                        screen.notice(&error);
+                                    }
+                                    state.render_status(screen);
+                                }
+                            }
+                            Ok(false) => {},
+                            Err(error) => {
+                                state.tree = None;
+                                state.render_status(screen);
+                                screen.notice(&error);
+                            }
+                        }
+                    }
                 }
                 if let Some(input) = input {
                     if matches!(input, Input::Escape | Input::Interrupt)
@@ -457,7 +578,7 @@ async fn run_session(
                         state.auto_submit = None;
                     }
                     match state.handle_input(session, screen, input, commands).await {
-                        Ok(true) => break Ok(state.next_session),
+                        Ok(true) => break Ok(state.next_session.take()),
                         Ok(false) => {},
                         Err(error) => screen.notice(&error),
                     }
@@ -736,7 +857,7 @@ async fn picker(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        match screen.poll_picker()? {
+        match screen.poll_picker(&mut menu)? {
             Some(Input::Escape) if screen.clear_resume_filter(&menu.view) => {}
             Some(Input::Escape | Input::Interrupt) => {
                 screen.close_resume_picker();
@@ -776,9 +897,48 @@ fn exact_model<'a>(data: &'a Value, term: &str) -> Option<(&'a str, &'a str)> {
     if let Some((provider, id, _)) = qualified.next() {
         return qualified.next().is_none().then_some((provider, id));
     }
+    // An explicitly named provider wins. The native selector also accepts
+    // anthropic/<id> for a single Anthropic Messages compatible gateway.
+    if let Some((_, id)) = term
+        .split_once('/')
+        .filter(|(provider, id)| provider.eq_ignore_ascii_case("anthropic") && !id.is_empty())
+    {
+        let mut compatible = data["models"]
+            .as_array()?
+            .iter()
+            .filter(|model| model["api"] == "anthropic-messages")
+            .filter_map(model_identity)
+            .filter(|(_, model_id, _)| model_id.eq_ignore_ascii_case(id));
+        if let Some((provider, id, _)) = compatible.next() {
+            return compatible.next().is_none().then_some((provider, id));
+        }
+    }
     let mut bare = models().filter(|(_, id, _)| id.eq_ignore_ascii_case(term));
     let (provider, id, _) = bare.next()?;
     bare.next().is_none().then_some((provider, id))
+}
+
+// Match the native editor's ThinkingLevel parser. An exact provider label
+// wins over case folding, even when the model offers both HIGH and high.
+fn thinking_label<'a>(input: &'a str, advertised: &Value) -> Option<&'a str> {
+    const STANDARD: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    if input.is_empty()
+        || input.len() > 64
+        || input.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let Some(levels) = advertised["levels"].as_array() else {
+        return Some(input);
+    };
+    if levels.iter().any(|level| level == input) {
+        return Some(input);
+    }
+    STANDARD
+        .iter()
+        .copied()
+        .find(|name| name.eq_ignore_ascii_case(input))
+        .or(Some(input))
 }
 
 fn model_notice(model: &str, reply: &Value) -> String {
@@ -799,13 +959,26 @@ fn model_picker(
     provider: Option<&str>,
     save_default: bool,
 ) -> Result<OptionsPicker, String> {
-    let rows = data["models"]
+    // Native displays one row per API and case-folded provider/id, but
+    // resolves Enter against the full catalog, including hidden duplicates.
+    let models = data["models"]
         .as_array()
-        .into_iter()
-        .flatten()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut counts = HashMap::new();
+    for (_, _, name) in models.iter().filter_map(model_identity) {
+        *counts.entry(name.to_ascii_lowercase()).or_insert(0usize) += 1;
+    }
+    let mut seen = HashSet::new();
+    let mut rows: Vec<_> = models
+        .iter()
         .filter_map(|model| {
             let (provider_id, id, name) = model_identity(model)?;
-            if provider.is_some_and(|p| !provider_id.eq_ignore_ascii_case(p)) {
+            let key = name.to_ascii_lowercase();
+            let ambiguous = counts[&key] > 1;
+            if provider.is_some_and(|p| !provider_id.eq_ignore_ascii_case(p))
+                || !seen.insert((model["api"].as_str(), key))
+            {
                 return None;
             }
             let command = if save_default {
@@ -814,14 +987,31 @@ fn model_picker(
                 "set_model"
             };
             Some(OptionRow {
-                label: option_label(&name, name == current),
+                current: false,
+                label: name,
                 pick: Pick::Model {
+                    ambiguous,
                     display: model["name"].as_str().unwrap_or_default().to_owned(),
                     request: json!({"type":command,"modelId":id,"provider":provider_id}),
                 },
             })
         })
         .collect();
+    let selected = rows
+        .iter()
+        .position(|row| row.label.eq_ignore_ascii_case(current))
+        .or_else(|| {
+            let mut bare = rows.iter().enumerate().filter(|(_, row)| {
+                row.label
+                    .split_once('/')
+                    .is_some_and(|(_, id)| id.eq_ignore_ascii_case(current))
+            });
+            let (index, _) = bare.next()?;
+            bare.next().is_none().then_some(index)
+        });
+    if let Some(index) = selected {
+        rows[index].current = true;
+    }
     OptionsPicker::new(
         if save_default {
             "Default model"
@@ -830,6 +1020,34 @@ fn model_picker(
         },
         rows,
     )
+}
+
+fn cycle_model<'a>(
+    data: &'a Value,
+    scope: &[String],
+    active: &'a str,
+    backwards: bool,
+) -> Option<(&'a str, &'a str)> {
+    let catalog = data["models"].as_array()?;
+    if catalog.is_empty() {
+        return None;
+    }
+    let mut models = catalog
+        .iter()
+        .filter_map(model_identity)
+        .filter(|(_, _, name)| scope.is_empty() || crate::options_picker::in_scope(scope, name))
+        .map(|(provider, id, _)| (provider, id))
+        .collect::<Vec<_>>();
+    let current = active.split_once('/');
+    // Native keeps an off-scope current model at the end, even when
+    // every saved scope entry has disappeared from the catalog.
+    if let Some(pair) = current.filter(|pair| !scope.is_empty() && !models.contains(pair)) {
+        models.push(pair);
+    }
+    let index = models.iter().position(|pair| Some(*pair) == current);
+    models
+        .get(cycle_index(models.len(), index, backwards))
+        .copied()
 }
 
 fn cycle_index(len: usize, current: Option<usize>, backwards: bool) -> usize {
@@ -891,7 +1109,7 @@ enum ResourceEcho {
 struct ViewState {
     seq: u64,
     show_header: bool,
-    previous_escape: Option<tokio::time::Instant>,
+    previous_escape: Option<(usize, tokio::time::Instant)>,
     previous_interrupt: Option<tokio::time::Instant>,
     next_session: Option<SessionAction>,
     after_turn: Option<SessionAction>,
@@ -951,6 +1169,22 @@ struct ViewState {
 }
 
 impl ViewState {
+    fn reset_after_switch(&mut self, switched_to: Option<&SessionAction>) {
+        let mut next = Self {
+            mode: self.mode,
+            ..Default::default()
+        };
+        // Released drafts belong to the editor. /new keeps the whole draft
+        // queue, but its child must never inherit the previous host's batch ID.
+        if switched_to.is_none_or(SessionAction::carries_drafts) {
+            next.reclaimed = std::mem::take(&mut self.reclaimed);
+        }
+        if switched_to.is_none() {
+            next.last_recovered_batch = self.last_recovered_batch.take();
+        }
+        *self = next;
+    }
+
     async fn configure_extension_ui(&mut self, session: &Session, screen: &Screen) {
         self.last_editor = None;
         screen.configure_shortcuts(&Value::Null);
@@ -1018,15 +1252,10 @@ impl ViewState {
         }
         if changed || self.completion_retries > 0 {
             self.completion_retries = self.completion_retries.saturating_sub(1);
-            let mut frame = session
-                .command(json!({"type":"complete_editor","text":draft.0,"cursor":draft.1}))
+            let frame = self
+                .completion_frame(session, &draft)
                 .await
                 .unwrap_or_default();
-            if frame["items"].is_null() {
-                if let Some(commands) = Self::command_completion(session, &draft.0, draft.1).await {
-                    frame = commands;
-                }
-            }
             if frame["retry"] != true
                 || frame["items"]
                     .as_array()
@@ -1060,6 +1289,11 @@ impl ViewState {
         }
         if self.after_turn.is_some() {
             return Err("A session switch is already pending".into());
+        }
+        if !self.reclaimed.is_empty() && !action.carries_drafts() {
+            return Err(
+                "Review recovered drafts with /draft-next before switching sessions.".into(),
+            );
         }
         if self.running {
             self.after_turn = Some(action);
@@ -1692,7 +1926,7 @@ impl ViewState {
                         .filter(|cost| *cost > 0.0)
                         .map(|cost| format!(" (~${cost:.4})"))
                         .unwrap_or_default();
-                    screen.notice(&format!("Cache miss: {tokens} tokens re-billed{cost}"));
+                    screen.cache_miss(tokens, &cost);
                 }
             }
             Some("extension_status") => {
@@ -1772,7 +2006,17 @@ impl ViewState {
             }
             Some("agent_settled") => {
                 let start = self.messages.len().saturating_sub(self.unsettled_messages);
-                if self.unsettled_messages > 0 && !event["error"].is_string() {
+                // The RPC settlement may repeat the provider diagnostic from
+                // message_end. Keep unrelated failures and errors for turns
+                // outside the visible history page.
+                let error = event["error"].as_str().filter(|error| {
+                    !self.history_starts.is_empty()
+                        || !self.messages[start..].iter().rev().any(|message| {
+                            message["role"] == "assistant"
+                                && crate::ui::assistant_diagnostic(message) == Some(*error)
+                        })
+                });
+                if self.unsettled_messages > 0 && error.is_none() {
                     screen.retire_notices();
                 }
                 let expanded = matches!(self.resource_echo.take(), Some(ResourceEcho::Displayed));
@@ -1786,7 +2030,7 @@ impl ViewState {
                 self.unsettled_messages = 0;
                 self.queue_visible = false;
                 screen.pending_queue(&Value::Null);
-                if let Some(error) = event["error"].as_str() {
+                if let Some(error) = error {
                     screen.notice(error);
                 } else if event["outcome"] == "compacted" {
                     screen.notice("Conversation compacted");
@@ -1890,12 +2134,39 @@ impl ViewState {
         Ok(())
     }
 
+    async fn navigate_tree(
+        &mut self,
+        session: &Session,
+        screen: &mut Screen,
+        target: String,
+    ) -> Result<(), String> {
+        let result = session
+            .command(json!({"type":"navigate","targetId":target}))
+            .await?;
+        if result["outcome"] != "completed" {
+            return Err(result["error"]
+                .as_str()
+                .unwrap_or("Could not move to that entry")
+                .into());
+        }
+        self.tree = None;
+        self.navigated_leaf = result["leafId"].as_str().map(str::to_owned);
+        self.refresh_snapshot(session, screen).await?;
+        self.update_model(session).await?;
+        screen.durable_notice(crate::durable::notice::read(session).await.as_deref());
+        screen.notice("Moved to the selected session entry.");
+        Ok(())
+    }
+
     async fn load_session_rows(&mut self, screen: &Screen) {
         let Some(menu) = self.sessions.as_mut().filter(|menu| menu.has_more()) else {
             return;
         };
         match menu.load_more().await {
-            Ok(true) => self.render_status(screen),
+            Ok(true) => {
+                self.render_status(screen);
+                screen.refresh_picker();
+            }
             Ok(false) => {}
             Err(error) => {
                 self.sessions = None;
@@ -1920,9 +2191,14 @@ impl ViewState {
                     {
                         menu.toggle(service).await?;
                         self.render_status(screen);
+                        screen.refresh_picker();
                     }
                 }
-                Shortcut::CompleteCommand => self.complete_command(session, screen).await?,
+                Shortcut::CompleteCommand => {
+                    self.lookup_completion(session, screen).await?;
+                    screen.accept_completion();
+                }
+                Shortcut::ResolveCompletion(_) => unreachable!("resolved during editor polling"),
                 Shortcut::ExtensionKey(key) => {
                     let claimed = self.share_editor
                         && session
@@ -2137,25 +2413,8 @@ impl ViewState {
             match input {
                 Input::Escape | Input::Interrupt => self.tree = None,
                 Input::Submit { .. } => {
-                    if let Some(target) = tree.selected() {
-                        let result = session
-                            .command(json!({"type":"navigate","targetId":target}))
-                            .await?;
-                        if result["outcome"] != "completed" {
-                            return Err(result["error"]
-                                .as_str()
-                                .unwrap_or("Could not move to that entry")
-                                .into());
-                        }
-                        self.tree = None;
-                        self.navigated_leaf = result["leafId"].as_str().map(str::to_owned);
-                        self.refresh_snapshot(session, screen).await?;
-                        self.update_model(session).await?;
-                        screen
-                            .durable_notice(crate::durable::notice::read(session).await.as_deref());
-                        screen.notice("Moved to the selected session entry.");
-                    } else {
-                        tree.turn(session, true).await?;
+                    if let Some(target) = tree.select() {
+                        self.navigate_tree(session, screen, target).await?;
                     }
                 }
                 Input::History(_) | Input::Dequeue | Input::Shortcut(_) => unreachable!(),
@@ -2211,9 +2470,11 @@ impl ViewState {
                 }
                 if !screen.has_prompt_draft() && commands.is_empty() {
                     let now = tokio::time::Instant::now();
-                    let previous = self.previous_escape.replace(now);
-                    if previous.is_some_and(|previous| {
-                        now.duration_since(previous) <= Duration::from_millis(500)
+                    let key = screen.key_sequence();
+                    let previous = self.previous_escape.replace((key, now));
+                    if previous.is_some_and(|(last_key, previous)| {
+                        key == last_key.wrapping_add(1)
+                            && now.duration_since(previous) <= Duration::from_millis(500)
                     }) {
                         self.previous_escape = None;
                         match Preferences::load()?.double_escape {
@@ -2237,6 +2498,18 @@ impl ViewState {
             Input::History(_) | Input::Dequeue | Input::Shortcut(_) => unreachable!(),
         };
         let trimmed = text.trim();
+        // The follow-up binding sends a message even when idle. Never
+        // interpret its contents as a local command or a shell invocation.
+        if follow_up {
+            if provider_auth::login_args(&text).is_some() {
+                return Err("Use /login to enter credentials.".into());
+            }
+            if !trimmed.is_empty() || screen.has_attachments() {
+                self.submit_prompt_or_restore(session, screen, &text, true)
+                    .await?;
+            }
+            return Ok(false);
+        }
         if let Some(command) = trimmed.strip_prefix('!') {
             let excluded = command.starts_with('!');
             let command = command.strip_prefix('!').unwrap_or(command).trim();
@@ -2361,24 +2634,28 @@ impl ViewState {
                 let action = match word {
                     "/new" | "/clear" => SessionAction::New,
                     "/session" | "/resume" => {
-                        // A complete ID is the RPC frontend's direct-open shortcut.
-                        // Otherwise the native /session command opens the picker.
-                        if let Some(id) = arg.filter(|id| self.mode != SessionMode::Mini && id.len() == 36) {
-                            SessionAction::Resume(id)
-                        } else {
-                            if let Session::Local { service, id, .. } = session {
-                                let project = service::session_project(service, id).await?;
-                                self.sessions = Some(
-                                    SessionMenu::open(service, project.id, None, false).await?,
-                                );
-                                self.render_status(screen);
+                        let Session::Local { service, id, .. } = session else {
+                            return Ok(false);
+                        };
+                        let project = service::session_project(service, id).await?;
+                        let menu = SessionMenu::open(service, project.id, None, false).await?;
+                        // Only a known ID opts into the direct-open shortcut.
+                        if word == "/resume" && self.mode != SessionMode::Mini
+                            && native_id(args) && menu.contains_id(args)
+                        {
+                            if args == id {
+                                return Ok(false);
                             }
+                            SessionAction::Resume(args.to_owned())
+                        } else {
+                            self.sessions = Some(menu);
+                            self.render_status(screen);
                             return Ok(false);
                         }
                     }
                     "/clone" => SessionAction::Fork(None),
                     "/import" => SessionAction::Import(arg.ok_or("Usage: /import <path-to-session.jsonl> — copies the file into the session dir and switches to it.")?),
-                    _ => SessionAction::Fork(arg),
+                    _ => SessionAction::Fork(arg.filter(|id| native_id(id))),
                 };
                 return self.request_switch(action);
             }
@@ -2415,7 +2692,7 @@ impl ViewState {
                 self.render_status(screen);
             }
             "/help" | "/commands" => {
-                let commands = Self::commands(session, word == "/help").await;
+                let (commands, _) = Self::commands(session, word == "/help").await;
                 screen.help(&commands);
             }
             "/version" | "/v" => {
@@ -2436,7 +2713,7 @@ impl ViewState {
                 });
                 screen.markdown(&markdown);
             }
-            "/hotkeys" => screen.hotkeys(args == "all"),
+            "/hotkeys" => screen.hotkeys(args == "extended"),
             "/find" => screen.open_search(args),
             "/older" | "/history" => match args {
                 "" | "older" => {
@@ -2502,7 +2779,12 @@ impl ViewState {
                 screen.notice("Session transcript copied to the clipboard");
             }
             "/usage" => screen.markdown(&usage_text(session).await?),
-            "/context" if args.is_empty() && session.supports("get_context_inventory") => {
+            "/context" if args.starts_with("browse ") => {
+                let group = Group::parse(args["browse ".len()..].trim())
+                    .ok_or("Use /context browse files|skills|templates")?;
+                self.browse_resources(session, screen, group).await?;
+            }
+            "/context" if session.supports("get_context_inventory") => {
                 self.resources =
                     Some(ResourceBrowser::overview(session, &self.skill_visibility).await?);
                 self.render_status(screen);
@@ -2536,7 +2818,6 @@ impl ViewState {
                         "/skills {}",
                         args.split_whitespace().collect::<Vec<_>>().join(" ")
                     ),
-                    follow_up,
                 )
                 .await?;
             }
@@ -2549,7 +2830,7 @@ impl ViewState {
                 } else {
                     Group::Templates
                 };
-                self.submit_resource(session, screen, group, name, trimmed, follow_up)
+                self.submit_resource(session, screen, group, name, trimmed)
                     .await?;
             }
             "/login" | "/logout" => {
@@ -2587,6 +2868,7 @@ impl ViewState {
                         };
                         Some(OptionRow {
                             label: provider,
+                            current: false,
                             pick,
                         })
                     })
@@ -2698,8 +2980,8 @@ impl ViewState {
                 Err(error) => screen.error(&error),
             },
             "/images" => match args.to_ascii_lowercase().as_str() {
-                "on" | "yes" => apply_images(screen, true),
-                "off" | "no" => apply_images(screen, false),
+                "set on" | "set yes" => apply_images(screen, true),
+                "set off" | "set no" => apply_images(screen, false),
                 _ => {
                     self.open_settings_page(session, screen, SettingsPage::Images)
                         .await?
@@ -2749,6 +3031,7 @@ impl ViewState {
                     .command(json!({"type":"get_available_models"}))
                     .await?;
                 if let Some((provider, id)) = exact_model(&data, args) {
+                    crate::session::check_model_route(&data, provider, id)?;
                     session
                         .command(json!({"type":"set_model","modelId":id,"provider":provider}))
                         .await?;
@@ -2765,13 +3048,27 @@ impl ViewState {
                     .await?;
             }
             "/thinking" => {
+                // Plain lowercase input needs no lookup. If a legacy host
+                // cannot list its levels, preserve the original spelling.
+                let advertised = if args.bytes().any(|b| b.is_ascii_uppercase()) {
+                    session
+                        .command(json!({"type":"get_available_thinking_levels"}))
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Value::Null
+                };
+                let Some(level) = thinking_label(args, &advertised) else {
+                    screen.error("invalid thinking level label");
+                    return Ok(false);
+                };
                 match session
-                    .command(json!({"type":"set_thinking_level","level":args}))
+                    .command(json!({"type":"set_thinking_level","level":level}))
                     .await
                 {
                     Ok(reply) => {
                         self.thinking = reply["thinkingLevel"].as_str().map(str::to_owned);
-                        let level = self.thinking.as_deref().unwrap_or(args);
+                        let level = self.thinking.as_deref().unwrap_or(level);
                         screen.notice(&format!("Thinking set to {level}."));
                         self.render_status(screen);
                     }
@@ -2781,7 +3078,12 @@ impl ViewState {
             "/tools" => {
                 if session.supports("get_available_tools") {
                     let data = session.available_tools().await?;
-                    self.show_tool_picker(&data)?;
+                    let title = if args == "filter" {
+                        "Filter tools"
+                    } else {
+                        "Tools"
+                    };
+                    self.options = Some(OptionsPicker::new(title, Self::tool_rows(&data)?)?);
                     self.render_status(screen);
                 } else {
                     let state = session.command(json!({"type":"get_state"})).await?;
@@ -2808,19 +3110,19 @@ impl ViewState {
                             session,
                             screen,
                             &format!("/template:{name} {args}"),
-                            follow_up,
+                            false,
                         )
                         .await?
                     }
                     SlashTarget::Prompt => {
-                        self.submit_prompt_or_restore(session, screen, trimmed, follow_up)
+                        self.submit_prompt_or_restore(session, screen, &text, false)
                             .await?
                     }
                     SlashTarget::Command => spawn_command(commands, session, word, args),
                 }
             }
             _ => {
-                self.submit_prompt_or_restore(session, screen, &text, follow_up)
+                self.submit_prompt_or_restore(session, screen, &text, false)
                     .await?;
             }
         }
@@ -2864,7 +3166,6 @@ impl ViewState {
         group: Group,
         name: &str,
         prompt: &str,
-        follow_up: bool,
     ) -> Result<(), String> {
         if name.is_empty() {
             return Err("A loaded resource name is required".into());
@@ -2889,7 +3190,7 @@ impl ViewState {
             }
             screen.skill_activation(name);
         }
-        self.submit_prompt_or_restore(session, screen, prompt, follow_up)
+        self.submit_prompt_or_restore(session, screen, prompt, false)
             .await
     }
 
@@ -2943,9 +3244,9 @@ impl ViewState {
         Ok(())
     }
 
-    fn show_tool_picker(&mut self, data: &Value) -> Result<(), String> {
+    fn tool_rows(data: &Value) -> Result<Vec<OptionRow>, String> {
         let active = effective_tools(data)?;
-        let rows = data["tools"]
+        Ok(data["tools"]
             .as_array()
             .into_iter()
             .flatten()
@@ -2959,15 +3260,10 @@ impl ViewState {
                         "[ ]"
                     }
                 ),
+                current: false,
                 pick: Pick::ToggleTool(name.to_owned()),
             })
-            .collect();
-        let picker = OptionsPicker::new("Tools", rows)?;
-        if let Some(old) = &self.options {
-            picker.restore_cursor(old)
-        }
-        self.options = Some(picker);
-        Ok(())
+            .collect())
     }
 
     async fn open_settings(
@@ -3046,7 +3342,8 @@ impl ViewState {
                     .flatten()
                     .filter_map(Value::as_str)
                     .map(|level| OptionRow {
-                        label: option_label(level, self.thinking.as_deref() == Some(level)),
+                        current: self.thinking.as_deref() == Some(level),
+                        label: level.to_owned(),
                         pick: Pick::Set(if save_default {
                             json!({"type":"set_model_defaults","thinkingLevel":level})
                         } else {
@@ -3077,6 +3374,7 @@ impl ViewState {
                         let display = model["name"].as_str().unwrap_or_default();
                         Some(OptionRow {
                             label: display.into(),
+                            current: false,
                             pick: Pick::ToggleScopedModel {
                                 enabled: crate::options_picker::in_scope(&scope, &name),
                                 name,
@@ -3099,10 +3397,8 @@ impl ViewState {
                         .iter()
                         .cloned()
                         .map(|choice| OptionRow {
-                            label: option_label(
-                                choice.label(),
-                                current.eq_ignore_ascii_case(choice.label()),
-                            ),
+                            current: current.eq_ignore_ascii_case(choice.label()),
+                            label: choice.label().to_owned(),
                             pick: Pick::Theme(choice),
                         })
                         .collect(),
@@ -3112,7 +3408,8 @@ impl ViewState {
                 let rows = [(true, "Inline images"), (false, "Placeholders")]
                     .into_iter()
                     .map(|(visible, label)| OptionRow {
-                        label: option_label(label, screen.images_visible() == visible),
+                        current: screen.images_visible() == visible,
+                        label: label.to_owned(),
                         pick: Pick::InlineImages(visible),
                     })
                     .collect();
@@ -3124,7 +3421,10 @@ impl ViewState {
         Ok(())
     }
 
-    async fn commands(session: &Session, help: bool) -> Vec<(String, Option<String>)> {
+    async fn commands(
+        session: &Session,
+        help: bool,
+    ) -> (Vec<(String, Option<String>)>, HashSet<&'static str>) {
         const COMMANDS: &[&str] = &[
             "/changelog",
             "/clear",
@@ -3206,22 +3506,27 @@ impl ViewState {
                 };
                 rows.push((label.to_owned(), description));
             }
-            return rows;
+            return (rows, HashSet::new());
         }
-        for (name, description) in COMMANDS
-            .iter()
-            .map(|&name| (name, ""))
-            .chain(FRONTEND_COMMANDS.iter().copied())
-        {
+        for &name in COMMANDS {
             if seen.insert(name.to_owned()) {
+                candidates.push((name.to_owned(), Some(String::new())));
+            }
+        }
+        // A newer host can promote a frontend fallback to a built-in.
+        // Only demote commands actually supplied by this client.
+        let mut local = HashSet::new();
+        for &(name, description) in FRONTEND_COMMANDS {
+            if !seen.contains(name) {
+                local.insert(name);
                 candidates.push((name.to_owned(), Some(description.to_owned())));
             }
         }
-        candidates
+        (candidates, local)
     }
 
     async fn command_matches(session: &Session, prefix: &str) -> Vec<(String, Option<String>)> {
-        let mut candidates = Self::commands(session, false).await;
+        let (mut candidates, local) = Self::commands(session, false).await;
         let query = prefix.strip_prefix('/').unwrap_or(prefix);
         if session.supports("get_context_inventory") {
             // Keep the unqualified inventory query compatible with older hosts.
@@ -3254,7 +3559,7 @@ impl ViewState {
         // frontend-specific commands such as /models and /queue.
         matches.sort_by_key(|(name, _)| {
             !name.trim_start_matches('/').eq_ignore_ascii_case(query)
-                && FRONTEND_COMMANDS.iter().any(|(command, _)| name == command)
+                && local.contains(name.as_str())
         });
         matches
     }
@@ -3274,25 +3579,48 @@ impl ViewState {
         Some(json!({"start":0,"end":end,"items":items,"commandName":true}))
     }
 
-    async fn complete_command(&mut self, session: &Session, screen: &Screen) -> Result<(), String> {
-        let draft = screen.editor_draft();
-        if provider_auth::login_args(&draft.0).is_some() {
-            return Ok(());
-        }
-        if self.share_editor && draft.0.len() <= 65_536 && session.supports("complete_editor") {
-            let frame = session
+    async fn completion_frame(
+        &self,
+        session: &Session,
+        draft: &(String, usize),
+    ) -> Result<Value, String> {
+        let mut frame = Value::Null;
+        if self.share_editor && session.supports("complete_editor") {
+            frame = session
                 .command(json!({"type":"complete_editor","text":draft.0,"cursor":draft.1}))
                 .await?;
-            if !frame["items"].is_null() {
-                screen.show_completion(draft, &frame);
-                screen.accept_completion();
-                return Ok(());
+            // The RPC host filters path results against the token suffix.
+            // Native shows all prefix matches, but only explicit navigation
+            // can override a mismatched suffix. Keep both host decisions.
+            if frame["path"] == true
+                && frame["end"]
+                    .as_u64()
+                    .is_some_and(|end| end > draft.1 as u64)
+            {
+                if let Some(prefix) = draft.0.get(..draft.1) {
+                    let candidates = session
+                        .command(json!({"type":"complete_editor","text":prefix,"cursor":draft.1}))
+                        .await?;
+                    crate::ui::merge_path_candidates(&mut frame, candidates);
+                }
             }
         }
-        if let Some(frame) = Self::command_completion(session, &draft.0, draft.1).await {
-            screen.show_completion(draft, &frame);
-            screen.accept_completion();
+        if frame["items"].is_null() {
+            if let Some(commands) = Self::command_completion(session, &draft.0, draft.1).await {
+                return Ok(commands);
+            }
         }
+        Ok(frame)
+    }
+
+    async fn lookup_completion(&self, session: &Session, screen: &Screen) -> Result<(), String> {
+        let draft = screen.editor_draft();
+        if draft.0.len() > 65_536 || provider_auth::login_args(&draft.0).is_some() {
+            screen.clear_completion();
+            return Ok(());
+        }
+        let frame = self.completion_frame(session, &draft).await?;
+        screen.prepare_completion(draft, &frame);
         Ok(())
     }
 
@@ -3329,19 +3657,9 @@ impl ViewState {
                 let data = session
                     .command(json!({"type":"get_available_models"}))
                     .await?;
-                let models = data["models"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(model_identity)
-                    .filter(|(_, _, name)| {
-                        scope.is_empty() || crate::options_picker::in_scope(&scope, name)
-                    })
-                    .collect::<Vec<_>>();
-                let current = models.iter().position(|(_, _, name)| *name == self.model);
-                let (provider, id, _) = models
-                    .get(cycle_index(models.len(), current, backwards))
+                let (provider, id) = cycle_model(&data, &scope, &self.model, backwards)
                     .ok_or("No scoped models are available for this session")?;
+                crate::session::check_model_route(&data, provider, id)?;
                 json!({"type":"set_model","provider":provider,"modelId":id})
             }
             Shortcut::Thinking => {
@@ -3628,6 +3946,7 @@ impl ViewState {
                     .map(
                         |appearance::ConfiguredProvider { id, count, .. }| OptionRow {
                             label: id.clone(),
+                            current: false,
                             pick: Pick::DeleteProvider { id, count },
                         },
                     )
@@ -3651,7 +3970,27 @@ impl ViewState {
                     .await?;
                 self.timeout_choice = Some(label);
             }
-            Some(Pick::Set(request) | Pick::Model { request, .. }) => {
+            Some(Pick::Model {
+                request,
+                display,
+                ambiguous: true,
+            }) => {
+                self.options = None;
+                let title = crate::options_picker::model_title(&request, &display);
+                if request["type"] == "set_model_defaults" {
+                    screen.notice(&format!("Model {title} not found."));
+                } else {
+                    screen.notice(&format!("Model {title} not found in catalog."));
+                }
+            }
+            Some(
+                Pick::Set(request)
+                | Pick::Model {
+                    request,
+                    ambiguous: false,
+                    ..
+                },
+            ) => {
                 let model = request["modelId"].is_string();
                 let reply = session.command(request).await?;
                 self.options = None;
@@ -3677,9 +4016,11 @@ impl ViewState {
                     .await?;
             }
             Some(Pick::Settings(page)) => self.open_settings_page(session, screen, page).await?,
-            Some(Pick::ToggleScopedModel { name, .. }) => {
-                if let Some(picker) = &self.options {
-                    self.options = Some(picker.toggle_scope(&name)?);
+            Some(Pick::ToggleScopedModel { name, enabled }) => {
+                if let Some(picker) = &mut self.options {
+                    picker.toggle_scope(&name)?;
+                    let change = if enabled { "removed" } else { "added" };
+                    screen.notice(&format!("{name} {change} — Esc to save"));
                 }
             }
             Some(Pick::HideThinking(hide)) => {
@@ -3765,7 +4106,9 @@ impl ViewState {
                     .command(json!({"type":"set_active_tools","tools":tools}))
                     .await?;
                 let confirmed = session.available_tools().await?;
-                self.show_tool_picker(&confirmed)?;
+                if let Some(picker) = &mut self.options {
+                    picker.update_tools(Self::tool_rows(&confirmed)?)?;
+                }
             }
             None => {}
         }
@@ -3897,12 +4240,18 @@ impl ViewState {
         if restored.is_empty() {
             return;
         }
+        // A switch requested while streaming predates the newly recovered
+        // editor content. Cancel it even for a single draft loaded immediately.
+        let cancelled = self.after_turn.take_if(|action| !action.carries_drafts());
         screen.notice(&format!("Recovered {} queued draft(s)", restored.len()));
         self.reclaimed.extend(restored);
         if !screen.has_prompt_draft() {
             self.load_reclaimed(screen);
         } else {
             screen.notice("Recovered drafts are available via /draft-next");
+        }
+        if cancelled.is_some() {
+            screen.notice("Session switch cancelled. Review recovered drafts before switching.");
         }
     }
 
@@ -3927,7 +4276,12 @@ impl ViewState {
         text: &str,
         follow_up: bool,
     ) -> Result<(), String> {
-        if let Err(error) = self.submit_prompt(session, screen, text, follow_up).await {
+        // Trim only the wire prompt. A rejected submission must restore
+        // the full draft, including indentation and trailing spaces.
+        if let Err(error) = self
+            .submit_prompt(session, screen, text.trim(), follow_up)
+            .await
+        {
             screen.restore_prompt_text(text);
             return Err(error);
         }
@@ -4085,14 +4439,6 @@ fn effective_tools(data: &Value) -> Result<&Vec<Value>, String> {
         .as_array()
         .or_else(|| data["activeTools"].as_array())
         .ok_or_else(|| "This host does not report active tools".to_owned())
-}
-
-fn option_label(name: &str, current: bool) -> String {
-    if current {
-        format!("{name} (current)")
-    } else {
-        name.to_owned()
-    }
 }
 
 fn settled_status(event: &Value) -> ProgramState {
@@ -4312,6 +4658,178 @@ mod command_tests {
 #[cfg(test)]
 mod parity_tests {
     use super::*;
+
+    #[test]
+    fn thinking_input_prefers_exact_provider_labels_over_standard_spelling() {
+        let levels = json!({"levels":["off", "high", "HIGH", "CaseLabel"]});
+        assert_eq!(thinking_label("OFF", &levels), Some("off"));
+        assert_eq!(thinking_label("HIGH", &levels), Some("HIGH"));
+        assert_eq!(thinking_label("HiGh", &levels), Some("high"));
+        assert_eq!(thinking_label("XHIGH", &levels), Some("xhigh"));
+        assert_eq!(thinking_label("CaseLabel", &levels), Some("CaseLabel"));
+        assert_eq!(thinking_label("caselabel", &levels), Some("caselabel"));
+        assert_eq!(thinking_label("HIGH", &Value::Null), Some("HIGH"));
+    }
+
+    #[test]
+    fn thinking_input_checks_native_utf8_byte_and_character_limits() {
+        for invalid in ["", "two words", "a\u{3000}b", "a\u{7f}"] {
+            assert_eq!(thinking_label(invalid, &Value::Null), None);
+        }
+        let limit = "高".repeat(21) + "x";
+        assert!(thinking_label(&limit, &Value::Null).is_some());
+        assert!(thinking_label(&(limit + "x"), &Value::Null).is_none());
+    }
+
+    #[test]
+    fn recovered_drafts_survive_failed_switches_and_new_sessions() {
+        let mut state = ViewState {
+            mode: SessionMode::Local,
+            last_recovered_batch: Some("batch".into()),
+            ..Default::default()
+        };
+        let draft = Draft::from_reclaimed(&json!({
+            "text":"second draft",
+            "images":[{
+                "mediaType":"image/gif",
+                "data":"R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+            }]
+        }))
+        .unwrap();
+        state.reclaimed.push_back(draft);
+        state.reset_after_switch(None);
+        assert_eq!(state.reclaimed.len(), 1);
+        assert_eq!(state.last_recovered_batch.as_deref(), Some("batch"));
+        for action in [
+            SessionAction::Fork(None),
+            SessionAction::Fork(Some("missing".into())),
+            SessionAction::Resume("other".into()),
+            SessionAction::Selected("other".into(), "/project".into(), "other.jsonl".into()),
+            SessionAction::Import("other.jsonl".into()),
+        ] {
+            let notice = state.request_switch(action).unwrap_err();
+            assert!(notice.contains("/draft-next"));
+            assert!(state.next_session.is_none() && state.after_turn.is_none());
+        }
+        assert!(state.request_switch(SessionAction::New).unwrap());
+        state.reset_after_switch(Some(&SessionAction::New));
+        assert_eq!(state.reclaimed.len(), 1);
+        assert!(state.last_recovered_batch.is_none());
+        assert!(state.mode.can_switch());
+    }
+
+    #[test]
+    fn forks_keep_lane_choices_with_or_without_an_entry() {
+        let id = "12345678-0000-0000-0000-000000000000";
+        assert!(SessionAction::Fork(Some(id.into())).carries_lane_choices());
+        assert!(SessionAction::Fork(None).carries_lane_choices());
+        assert!(SessionAction::New.carries_lane_choices());
+        assert!(!SessionAction::Resume(id.into()).carries_lane_choices());
+        assert!(!SessionAction::Import("saved.jsonl".into()).carries_lane_choices());
+    }
+
+    #[test]
+    fn resume_hint_only_quotes_safe_local_arguments() {
+        let id = "12345678-0000-0000-0000-000000000000";
+        let command = |path: &str| resume_command(id, Some(std::path::Path::new(path)));
+        assert_eq!(
+            resume_command(id, None),
+            Some(format!("rpi --session {id}"))
+        );
+        assert_eq!(
+            command("/tmp/my sessions"),
+            Some(format!(
+                "rpi --session-dir \"/tmp/my sessions\" --session {id}"
+            ))
+        );
+        assert_eq!(
+            command("/tmp/$x's"),
+            Some(format!("rpi --session-dir '/tmp/$x'\\''s' --session {id}"))
+        );
+        assert_eq!(command("/tmp/\u{1b}[31m"), None);
+        assert_eq!(resume_command("ephemeral", None), None);
+        assert_eq!(resume_command(&"x".repeat(36), None), None);
+    }
+
+    #[test]
+    fn compatible_model_alias_requires_one_gateway_and_prefers_exact_matches() {
+        let mut data = json!({"models":[
+            {"provider":"gateway","id":"Code","api":"anthropic-messages"},
+            {"provider":"other","id":"Code","api":"openai-completions"}
+        ]});
+        assert_eq!(
+            exact_model(&data, "Anthropic/CODE"),
+            Some(("gateway", "Code"))
+        );
+        assert_eq!(exact_model(&data, "code"), None);
+        data["models"][1]["api"] = json!("anthropic-messages");
+        assert_eq!(exact_model(&data, "anthropic/code"), None);
+        data["models"][1]["provider"] = json!("anthropic");
+        assert_eq!(
+            exact_model(&data, "anthropic/code"),
+            Some(("anthropic", "Code"))
+        );
+    }
+
+    #[test]
+    fn model_cycle_retains_off_scope_current_in_both_directions() {
+        let data = json!({"models":[{"provider":"p","id":"b"},{"provider":"p","id":"a"},{"provider":"p","id":"c"}]});
+        for backwards in [false, true] {
+            assert_eq!(
+                cycle_model(&data, &["missing".into()], "p/a", backwards),
+                Some(("p", "a"))
+            );
+        }
+        let scope = ["b".into(), "p/c".into()];
+        assert_eq!(cycle_model(&data, &scope, "p/a", false), Some(("p", "b")));
+        assert_eq!(cycle_model(&data, &scope, "p/a", true), Some(("p", "c")));
+    }
+
+    #[test]
+    fn model_ids_are_not_parsed_as_current_markers() {
+        let data = json!({"models":[
+            {"provider":"p","id":"tag (current)"},
+            {"provider":"p","id":"live"}
+        ]});
+        for save in [true, false] {
+            let picker = model_picker(&data, "P/LIVE", None, save).unwrap();
+            let Some(Pick::Model { request, .. }) = picker.selected() else {
+                panic!()
+            };
+            assert_eq!(request["modelId"], "live");
+            let picker = picker.with_filter("current");
+            let Some(Pick::Model { request, .. }) = picker.selected() else {
+                panic!()
+            };
+            assert_eq!(request["modelId"], "tag (current)");
+        }
+    }
+
+    #[test]
+    fn model_picker_hides_case_duplicates_but_rejects_ambiguous_selection() {
+        let data = json!({"models":[
+            {"provider":"First","id":"one","api":"a","name":"Visible"},
+            {"provider":"first","id":"ONE","api":"a","name":"Hidden"},
+            {"provider":"other","id":"two","api":"a"}
+        ], "exactProviderMatch": true});
+        assert_eq!(exact_model(&data, "First/one"), None);
+        assert_eq!(exact_model(&data, "one"), None);
+        for save in [false, true] {
+            let picker = model_picker(&data, "first/ONE", None, save).unwrap();
+            assert!(matches!(picker.selected(),
+                Some(Pick::Model { display, ambiguous: true, .. }) if display == "Visible"
+            ));
+            assert!(picker.with_filter("Hidden").selected().is_none());
+            let picker = model_picker(&data, "two", None, save).unwrap();
+            assert!(matches!(picker.selected(),
+                Some(Pick::Model { request, ambiguous: false, .. }) if request["provider"] == "other"
+            ));
+        }
+        assert_eq!(
+            cycle_model(&data, &[], "First/one", false),
+            Some(("first", "ONE"))
+        );
+    }
 
     #[test]
     fn unfiltered_picker_sends_provider_for_duplicate_model_ids() {

@@ -47,7 +47,7 @@ members = [
     "tools/rpi-package-install",
 ]
 # The simulated host has its own audited C ABI boundary in tests.
-exclude = ["tools/rpi-package-smoke", "tools/rpi-abi-test-support"]
+exclude = ["tools/rpi-package-smoke", "tools/rpi-abi-test-support", "vendor/crossterm"]
 resolver = "2"
 
 [workspace.package]
@@ -78,3 +78,7 @@ unsafe_code = "forbid"
 [profile.release]
 lto = "thin"
 strip = "symbols"
+
+# Keep one KeyEvent type across the CLI and its terminal widgets.
+[patch.crates-io]
+crossterm = { path = "vendor/crossterm" }

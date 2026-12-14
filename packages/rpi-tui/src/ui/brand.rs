@@ -1,5 +1,5 @@
 //! 齿轮里嵌入终端提示符 `>_`，右侧是独立的 rPi 字标。
-//! 每格用上下两个半块手绘，8 行高，给 80×24 首屏的上下文列表留出空间。
+//! 两种画法都保留 8 行高度，给 80×24 首屏的上下文列表留出空间。
 
 use rpi_tui::theme as current_theme;
 
@@ -24,7 +24,45 @@ const LOGO: [(&str, &str); ROWS] = [
     ("   ▀▀  ████  ▀▀", ""),
 ];
 
+// Terminal.app can leave leading between consecutive block glyphs. SSH
+// usually strips TERM_PROGRAM, so use cell backgrounds there as well.
+// Redraw at one pixel per cell to keep the counters and the i dot open.
+const CELLS: [(&str, &str); ROWS] = [
+    ("   ##  ####  ##", "          ########    ###"),
+    ("  ##############", "          ###    ###"),
+    ("  ### ##     ###", "### ##### ###    ###  ###"),
+    ("####   ##     ####", "#####     #########   ###"),
+    ("####  ##  ### ####", "###       ###         ###"),
+    ("  ###        ###", "###       ###         ###"),
+    ("  ##############", ""),
+    ("   ##  ####  ##", ""),
+];
+
+fn paint(pattern: &str, width: usize) -> String {
+    let mut row = String::new();
+    for run in pattern.as_bytes().chunk_by(|a, b| a == b) {
+        let spaces = " ".repeat(run.len());
+        if run[0] == b'#' {
+            row.push_str(&rpi_tui::ansi::inverse(&spaces));
+        } else {
+            row.push_str(&spaces);
+        }
+    }
+    row.push_str(&" ".repeat(width - pattern.len()));
+    row
+}
+
 pub fn lockup(width: usize) -> Vec<String> {
+    let cells = matches!(
+        std::env::var("TERM_PROGRAM").as_deref(),
+        Ok("Apple_Terminal" | "iTerm.app")
+    ) || std::env::var_os("TERM_SESSION_ID").is_some()
+        || std::env::var_os("SSH_TTY").is_some()
+        || super::remote_terminal();
+    render(width, cells)
+}
+
+fn render(width: usize, cells: bool) -> Vec<String> {
     let colors = current_theme().colors;
     if width < WORD_WIDTH {
         let label = match width {
@@ -36,15 +74,23 @@ pub fn lockup(width: usize) -> Vec<String> {
         return vec![colors.text.fg(label)];
     }
 
-    LOGO.iter()
+    let span = |pattern: &str, width| {
+        if cells {
+            paint(pattern, width)
+        } else {
+            format!("{pattern:width$}")
+        }
+    };
+    let logo = if cells { &CELLS } else { &LOGO };
+    logo.iter()
         .filter(|(_, word)| width >= COLS || !word.is_empty())
         .map(|(gear, word)| {
             let mut row = INSET.to_owned();
             if width >= COLS {
-                row.push_str(&colors.accent.fg(&format!("{gear:GEAR_COLS$}")));
+                row.push_str(&colors.accent.fg(&span(gear, GEAR_COLS)));
                 row.push_str(GAP);
             }
-            row.push_str(&colors.text.fg(&format!("{word:WORD_COLS$}")));
+            row.push_str(&colors.text.fg(&span(word, WORD_COLS)));
             row
         })
         .collect()
@@ -54,6 +100,23 @@ pub fn lockup(width: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use rpi_tui::ansi::{strip_ansi, visible_width};
+
+    #[test]
+    fn cell_logo_paints_ink_with_spaces_and_resets_each_run() {
+        for width in WORD_WIDTH..=COLS {
+            let rows = render(width, true);
+            assert_eq!(rows.len(), if width < COLS { 6 } else { 8 });
+            for row in rows {
+                assert_eq!(
+                    strip_ansi(&row),
+                    " ".repeat(if width < COLS { WORD_WIDTH } else { COLS })
+                );
+                let runs = row.matches("\x1b[7m").count();
+                assert!(runs > 0);
+                assert_eq!(runs, row.matches("\x1b[27m").count());
+            }
+        }
+    }
 
     #[test]
     fn split_pane_keeps_the_complete_wordmark() {

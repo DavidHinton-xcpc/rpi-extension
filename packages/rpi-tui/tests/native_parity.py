@@ -12,7 +12,7 @@ import time
 import threading
 from http.server import ThreadingHTTPServer
 
-from pty_rpc import ALT_ENTER, ALT_EXIT, Model, TAIL, Terminal, configure
+from pty_rpc import ALT_ENTER, ALT_EXIT, Model, TAIL, Terminal, configure, fixture_png
 from tui_screen import screen
 
 
@@ -76,15 +76,31 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
         terminal.send(keys)
     deadline = time.monotonic() + 10
     previous = None
+    stable_since = None
     while True:
         terminal.receive(.08)
         lines, cursor = screen(terminal.output, *size)
         if live:
             lines = [normalized_time(line) for line in lines]
-        if name == "editor":
-            ready = lines[-4] == "" and lines[-5] == marker and "Select model" not in lines
+        if name in ("editor", "alignment close picker", "alignment close search",
+                    "alignment close burst search"):
+            ready = (lines[-4] == "" and lines[-5] == marker and "Select model" not in lines
+                     and not any("Search: 0.png" in row for row in lines))
+        elif isinstance(marker, re.Pattern):
+            ready = any(marker.search(line) for line in lines)
         else:
             ready = any(marker in line for line in lines)
+        if not keys and isinstance(marker, str) and marker.startswith("Skills ("):
+            # The startup list can be visible before the RPC session is ready.
+            # Hidden footer mode has no model label to synchronize on.
+            ready = (ready and "─" * size[1] in lines
+                     and not any("Opening native RPC session…" in row for row in lines))
+            if name == "footer hidden startup":
+                ready = ready and lines[-1] == "─" * size[1]
+            elif name == "footer context startup":
+                ready = ready and lines[-1].endswith("/project")
+            else:
+                ready = ready and "(fixture) parity-model" in lines[-1]
         if name == "reply":
             # The host publishes the completed reply before swapping the
             # page. Wait for the temporary /usage and /tree notices to retire.
@@ -93,6 +109,11 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
                                  for line in lines))
         if name.endswith((" startup turns", " manual", " fork reply", " tasks")):
             ready = ready and not any("Working…" in row for row in lines)
+        if name in ("--mini manual", "--no-session manual"):
+            # Wait for the completed turn to retire the earlier command notices.
+            ready = (ready and "↑10 ↓5" in lines[-1]
+                     and not any("Usage: /import" in row or "Unknown export format" in row
+                                 for row in lines))
         if name == "durable continued page":
             ready = sum("Scanned raw records:" in line for line in lines) == 2
         if name in ("--mini export", "--mini import"):
@@ -105,6 +126,53 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             # page and its switch/skill notices.
             ready = ready and not any("Switched to session" in line or
                                       "Skills available" in line for line in lines)
+        if name in ("first file", "last file", "quick slash down", "previous suggestion", "next suggestion",
+                    "quick path Enter", "selected mid-path", "bare path Tab"):
+            # The popup can contain the same marker before Tab is accepted.
+            ready = lines[-4].strip() == marker and "parity-model" in lines[-1]
+        if name == "filter" and marker == "> alternate":
+            # The native picker can paint the new query in the previous
+            # two-result dock. Wait for the one-result layout to settle.
+            ready = (ready and lines[-3].startswith("→ alternate-model")
+                     and "parity-model" in lines[-1])
+        if name in ("untrusted suggestions", "trusted suggestions", "denied suggestions",
+                    "approved verbose suggestions"):
+            # A newly opened popup may precede the editor moving back into
+            # the viewport. Require the slash and the bottom status row too.
+            ready = ready and lines[-4].strip() == "/" and "parity-model" in lines[-1]
+        # A full-screen dialog can resize the dock while the native reference
+        # is laying it out. A status line followed by blank rows is an
+        # intermediate frame. The settled frame must still match cell by cell.
+        if (not live and not lines[-1]
+                and terminal.output.rfind(ALT_ENTER) > terminal.output.rfind(ALT_EXIT)
+                and any("0.0%/33k (auto)" in row and "parity-model" in row for row in lines[:-1])):
+            ready = False
+        if name == "endpoint close provider":
+            ready = ready and "Select provider" not in lines
+        if name == "selector navigate":
+            # The query stays visible during navigation. Wait for the
+            # destination row, not just the unchanged search text.
+            ready = ready and any(row.startswith("→ ") and row.endswith("fixture/track-04")
+                                  for row in lines)
+        if name == "selector reverse scope":
+            # Cycling the only valid model emits the same notice twice.
+            ready = ready and sum("Model set to gateway/gateway-model" in row for row in lines) == 2
+        if name.startswith("selector ") and ("cancel" in name or name == "selector close search"):
+            ready = ready and not any(any(token in row for token in (
+                "Select model", "Cycle scope", "Add provider · step", "Search: TUI")) for row in lines)
+        if name == "alignment partial quote":
+            # The editor publishes the path before the directory scan finishes.
+            ready = ready and any("→ 0.png 0.png" in row for row in lines)
+        if name == "widget clear":
+            # The command acknowledgement can arrive before the host's
+            # panel update. Compare only once both panels have disappeared.
+            ready = ready and not any("Left monitor" in line or "Native passive panel contents" in line
+                                      for line in lines)
+        if name in ("clear restored name", "expanded update", "collapsed update",
+                    "resume selected", "latest", "defer update") or (name == "restore" and not keys):
+            # Restored messages can paint before the new session's footer.
+            # The resume picker can even show the same message as a preview.
+            ready = ready and "(fixture) parity-model" in lines[-1]
         if name == "regular recall":
             ready = ready and sum("tree fixture second" in line for line in lines) >= 3
         if name == "resume clear filter":
@@ -117,10 +185,18 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
         if name in ("settled question", "draft sent", "queue complete"):
             ready = ready and not any("Working…" in line for line in lines)
         complete = terminal.output.rfind(b"\x1b[?2026l") > terminal.output.rfind(b"\x1b[?2026h")
-        if ready and previous == (lines, cursor) and complete:
+        # Two consecutive PTY reads can drain a single burst immediately.
+        # For static scenes require a full polling interval of stable cells
+        # after a complete frame. Live scenes intentionally keep animating.
+        now = time.monotonic()
+        if not (ready and complete):
+            stable_since = None
+        elif previous != (lines, cursor) or stable_since is None:
+            stable_since = now
+        elif live or now - stable_since >= .08:
             break
         previous = (lines, cursor)
-        assert time.monotonic() < deadline, (name, marker, lines)
+        assert now < deadline, (name, marker, lines)
     visible = terminal.output.rfind(b"\x1b[?25h") >= terminal.output.rfind(b"\x1b[?25l")
     # A list with no focused text input has no caret. The hidden terminal
     # pen merely follows the last output byte, even when a checkbox toggles.
@@ -132,15 +208,27 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
                      "Enter selects · Esc cancels" in lines)
     settings = any("Default thinking" in line or "Terminal progress" in line for line in lines)
     waiting = "Provider authentication" in lines and "Please wait…" in lines
-    if not visible and (cursor[1] == size[1] or choosing or startup_list or protocol_list or settings or waiting):
+    # Both /think and /images have a selection arrow but no editable caret.
+    choice_list = any("Placeholder only" in line or "Off — No reasoning" in line
+                      for line in lines)
+    if not visible and (cursor[1] == size[1] or choosing or startup_list or protocol_list
+                        or settings or waiting or choice_list):
         cursor = None
     return lines, (visible, cursor), screen(terminal.output, *size, styles=True)
 
 
-def capture(command, root, env, size):
+def capture(command, root, env, size, *, fresh=None):
     frames = {}
-    with Terminal(command, root / "project", env) as terminal:
+    with Terminal([*command, "--no-session"], root / "project", env) as terminal:
         terminal.resize(*size)
+        launch = capture_frame(terminal, "launch", b"", "parity-model")
+        # Host #604 adds a launch-only migration notice. Test the launch
+        # separately, then exercise the entire viewport including the logo.
+        if fresh is None:
+            fresh = any("built-in TUI no longer" in line for line in launch[0])
+        if fresh:
+            terminal.send(b"/new\r")
+            terminal.wait_screen("Started a new ephemeral session")
         for name, keys, marker in [
             ("welcome", b"", "parity-model"),
             ("completion", b"/m", "Choose a model"),
@@ -159,9 +247,18 @@ def capture(command, root, env, size):
             ("draft", b"\x03tree fixture hello", "tree fixture hello"),
             ("reply", b"\r", "Native branch response tree fixture"),
         ]:
+            if name == "reply":
+                # A streamed delta can coexist with the committed message
+                # before the host finishes the turn. Check the final frame.
+                offset = len(terminal.output)
+                terminal.send(keys)
+                terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+                keys = b""
             frames[name] = capture_frame(terminal, name, keys, marker)
+            if name == "reply":
+                assert sum(marker in row for row in frames[name][0]) == 1, frames[name][0]
         terminal.quit()
-    return frames
+    return launch, fresh, frames
 
 
 def compare(host, frontend, size, port):
@@ -171,42 +268,28 @@ def compare(host, frontend, size, port):
         env = configure(root, port, version)
         env.pop("NO_COLOR", None)
         (root / "agent/.setup_done").touch()
-        native = capture([host, "--native-tui", "--tui-mode", "fullscreen"], root, env, size)
-        extension = capture(frontend, root, env, size)
-        # Only older installed builds use the standalone 12-row gear and a
-        # removal warning. On those, compare shared blocks and the active dock.
-        legacy = any("built-in TUI no longer" in line for line in native["welcome"][0])
-        for name, depth in dict(welcome=5, completion=10, models=10, filter=9,
-                                editor=5, settings=13, thinking=5, themes=5, images=5, tools=8, scope=10,
-                                usage=5, tree=5, context=13, draft=5, reply=5).items():
-            expected, cursor, native_styles = native[name]
+        native_cmd = [host, "--native-tui", "--tui-mode", "fullscreen"]
+        launch, fresh, native = capture(native_cmd, root, env, size)
+        other, _, extension = capture(frontend, root, env, size, fresh=fresh)
+        if fresh:
+            # On short terminals the notice scrolls the first logo rows
+            # away. Anchor the shared header at its bottom separator.
+            def startup(frame):
+                rows, cursor, styles = frame
+                end = rows.index("─" * size[1]) + 1
+                return list(zip(rows, styles))[:end], list(zip(rows, styles))[-5:], cursor
+            header, dock, caret = startup(launch)
+            actual, controls, position = startup(other)
+            assert header == actual[-len(header):], ("startup header", size)
+            assert dock == controls and caret == position, ("startup editor", size)
+            assert not any("built-in TUI" in row for row in other[0])
+            print("PASS", size, "startup with native migration notice")
+        for name, (expected, cursor, native_styles) in native.items():
             actual, position, extension_styles = extension[name]
-            if not legacy:
-                depth = size[0]
-            elif name == "welcome":
-                first = next(i for i, line in enumerate(expected) if "interactive TUI ·" in line)
-                assert expected[first:first+5] == actual[8:13], (expected[:17], actual[:13])
-                assert native_styles[first:first+5] == extension_styles[8:13]
-            # Terminal history is top-aligned until the viewport fills. The
-            # legacy deprecation warning shifts notices but not their contents.
-            blocks = {
-                "usage": (" Usage", 13),
-                "tree": ("no entries to navigate", 1),
-                "reply": (" tree fixture hello", 5),
-            }
-            if legacy and name in blocks:
-                marker, length = blocks[name]
-                ref = next(i for i, line in enumerate(expected) if marker in line)
-                got = next(i for i, line in enumerate(actual) if marker in line)
-                assert expected[ref:ref+length] == actual[got:got+length], name
-                assert native_styles[ref:ref+length] == extension_styles[got:got+length], name
-            assert actual[-depth:] == expected[-depth:], (name, expected[-depth:], actual[-depth:])
-            assert position[0] == cursor[0], (name, cursor, position)
-            if cursor[0]:
-                assert position == cursor, (name, cursor, position)
-            rows = list(range(size[0] - depth, size[0]))
+            assert actual == expected, (name, expected, actual)
+            assert position == cursor, (name, cursor, position)
             differences = [(row, col, native_styles[row][col], extension_styles[row][col])
-                           for row in rows for col in range(size[1])
+                           for row in range(size[0]) for col in range(size[1])
                            if native_styles[row][col] != extension_styles[row][col]]
             assert not differences, (name, "style", differences[:4])
             print("PASS", size, name)
@@ -237,7 +320,7 @@ def seeded_session(host, root, env):
 
 def check_frame(reference, label, terminal, name, keys, marker, *, live=False, leaf=None):
     lines, cursor, styles = capture_frame(terminal, name, keys, marker, live=live)
-    if name == "new after reply":
+    if name in ("pending new", "new after reply") or name.startswith(("alignment ", "regular ")):
         lines = [re.sub(r"(Started new session )[0-9a-f-]{36}\.", r"\g<1>" + "0" * 36 + ".", line)
                  for line in lines]
     if name.startswith("durable "):
@@ -268,6 +351,7 @@ def check_frame(reference, label, terminal, name, keys, marker, *, live=False, l
 
 
 def compare_regular(host, frontend, port):
+    migration_notice = False
     # The regular renderer leaves the prompt immediately below the transcript.
     # Keep these interactions within one viewport so every changed row can be
     # replayed without assuming a particular terminal scrollback policy.
@@ -284,6 +368,16 @@ def compare_regular(host, frontend, port):
                 ("extension", regular)]:
             with Terminal([*command, "--session-dir", root / label], root / "project", env) as terminal:
                 terminal.resize(50, 100)
+                if label == "native":
+                    lines, _, _ = capture_frame(terminal, "native startup", b"", "parity-model")
+                    migration_notice = any("The built-in TUI no longer receives updates" in line
+                                           for line in lines)
+                if migration_notice:
+                    # #604 recommends switching away from the built-in frontend
+                    # only on launch. Compare the entire first fresh session.
+                    terminal.wait_screen("parity-model")
+                    terminal.send(b"/new\r")
+                    terminal.wait_screen("Started new session")
                 for name, keys, marker in [
                         ("regular header", b"", "parity-model"),
                         ("regular completion", b"/m", "Choose a model"),
@@ -305,7 +399,9 @@ def compare_regular(host, frontend, port):
                     leaf = None
                     if name == "regular usage":
                         [journal] = [p for p in (root / label).rglob("*_*.jsonl")
-                                     if not p.name.endswith(".progress.jsonl")]
+                                     if not p.name.endswith(".progress.jsonl")
+                                     and any(json.loads(row).get("type") == "message"
+                                             for row in p.read_bytes().splitlines())]
                         entries = map(json.loads, reversed(journal.read_text().splitlines()))
                         leaf = next(row["id"] for row in entries if row.get("type") == "message")
                     check_frame(reference, label, terminal, name, keys, marker, leaf=leaf)
@@ -471,6 +567,98 @@ def compare_tools(host, frontend, port):
                         check_frame(reference, label, terminal, "excluded shell command",
                                     b"!!printf private\r", 'bashExecution: {"command":"printf private"')
                     terminal.quit()
+
+
+def compare_session_filter(host, frontend, server, *, matching_host=False):
+    """A late exact hit must beat a provisional fuzzy match before accepting Enter."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        version = subprocess.check_output([host, "--version"], text=True).split()[-1]
+        env = configure(root, server.server_port, version)
+        (root / "agent/.setup_done").touch()
+        project, seed = root / "project", root / "seed"
+        native = [host, "--native-tui", "--tui-mode", "fullscreen"]
+        target = "tree fixture legacyzzzx uniqueonly"
+        current = "tree fixture l e g a c y z z z x"
+        # Build real journals and their progress companions once. More than
+        # 32 newer sessions put both search terms outside the first page.
+        with Terminal([*native, "--session-dir", seed], project, env) as terminal:
+            terminal.wait_screen("(fixture) parity-model")
+            prompts = [target, *(f"tree fixture filler {i}" for i in range(33)), current]
+            for index, text in enumerate(prompts):
+                if index:
+                    terminal.send(b"/new\r")
+                    terminal.wait_screen("Started new session")
+                offset = len(terminal.output)
+                terminal.send((text + "\r").encode())
+                terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+            terminal.quit()
+
+        journals = [p.relative_to(seed) for p in seed.rglob("*_*.jsonl")
+                    if not p.name.endswith(".progress.jsonl")]
+        assert len(journals) == 35
+        [old] = [p for p in journals if target in (seed / p).read_text()]
+        [active] = [p for p in journals if current in (seed / p).read_text()]
+        wheel_down = b"\x1b[<65;20;12M"
+        cases = [
+            ("fuzzy", b"/session\rlegacyzzzx", b"\r"),
+            ("unique", b"/resume\runiqueonly", b"\r"),
+            ("scope", b"/session\runiqueonly", b"\t\r"),
+            ("settled", b"/session\rlegacyzzzx", b"\r"),
+            ("navigate", b"/session\rlegacyzzzx", b"\x1b[B\r"),
+            ("escape", b"/resume\runiqueonly", b"\x1b"),
+            ("startup", b"legacyzzzx", b"\t\r"),
+            # A wheel event belongs to the transcript in /session and to
+            # the list during startup, even while older pages are loading.
+            ("wheel", b"/session\rlegacyzzzx", wheel_down + b"\r"),
+            ("startup wheel", b"legacyzzzx", wheel_down + b"\r"),
+        ]
+        if matching_host:
+            query = b"junk\x15uniqonly" + b"\x1b[D" * 4 + b"\x1b[200~\x1b[31mue\x1b[0m\x1b[201~"
+            cases.append(("startup edit", query, b"\r"))
+        for label, command in [("native", native), ("extension", frontend)]:
+            for case, query, accept in cases:
+                startup = case.startswith("startup")
+                dest = root / f"{label}-{case}"
+                shutil.copytree(seed, dest)
+                server.tree_requests.clear()
+                argv = [*command, "--session-dir", dest]
+                if startup:
+                    if "--tui" in argv:
+                        argv[argv.index("--tui")] = "--tui=resume"
+                    else:
+                        argv.append("--resume")
+                else:
+                    argv.extend(["--session", dest / active])
+                with Terminal(argv, project, env) as terminal:
+                    terminal.wait_screen("Filter:" if startup else f"Native branch response {current}")
+                    if case in ("settled", "scope", "wheel", "startup edit"):
+                        terminal.send(query)
+                        terminal.wait_screen("Filter: uniqueonly" if case == "startup edit" else f"→ {target}")
+                        terminal.send(accept)
+                    else:
+                        # A single PTY write is essential. Waiting for the
+                        # popup here hides the lost-Enter race.
+                        terminal.send(query + accept)
+                    stay = case in ("navigate", "escape", "startup wheel")
+                    if startup:
+                        terminal.wait_screen(f"Native branch response {current if stay else target}", timeout=12)
+                    elif case == "escape":
+                        # Esc cannot be adjacent to a letter (Alt+letter).
+                        terminal.send(b"\x1b[200~ready\x1b[201~")
+                        terminal.wait_screen("ready")
+                        terminal.send(b"\x15")
+                    probe = f"tree fixture delivery {case}"
+                    terminal.send((probe + "\r").encode())
+                    terminal.wait_screen(f"Native branch response {probe}", timeout=12)
+                    users = [m["content"] for m in server.tree_requests[-1] if m["role"] == "user"]
+                    assert users == [current if stay else target, probe], (label, case, users)
+                    terminal.quit()
+                # A matching editor label alone cannot prove where the request landed.
+                written = [p for p in journals if probe in (dest / p).read_text()]
+                expected = active if stay else old
+                assert written == [expected], (label, case, expected, written)
+                print("PASS", label, "paged session filter", case)
 
 
 def compare_startup(host, frontend, port):
@@ -994,21 +1182,26 @@ def compare_settings(host, frontend, port):
                 def check(name, keys, marker):
                     check_frame(reference, label, terminal, name, keys, marker)
 
+                def toggle(name, label, value, keys=down + b" "):
+                    # Moving the cursor can paint the old value first. Wait
+                    # for the setting itself to change before comparing cells.
+                    check(name, keys, re.compile(rf"^→ {re.escape(label)}\s+{re.escape(value)}(?:\s|$)"))
+
                 check("settings menu", b"/settings\r", "Cycle scope")
                 check("hide thinking", down * 4 + b" ", "Thinking blocks hidden.")
                 check("disable images", down + b"\r", "Inline images disabled.")
                 check("restore images", b" ", "images will stay as text placeholders")
                 check("cache notices", down + b" ", "Cache miss notices enabled.")
-                check("quiet startup", down + b" ", "Disable the verbose startup")
-                check("collapse notes", down + b" ", "Show a compact upgrade")
-                check("terminal progress", down + b" ", "OSC 9;4")
+                toggle("quiet startup", "Quiet startup", "true")
+                toggle("collapse notes", "Collapse changelog", "true")
+                toggle("terminal progress", "Terminal progress", "false")
                 check("copy selection", down + b" ", "Copy on select disabled.")
-                check("double escape", down + b" ", "empty editor")
-                check("editor padding", down + b" ", "Horizontal editor padding")
-                check("max suggestions", down + b" ", "Max autocomplete rows")
-                check("disable HTTP timeout", down + b" ", "Idle gap allowed")
+                toggle("double escape", "Double-escape action", "fork")
+                toggle("editor padding", "Editor padding", "2")
+                toggle("max suggestions", "Autocomplete max items", "7")
+                toggle("disable HTTP timeout", "HTTP idle timeout", "disabled")
                 for expected in ("30s", "1m", "5m"):
-                    check("timeout " + expected, b" ", expected)
+                    toggle("timeout " + expected, "HTTP idle timeout", expected, b" ")
                 check("close settings", b"\x03", "Copy on select disabled.")
                 check("theme command", b"/theme light\r", "Theme set to Light (saved)")
                 check("theme selector", b"/theme\r", "Monochrome")
@@ -1123,11 +1316,61 @@ def compare_clipboard(host, frontend, server):
         catalog["providers"]["fixture"]["models"][0]["input"] = ["text", "image"]
         models.write_text(json.dumps(catalog))
         png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-        for path in ("file one.png", "file two.png"):
+        (project / "sub").mkdir()
+        for path in ("file one.png", "file two.png", "sub/dotless", "drop.png"):
             (project / path).write_bytes(base64.b64decode(png))
+        gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+        (project / "sample.gif").write_bytes(base64.b64decode(gif))
+        # Hosts with the same version can advertise different RPC profiles.
+        # Inspect the selected binary's handshake independently of the client.
+        handshake = subprocess.check_output(
+            [host, "--mode", "rpc", "--no-session", "--local-only", "--offline"],
+            input="", cwd=project, env=env, text=True, timeout=15)
+        ready = json.loads(handshake.splitlines()[0])
+        assert ready["type"] == "ready" and ready["promptContent"]["contentBlocksVersion"] == 1
+        original_gif = ready["semantics"].get("promptImageFormats") == "gif-webp-v1"
         native = [host, "--native-tui", "--tui-mode", "fullscreen"]
         reference = {}
         for label, command in [("native", native), ("extension", frontend)]:
+            with Terminal([*command, "--no-session"], project, env) as terminal:
+                terminal.wait_screen("(fixture) parity-model")
+                for path in ("drop.png", "sub/dotless", "./sample.gif"):
+                    keys = b"\x1b[200~" + path.encode() + b"\x1b[201~"
+                    check_frame(reference, label, terminal, "attach " + path, keys, "attached to the next prompt")
+                terminal.send(b"tree fixture image formats\r")
+                terminal.wait_screen("Native branch response tree fixture image formats")
+                user = [m for m in server.tree_requests[-1] if m["role"] == "user"][-1]
+                urls = [p["image_url"]["url"] for p in user["content"] if p["type"] == "image_url"]
+                assert len(urls) == 3 and urls[:2] == ["data:image/png;base64," + png] * 2
+                if label == "native" or original_gif:
+                    assert urls[2] == "data:image/gif;base64," + gif
+                else:
+                    # Only an older RPC frontend converts the first frame.
+                    mime, encoded = urls[2].split(",", 1)
+                    assert mime == "data:image/png;base64"
+                    converted = base64.b64decode(encoded, validate=True)
+                    assert converted.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + b"\0\0\0\1" * 2)
+                    assert converted.endswith(b"\0\0\0\0IEND\xaeB\x60\x82")
+                terminal.quit()
+            with Terminal([*command, "--no-session"], project, env) as terminal:
+                terminal.wait_screen("(fixture) parity-model")
+                server.echo_input = True
+                try:
+                    terminal.send(b"\x1b[200~drop.png\x1b[201~\r")
+                    terminal.wait_screen("Received input []")
+                    terminal.send(b"\x1b[200~drop.png\x1b[201~/new\r")
+                    terminal.wait_screen("Started a new ephemeral session")
+                    terminal.send(b"inspect\x1b\r")
+                    terminal.wait_screen("Received input [inspect]")
+                    for request, text in zip(server.tree_requests[-2:], ("", "inspect"), strict=True):
+                        user = [m for m in request if m["role"] == "user"][-1]
+                        first, image = user["content"]
+                        assert first == {"type": "text", "text": text}, user
+                        assert image["image_url"]["url"] == "data:image/png;base64," + png
+                    terminal.quit()
+                    print("PASS image-only message and staged image across /new")
+                finally:
+                    server.echo_input = False
             for limit in ("0", "12"):
                 # OSC output goes only to our isolated PTY, never the desktop.
                 settings = dict(env, PI_CLIPBOARD_OSC52="1", RPI_OSC52_MAX_ENCODED_LENGTH=limit)
@@ -1156,7 +1399,180 @@ def compare_clipboard(host, frontend, server):
                     terminal.quit()
 
 
-def compare_turns(host, frontend, server):
+def compare_selectors(host, frontend, server, *, matching_host=False):
+    """Replay transitions that a single screenshot of /model cannot exercise."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        version = subprocess.check_output([host, "--version"], text=True).split()[-1]
+        env = configure(root, server.server_port, version)
+        env.pop("NO_COLOR", None)
+        if matching_host:
+            env["TERM_PROGRAM"] = "Apple_Terminal"
+        (root / "agent/.setup_done").touch()
+        settings = root / "agent/settings.json"
+        prefs = json.loads(settings.read_text())
+        prefs.update(keybindings={"app.clear": "f2", "app.interrupt": "f3"},
+                     scopedModels=["fixture/missing-model"])
+        settings.write_text(json.dumps(prefs))
+        catalog = root / "agent/models.json"
+        data = json.loads(catalog.read_text())
+        providers = data["providers"]
+        fixture = providers["fixture"]
+        template = fixture["models"][0]
+        # These are literal catalog strings, independent of the active model.
+        fixture["models"].extend([
+            dict(template, id="tag (current)", name="Custom (current)"),
+            dict(template, id="family/chat:v2", name="Nested"),
+            dict(template, id="strange/", name=""),
+            dict(template, id="odd:", name=""),
+        ])
+        fixture["models"].extend(
+            dict(template, id=f"track-{i:02}", name=f"中文 模型 {i}" if i % 3 == 0 else f"Long name {i}")
+            for i in range(14))
+        providers["fixture-extra"] = dict(fixture, models=[dict(template, id="track-09", name="另一个")])
+        providers["gateway"] = dict(fixture, api="anthropic-messages",
+                                    models=[dict(template, id="gateway-model")])
+        catalog.write_text(json.dumps(data))
+        native = [host, "--native-tui", "--tui-mode", "fullscreen"]
+        reference = {}
+        for label, command in [("native", native), ("extension", frontend)]:
+            with Terminal([*command, "--no-session"], root / "project", env) as terminal:
+                terminal.resize(38, 116)
+                terminal.wait_screen("(fixture) parity-model")
+
+                def check(name, keys, marker):
+                    check_frame(reference, label, terminal, "selector " + name, keys, marker)
+
+                check("fresh", b"/new\r", "Started a new ephemeral session")
+                check("stale scope", b"\x10", "Model set to fixture/parity-model")
+                check("model", b"/model\r", "Select model")
+                check("nested ID", b"family/chat:v2", "> family/chat:v2")
+                check("select nested", b"\r", "(fixture) v2")
+                check("reopen current", b"\x0c", "fixture/family/chat:v2 (current)")
+                # Enter must reselect this row even though an earlier ID ends
+                # in the same text as the selection marker.
+                before = len(terminal.output)
+                terminal.send(b"\r")
+                terminal.wait_for(b"Model set to fixture/family/chat:v2", offset=before)
+                check("reselect current", b"", "(fixture) v2")
+                check("scope focus", b"/scoped-models\r", "Cycle scope")
+                # Updating a checkbox must preserve both the row and the
+                # insertion point. Toggle back to keep the saved scope intact.
+                check("scope toggle", b"par\x1b[D\r", "[x] parity-model")
+                check("scope insert", b"i", "> pair")
+                check("scope restore", b"\x7f\r", "fixture/parity-model removed")
+                check("scope cancel", b"\x1b", "Ctrl+P cycle scope: fixture/missing-model")
+                check("restore model", b"/model parity-model\r", "(fixture) parity-model")
+                check("model filter", b"/model\r", "Select model")
+                text = "中文 模型".encode()
+                if matching_host:
+                    text = b"\x1b[200~" + text + b"\x1b[201~"
+                check("Chinese", text, "> 中文 模型")
+                for height, width in [(14, 39), (30, 99)]:
+                    terminal.resize(height, width)
+                    check(f"resize {width}", b"", "> 中文 模型")
+                check("filter", b"\x15track-0", "> track-0")
+                check("navigate", b"\x1b[B" * 7 + b"\x1b[6~", "> track-0")
+                check("middle", b"\x1b[D" * 3 + b"x", "> tracxk-0")
+                check("restore", b"\x7f", "> track-0")
+                check("no matches", b"\x15unmatched\r", "> unmatched")
+                check("clear binding", b"\x1bOQ", "> unmatched")
+                check("interrupt binding", b"\x1bOR", "> unmatched")
+                check("cancel", b"\x1b", "(fixture) parity-model")
+                check("ambiguous", b"/model track-09\r", "Select model")
+                check("cancel ambiguity", b"\x03", "(fixture) parity-model")
+                check("qualified", b"/model fixture-extra/track-09\r", "(fixture-extra) track-09")
+                check("alias", b"/model Anthropic/GATEWAY-MODEL\r", "(gateway) gateway-model")
+                check("reverse scope", b"\x1b[112;6u", "(gateway) gateway-model")
+                for cmd, marker in [("settings", "Cycle scope"), ("provider add", "step 1/6")]:
+                    check(cmd, f"/{cmd}\r".encode(), marker)
+                    check(cmd + " rebound keys", b"\x1bOQ\x1bOR", marker)
+                    check(cmd + " cancel", b"\x1b", "(gateway) gateway-model")
+                check("search", b"\x1b[102;6uTUI", "Search: TUI")
+                if matching_host:
+                    check("repeat search", b"\x1b[102;6u", "Search: TUI")
+                check("close search", b"\x1b", "(gateway) gateway-model")
+                if matching_host:
+                    terminal.resize(54, 116)
+                    check("custom hotkeys", b"/hotkeys extended\r", "Abort a running prompt")
+                terminal.quit()
+            persisted = json.loads(settings.read_text())
+            assert persisted["defaultProvider"] == "fixture" and persisted["defaultModel"] == "parity-model"
+            assert persisted["scopedModels"] == prefs["scopedModels"]
+            assert not server.tree_requests and not server.prompts
+
+
+def compare_model_endpoints(host, frontend, server):
+    """Ambiguous selector rows must never silently switch to a different backend."""
+    with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Model) as other:
+        root = Path(directory).resolve()
+        version = subprocess.check_output([host, "--version"], text=True).split()[-1]
+        env = configure(root, server.server_port, version)
+        env.pop("NO_COLOR", None)
+        (root / "agent/.setup_done").touch()
+        settings = root / "agent/settings.json"
+        prefs = json.loads(settings.read_text())
+        prefs["scopedModels"] = ["foomodel"]
+        settings.write_text(json.dumps(prefs))
+        catalog = root / "agent/models.json"
+        data = json.loads(catalog.read_text())
+        providers = data["providers"]
+        for name, title, port in [("MyProvider", "FirstDistinct", server.server_port),
+                                  ("myprovider", "SecondDistinct", other.server_port)]:
+            model = dict(providers["fixture"]["models"][0], id="foomodel", name=title)
+            providers[name] = dict(providers["fixture"], models=[model], baseUrl=f"http://127.0.0.1:{port}/v1")
+        catalog.write_text(json.dumps(data))
+        other.prompts = []
+        other.tree_requests = []
+        other.echo_input = True
+        other.finish_response = threading.Event()
+        other.finish_response.set()
+        worker = threading.Thread(target=other.serve_forever, daemon=True)
+        worker.start()
+        try:
+            native = [host, "--native-tui", "--tui-mode", "fullscreen"]
+            reference = {}
+            for label, command in [("native", native), ("extension", frontend)]:
+                other.prompts.clear()
+                server.prompts.clear()
+                with Terminal([*command, "--no-session"], root / "project", env) as terminal:
+                    terminal.wait_screen("(fixture) parity-model")
+
+                    def check(name, keys, marker):
+                        check_frame(reference, label, terminal, "endpoint " + name, keys, marker)
+
+                    check("new", b"/new\r", "Started a new ephemeral session")
+                    check("deduplicate", b"/model MyProvider/foomodel\r", "FirstDistinct")
+                    assert not any("SecondDistinct" in line for line in screen(terminal.output, *terminal.size)[0])
+                    check("ambiguous", b"\r", "Model FirstDistinct not found in catalog.")
+                    check("settings", b"/settings\r", "Cycle scope")
+                    check("default picker", b"\x1b[B\rfoomodel", "FirstDistinct")
+                    check("ambiguous default", b"\r", "Model FirstDistinct not found.")
+                    assert "(fixture) parity-model" in screen(terminal.output, *terminal.size)[0][-1]
+                    check("cycle first", b"\x10", "Model set to MyProvider/foomodel")
+                    check("cycle second", b"\x10", "Model set to myprovider/foomodel")
+                    check("provider", b"/provider\r", "Select provider")
+                    lines, _ = screen(terminal.output, *terminal.size)
+                    rows = [line for line in lines if "(current)" in line]
+                    assert len(rows) == 1 and rows[0].startswith("→ myprovider "), rows
+                    # Numeric counts are display metadata, not search terms.
+                    check("provider count", b"model(s)", "No matching items")
+                    check("close provider", b"\x03", "Model set to myprovider/foomodel")
+                    offset = len(terminal.output)
+                    terminal.send(b"tree fixture endpoint\r")
+                    terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+                    terminal.wait_screen("Received input [tree fixture endpoint]")
+                    assert other.prompts == ["tree fixture endpoint"] and not server.prompts
+                    terminal.quit()
+                persisted = json.loads(settings.read_text())
+                assert persisted["defaultProvider"] == "fixture" and persisted["defaultModel"] == "parity-model"
+                print("PASS", label, "case-sensitive provider delivery")
+        finally:
+            other.shutdown()
+            worker.join()
+
+
+def compare_turns(host, frontend, server, *, burst=False):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         version = subprocess.check_output([host, "--version"], text=True).split()[-1]
@@ -1170,25 +1586,47 @@ def compare_turns(host, frontend, server):
             with Terminal([*command, "--session-dir", sessions], root / "project", env) as terminal:
                 terminal.resize(38, 116)
                 terminal.wait_screen("(fixture) parity-model")
+                # Start both sides after the native-only startup notice. Keep
+                # both subsequent journals under test, including future leaks
+                # into the empty launch session.
+                launch_files = set(sessions.rglob("*_*.jsonl"))
+                terminal.send(b"/new\r")
+                terminal.wait_screen("Started new session")
+                def visible_session():
+                    rows, _ = screen(terminal.output, *terminal.size)
+                    return re.findall(r"Started new session ([0-9a-f-]{36})\.", "\n".join(rows))
+                [initial_id] = visible_session()
                 server.prompt_reply_release.clear()
                 try:
-                    terminal.send(b"tree fixture delayed\r")
+                    # In burst mode the editor has already received the next
+                    # command by the time the previous submit is processed.
+                    following = b"/new\runsubmitted"
+                    terminal.send(b"tree fixture delayed\r" + (following if burst else b""))
                     terminal.wait_screen("Working…")
-                    check_frame(reference, label, terminal, "pending new", b"/new\runsubmitted",
+                    check_frame(reference, label, terminal, "pending new", b"" if burst else following,
                                 "unsubmitted", live=True)
                 finally:
                     server.prompt_reply_release.set()
+                # The renderer may repaint just the changed suffix of the UUID.
+                deadline = time.monotonic() + 15
+                while not any(value != initial_id for value in visible_session()):
+                    assert time.monotonic() < deadline, screen(terminal.output, *terminal.size)
+                    terminal.receive(.1)
                 check_frame(reference, label, terminal, "new after reply", b"", "Started new session")
                 rows, _ = screen(terminal.output, *terminal.size)
-                [current] = re.findall(r"Started new session ([0-9a-f-]{36})\.", "\n".join(rows))
+                [current] = visible_session()
+                assert current != initial_id
                 assert any("unsubmitted" in line for line in rows)
                 terminal.send(b"\x15tree fixture second session\r")
                 terminal.wait_screen("Native branch response tree fixture second session")
                 terminal.quit()
             journals = [file for file in sessions.rglob("*_*.jsonl") if not file.name.endswith(".progress.jsonl")]
-            assert len(journals) == 2, journals
+            assert len(set(journals) - launch_files) == 2, journals
             for path in journals:
                 content = path.read_bytes()
+                if path in launch_files:
+                    assert b"tree fixture" not in content and b"unsubmitted" not in content
+                    continue
                 assert (b"Native branch response tree fixture delayed" in content) == (current not in path.name)
                 assert (b"Native branch response tree fixture second session" in content) == (current in path.name)
                 assert b"unsubmitted" not in content
@@ -1196,15 +1634,17 @@ def compare_turns(host, frontend, server):
             with Terminal([*command, "--no-session"], root / "project", env) as terminal:
                 terminal.resize(38, 116)
                 terminal.wait_screen("(fixture) parity-model")
+                terminal.send(b"/new\r")
+                terminal.wait_screen("ephemeral session (--no-session)")
                 terminal.send(b"/usage\r")
                 terminal.wait_screen("cache hit ratio")
                 for name, keys, marker in [
-                    ("open", b"\x1b[102;6uTUI", "Search: TUI"),
-                    ("replace", b"\x7f\x7f\x7fe", "Search: e"),
-                    ("first", b"\r", "Search: e"),
-                    ("next", b"\r", "2/"),
-                    ("back", b"\x1b[13;2u", "1/"),
-                    ("clear", b"\x7f", "Search:"),
+                    ("open", b"\x1b[102;6uTUI", re.compile(r"Search: TUI +1/[1-9]\d*$")),
+                    ("replace", b"\x7f\x7f\x7fe", re.compile(r"Search: e +1/[1-9]\d*$")),
+                    ("first", b"\r", re.compile(r"Search: e +1/[1-9]\d*$")),
+                    ("next", b"\r", re.compile(r"Search: e +2/[1-9]\d*$")),
+                    ("back", b"\x1b[13;2u", re.compile(r"Search: e +1/[1-9]\d*$")),
+                    ("clear", b"\x7f", re.compile(r"Search:$")),
                 ]:
                     check_frame(reference, label, terminal, f"search {name}", keys, marker)
                 terminal.send(b"\x04")
@@ -1531,6 +1971,17 @@ def compare_large_inventory(host, frontend, port):
                 terminal.quit()
 
 
+def wait_for_removal(terminal, path, *fields):
+    """The same success notice can already be visible from a previous removal."""
+    deadline = time.monotonic() + 10
+    while True:
+        data = json.loads(path.read_text())
+        if all(field not in data for field in fields):
+            return
+        assert time.monotonic() < deadline, (path.name, fields)
+        terminal.receive(.05)
+
+
 def compare_auth(host, frontend, port, oauth):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
@@ -1556,10 +2007,17 @@ def compare_auth(host, frontend, port, oauth):
                 def check(name, keys, marker):
                     check_frame(reference, label, terminal, name, keys, marker)
 
-                def reload(name, keys, marker):
-                    offset = len(terminal.output)
+                def reload(name, keys, marker, *, after=None):
                     terminal.send(keys)
-                    terminal.wait_for(b"Reloaded ", offset=offset)
+                    if name == "shortcut logout":
+                        wait_for_removal(terminal, auth, "anthropic")
+                    # Saving and removing the same provider twice leaves the
+                    # earlier marker and its completed reload on screen.
+                    if after:
+                        terminal.wait_screen(marker, after=after)
+                    # Diff rendering can reuse the "Reload" prefix of
+                    # "Reloading" and emit only "ed ..." for the settled row.
+                    terminal.wait_screen("Reloaded ", after=marker)
                     check(name, None, marker)
 
                 check("sign in", b"/login\r", "Log in to provider")
@@ -1598,9 +2056,11 @@ def compare_auth(host, frontend, port, oauth):
                     reload("inline login", b"/login OPENAI test-only-inline\r", "Saved credentials for openai")
                     assert "test-only-inline" in auth.read_text()
                     reload("inline logout", b"/logout openai\r", "Removed saved credentials for openai")
-                    reload("shortcut", b"\x1b[200~/login test-only-shortcut\x1b[201~\r", "Saved credentials for anthropic")
+                    reload("shortcut", b"\x1b[200~/login test-only-shortcut\x1b[201~\r",
+                           "Saved credentials for anthropic", after="Removed saved credentials for openai")
                     assert "test-only-shortcut" in auth.read_text()
-                    reload("shortcut logout", b"/logout anthropic\r", "Removed saved credentials for anthropic")
+                    reload("shortcut logout", b"/logout anthropic\r",
+                           "Removed saved credentials for anthropic", after="Saved credentials for anthropic")
                     if label == "extension":
                         assert b"test-only-shortcut" not in terminal.output
                         assert b"test-only-inline" not in terminal.output
@@ -1662,6 +2122,9 @@ def compare_providers(host, frontend, port):
                 assert json.loads(prefs.read_text())["defaultProvider"] == "fixture"
                 check("unknown removal", b"/provider remove absent\r", "has no models.json configuration")
                 check("remove default", b"/provider remove fixture\r", 'configuration for provider "fixture"')
+                # The command acknowledges the models.json deletion before
+                # the settings transaction has necessarily finished.
+                wait_for_removal(terminal, prefs, "defaultProvider", "defaultModel")
                 remaining = json.loads(prefs.read_text())
                 assert not remaining.get("defaultProvider") and not remaining.get("defaultModel")
                 terminal.quit()
@@ -1718,7 +2181,8 @@ def compare_interactions(host, frontend, port, sessions):
                 ("key input", b"http://127.0.0.1:1234/v1\r", "step 4/6"),
                 ("cancel configuration", b"\x1b", "Provider add cancelled."),
                 ("hotkeys", b"/hotkeys\r", "Keyboard Shortcuts"),
-                ("help", b"/help\r", "Exit the application"),
+                # The first few entries scroll off as the catalog grows.
+                ("help", b"/help\r", "Reload extensions, skills, prompts"),
             ]
         reference = {}
         native = [host, "--native-tui", "--tui-mode", "fullscreen"]
@@ -1739,6 +2203,327 @@ def compare_interactions(host, frontend, port, sessions):
                 terminal.quit()
 
 
+def verify_cell_logo(frontend, project, env):
+    # Reconstruct ink from SGR, independent of the font and of TERM_PROGRAM
+    # propagation through the SSH client.
+    for variables in (dict(TERM_PROGRAM="Apple_Terminal"), dict(SSH_CONNECTION="fixture")):
+        with Terminal(frontend, project, dict(env, **variables)) as terminal:
+            for width in (116, 42, 80):
+                terminal.resize(38, width)
+                lines, _, styles = capture_frame(terminal, "cell logo", b"", "parity-model")
+                rows = 6 if width == 42 else 8
+                offset = 1 if width == 42 else 23
+                assert all(not row for row in lines[:rows]), lines[:rows]
+                assert "interactive TUI" in lines[rows], lines[:rows + 2]
+                # The P stem must span all six rows with no gap. The i dot
+                # is isolated, and no reversed spaces bleed into the header.
+                ink = [[bool(dict(cell).get(7)) for cell in row] for row in styles]
+                assert all(all(row[offset+10:offset+13]) for row in ink[:6])
+                assert ink[0][offset+22] and not ink[1][offset+22] and ink[2][offset+22]
+                assert not any(ink[rows])
+                if rows == 8:
+                    assert all(any(row[1:19]) and not any(row[19:23]) for row in ink[:8])
+            terminal.quit()
+        print("PASS cell logo and resize", next(iter(variables)))
+
+
+def compare_host_alignment(host, frontend, server):
+    """Cross-repo cases requiring both image batches and original GIF/WebP."""
+    server.echo_input = True
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        version = subprocess.check_output([host, "--version"], text=True).split()[-1]
+        env = configure(root, server.server_port, version)
+        env.pop("NO_COLOR", None)
+        (root / "agent/.setup_done").touch()
+        project = root / "project"
+        (project / "list").mkdir()
+        for name in ("xyz.txt", "list/one.rs", "list/other.rs", "中文示例.md"):
+            (project / name).touch()
+        catalog = root / "agent/models.json"
+        models = json.loads(catalog.read_text())
+        models["providers"]["fixture"]["models"][0]["input"] = ["text", "image"]
+        catalog.write_text(json.dumps(models))
+        native = [host, "--native-tui", "--tui-mode", "fullscreen"]
+        verify_cell_logo(native, project, env)
+        verify_cell_logo(frontend, project, env)
+        # Exercise cell ink even in CI, where TERM_PROGRAM is usually unset.
+        env["TERM_PROGRAM"] = "Apple_Terminal"
+        images = {f"{i}.png": fixture_png(i, side=2) for i in range(3)}
+        images["tiny.gif"] = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+        images["two words.webp"] = base64.b64decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")
+        (project / "broken.png").write_bytes(images["0.png"][:17])
+        (project / "corrupt.png").write_bytes(images["0.png"][:50])
+        for path, data in images.items():
+            (project / path).write_bytes(data)
+        (project / "alias.png").symlink_to("0.png")
+        reference = {}
+        for label, command in [("native", native), ("extension", frontend)]:
+            server.prompts.clear()
+            server.tree_requests.clear()
+            folder = root / label
+            with Terminal([*command, "--session-dir", folder], project, env) as terminal:
+                terminal.resize(38, 116)
+                terminal.wait_screen("(fixture) parity-model")
+
+                def check(name, keys, marker):
+                    check_frame(reference, label, terminal, "alignment " + name,
+                                keys, marker, live=True)
+
+                # The host may show a one-time migration banner at startup.
+                check("new", b"/new\r", "Started new session")
+                paste_image = b"\x1b[200~0.png\x1b[201~"
+                check("picker paste", b"/model\r\x1b[200~alternate\x1b[201~", "alternate-model")
+                check("picker path", paste_image, "alternate0.png")
+                # The footer is already present under the picker. Wait for
+                # the editor before sending another ESC-prefixed sequence.
+                check("close picker", b"\x1b", "─" * terminal.size[1])
+                search_image = b"\x1b[102;6u" + paste_image
+                check("search paste", search_image, "Search: 0.png")
+                check("close search", b"\x1b", "─" * terminal.size[1])
+                # Send both ESC bytes in one PTY write. The first dismisses
+                # the picker, the second starts Ctrl+Shift+F. The path belongs
+                # to search even when the entire paste arrives in that write.
+                check("burst picker", b"/model\r" + paste_image, "> 0.png")
+                check("burst search paste", b"\x1b" + search_image, "Search: 0.png")
+                check("close burst search", b"\x1b", "─" * terminal.size[1])
+                rows, _ = screen(terminal.output, *terminal.size)
+                assert not any("Dropped images attached" in row for row in rows), rows
+                # Without the search shortcut, Esc followed immediately by a
+                # bracketed paste must route the image to the editor instead.
+                check("reopen picker", b"/model\r", "Select model")
+                check("staged", b"\x1b" + paste_image, "Dropped images attached")
+                # An image-only draft is not empty. Ctrl+D must not quit.
+                terminal.send(b"\x04")
+                # Removing an attachment is always local, even when empty.
+                # A marker already visible in the transcript cannot
+                # distinguish a settled frame from an in-flight second edit.
+                check("detach", b"/detach-images\r/detach-images\rremoved", " removed")
+                terminal.send(b"\x15")
+                check("bad body", b"\x1b[200~corrupt.png\x1b[201~keep draft\r",
+                      "contentBlocks[1]: image body is invalid")
+                assert screen(terminal.output, *terminal.size)[0][-4].strip() == "keep draft"
+                terminal.send(b"\x15/detach-images\r")
+                missing = "12345678-0000-0000-0000-000000000000"
+                check("missing", f"/fork {missing}\r".encode(), f"entry {missing} not found")
+                check("quoted file", b'@"xyz"\x1b[D\r', '@"xyz.txt"')
+                check("quoted directory", b'\x15@"list/"\x1b[D\t', '@"list/one.rs"')
+                check("quoted CJK", '\x15@"中文x"\x1b[D\x1b[D\x1b[B\r'.encode(), '@"中文示例.md"')
+                check("next directory", b'\x15@"lis"\x1b[D\t', "list/one.rs")
+                check("next directory choice", b"\x1b[B\t", '@"list/other.rs"')
+                check("symbolic link", b"\x15\x1b[200~alias.png\x1b[201~", "alias.png")
+                check("truncated image", b"\x15\x1b[200~0.png broken.png\x1b[201~",
+                      "Attach an image up to 2000")
+                check("partial quote", b'\x1b[200~"0.png\x1b[201~', '"0.png')
+                assert server.prompts == []
+                for prompt in ["@xyz", "/model"]:
+                    offset = len(terminal.output)
+                    terminal.send(b"\x15" + prompt.encode() + b"\x1b\r")
+                    terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+                    terminal.wait_screen(f"Received input [{prompt}]")
+                    check("submit " + prompt, b"", f"Received input [{prompt}]")
+                first = next(m for m in reversed(server.tree_requests[0]) if m["role"] == "user")
+                assert first["content"] == "@xyz", first
+                drop = "\n".join(path.replace(" ", "\\ ") for path in images).encode()
+                check("five files", b"\x1b[200~" + drop + b"\x1b[201~",
+                      "Dropped images attached")
+                # A batch exceeding the remaining count must leave all five
+                # existing attachments and their order intact.
+                check("overflow", b"\x1b[200~" + b"0.png " * 59 + b"\x1b[201~",
+                      "Attach up to 63 images per prompt")
+                offset = len(terminal.output)
+                terminal.send(b"inspect\r")
+                terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+                terminal.wait_screen("Received input [inspect]")
+                check("five sent", b"", "Received input [inspect]")
+                assert server.prompts == ["@xyz", "/model", "inspect"], server.prompts
+                user = next(m for m in reversed(server.tree_requests[-1]) if m["role"] == "user")
+                assert user["content"] == [{"type": "text", "text": "inspect"}] + [
+                    {"type": "image_url", "image_url": {
+                        "url": f"data:image/{Path(path).suffix[1:]};base64," + base64.b64encode(data).decode()}}
+                    for path, data in images.items()]
+                # Select the first reply, then prove the exact branch was copied.
+                def journals():
+                    result = {}
+                    for path in folder.rglob("*_*.jsonl"):
+                        if not path.name.endswith(".progress.jsonl"):
+                            entries = map(json.loads, path.read_bytes().splitlines())
+                            result[path] = [row["id"] for row in entries if row.get("type") == "message"]
+                    return result
+
+                before = journals()
+                [ids] = [entries for entries in before.values() if entries]
+                assert len(ids) == 6, ids
+                check("model before fork", b"/model alternate-model\r", "Model set to fixture/alternate-model")
+                check("fork attachment", paste_image, "Dropped images attached")
+                check("fork at entry", f"/fork {ids[1]}\r".encode(), "Cleared staged images on session switch.")
+                assert "alternate-model" in screen(terminal.output, *terminal.size)[0][-1]
+                after = journals()
+                [child] = after.keys() - before.keys()
+                assert after[child] == ids[:2], after
+                assert all(after[path] == before[path] for path in before)
+                [parent] = [p for p in before if before[p]]
+                parent_id = json.loads(parent.read_bytes().splitlines()[0])["id"]
+                terminal.send(paste_image)
+                terminal.wait_screen("Dropped images attached")
+                terminal.send(f"/resume {parent_id}\r".encode())
+                terminal.wait_screen(f"Switched to session {parent_id}. Cleared staged images")
+                # Verify the provider payload, not just the switch notice.
+                offset = len(terminal.output)
+                terminal.send(b"after switch\r")
+                terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+                terminal.wait_screen("Received input [after switch]")
+                user = next(m for m in reversed(server.tree_requests[-1]) if m["role"] == "user")
+                assert user["content"] == "after switch", user
+                # Submit both lines in one write. A fast key reader must not
+                # consume the old attachment while the fork is still opening.
+                terminal.send(paste_image + b"/clone\rimmediate\r")
+                terminal.wait_screen("Received input [immediate]")
+                user = next(m for m in reversed(server.tree_requests[-1]) if m["role"] == "user")
+                assert user["content"] == "immediate", user
+                terminal.quit()
+
+
+def compare_completion(host, frontend, server):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        version = subprocess.check_output([host, "--version"], text=True).split()[-1]
+        env = configure(root, server.server_port, version)
+        env.pop("NO_COLOR", None)
+        (root / "agent/.setup_done").touch()
+        project = root / "project"
+        (project / "list").mkdir()
+        for name in ("list/one.rs", "list/other.rs", "中文示例.md"):
+            (project / name).touch()
+        verify_cell_logo(frontend, project, env)
+        reference = {}
+        native = [host, "--native-tui", "--tui-mode", "fullscreen"]
+        for label, command in [("native", native), ("extension", frontend)]:
+            server.prompts.clear()
+            with Terminal([*command, "--session-dir", root / label], project, env) as terminal:
+                terminal.wait_screen("(fixture) parity-model")
+                # Each sequence is one PTY write. Waiting for a popup before
+                # sending Enter would conceal the editor publication race.
+                for name, keys, marker in [
+                    ("quick slash Enter", b"/mod\r", "Select model"),
+                    ("quick path Enter", "\x03看下 @中文\r".encode(), "看下 @中文示例.md"),
+                    ("selected mid-path", "\x15查 @中文x\x1b[D\x1b[B\r".encode(), "查 @中文示例.md"),
+                    ("protected suffix", "\x15查 @中文x\x1b[D\t".encode(), "→ 中文示例.md"),
+                    ("ordinary path popup", b"\x1b[F\x15./list/", "other.rs"),
+                    ("bare path Tab", b"\x1b[B\t", "./list/one.rs"),
+                    ("quick slash down", b"\x15/\x1b[B\t", "/clear"),
+                    ("previous suggestion", b"\x15/\x1b[B\x1bp\t", "/help"),
+                    ("next suggestion", b"\x15/\x1bn\t", "/clear"),
+                    ("first file", b"\x15@list/\x1b[A\t", "@list/one.rs"),
+                    ("last file", b"\x15@list/\x1b[B\x1b[B\t", "@list/other.rs"),
+                    ("tools opened", b"\x15/tools\r", "[x] read"),
+                    ("tools ignore text", b"re", "[x] read"),
+                    ("tools toggle", b"\r", "[ ] read"),
+                    ("image argument", b"\x03/images on\r", "Placeholder only"),
+                    ("context argument", b"\x03/context skills\r", "Context — loaded resources"),
+                    ("scope opened", b"\x03/scoped-models\r", "Enter toggles"),
+                    ("scope add", b"alt\r", "alternate-model added"),
+                    ("scope remove", b"\r", "alternate-model removed"),
+                    ("hotkeys argument", b"\x03/hotkeys all\r", "Keyboard Shortcuts"),
+                ]:
+                    check_frame(reference, label, terminal, name, keys, marker)
+                assert not server.prompts, server.prompts
+                terminal.send(b"tree fixture normal prompt\r")
+                terminal.wait_screen("Native branch response tree fixture normal prompt")
+                assert server.prompts == ["tree fixture normal prompt"], server.prompts
+                terminal.quit()
+                # The hint must reference this frontend's actual saved journal.
+                [journal] = [p for p in (root / label).rglob("*_*.jsonl")
+                             if not p.name.endswith(".progress.jsonl")]
+                session_id = journal.stem.rsplit("_", 1)[-1]
+                assert len(session_id) == 36
+                assert f"--session {session_id}".encode() in terminal.output
+                assert b"Goodbye!" in terminal.output
+            check_literal_input(command, project, env, server)
+
+
+def check_literal_input(command, project, env, server):
+    server.prompts.clear()
+    server.echo_input = True
+    try:
+        with Terminal([*command, "--no-session"], project, env) as terminal:
+            terminal.wait_screen("(fixture) parity-model")
+            for selector in (b"/session 12345678-0000-0000-0000-000000000000", b"/resume " + b"x" * 36):
+                terminal.send(selector + b"\r")
+                terminal.wait_screen("Resume session")
+                terminal.send(b"\x03")
+                terminal.wait_screen("Esc abort")
+            for key in (b"\x1b\r", b"\x1b[13;2u"):
+                terminal.send(b"/model\r")
+                terminal.wait_screen("Select model")
+                offset = len(terminal.output)
+                terminal.send(key)
+                terminal.wait_for(b"Model set to fixture/parity-model", offset=offset)
+            for text in ("/model", "/new", "/quit", "!printf safe-fixture", "!!printf safe-double"):
+                before = len(terminal.output)
+                terminal.send(text.encode() + b"\x1b\r")
+                terminal.wait_screen(f"Received input [{text}]", timeout=10)
+                terminal.wait_for(b"\x1b]7501;state=done:", offset=before, visible=False)
+            server.finish_response.clear()
+            terminal.send(b"\x1b[200~\n   padded input   \n\x1b[201~\r")
+            terminal.wait_screen("Received input [padded input]")
+            terminal.send(b"!printf queued-fixture\x1b\r")
+            terminal.wait_screen("Follow-up: !printf queued-fixture")
+            server.finish_response.set()
+            terminal.wait_screen("Received input [!printf queued-fixture]")
+            assert server.prompts == ["/model", "/new", "/quit", "!printf safe-fixture",
+                                      "!!printf safe-double", "padded input", "!printf queued-fixture"], server.prompts
+            terminal.quit()
+            assert b"Goodbye!" in terminal.output
+            print("PASS literal Alt+Enter, queued input, whitespace and quit")
+    finally:
+        server.finish_response.set()
+        server.echo_input = False
+
+
+def compare_long_tree(host, frontend, server):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        version = subprocess.check_output([host, "--version"], text=True).split()[-1]
+        env = configure(root, server.server_port, version)
+        (root / "agent/.setup_done").touch()
+        project, seed = root / "project", root / "seed"
+        native = [host, "--native-tui", "--tui-mode", "fullscreen"]
+        # The native host owns this journal, including its sequence numbers.
+        with Terminal([*native, "--session-dir", seed], project, env) as terminal:
+            terminal.wait_for(b"(fixture) parity-model")
+            for number in range(345):
+                offset = len(terminal.output)
+                terminal.send(f"tree fixture turn{number:03d}\r".encode())
+                terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+                server.tree_requests.clear()
+            terminal.quit()
+        [journal] = [p.relative_to(seed) for p in seed.rglob("*_*.jsonl")
+                     if not p.name.endswith(".progress.jsonl")]
+        for label, command in [("native", native), ("extension", frontend)]:
+            dest = root / label
+            shutil.copytree(seed, dest)
+            with Terminal([*command, "--session-dir", dest, "--session", dest / journal], project, env) as terminal:
+                terminal.wait_screen("Native branch response tree fixture turn344")
+                terminal.send(b"/tree\r")
+                terminal.wait_screen("Session tree")
+                terminal.send(b"turn000")
+                terminal.wait_screen("→ message #2 ")
+                terminal.wait_screen("tree fixture turn000")
+                terminal.send(b"\x15turn344")
+                terminal.wait_screen("tree fixture turn344", after="Session tree")
+                # Enter may arrive before the older pages. It must apply
+                # to this query and never the current provisional row.
+                terminal.send(b"\x15turn000\r")
+                terminal.wait_screen("Moved to the selected session entry")
+                terminal.send(b"tree fixture after rewind\r")
+                terminal.wait_screen("Native branch response tree fixture after rewind")
+                users = [m["content"] for m in server.tree_requests[-1] if m["role"] == "user"]
+                assert users == ["tree fixture turn000", "tree fixture after rewind"], users
+                terminal.quit()
+            print("PASS", label, "tree search beyond the first window and branch selection")
+
+
 def run_suite(host, frontend, suite, ask_user):
     # Each scenario owns its model gates. A failed dialog must not leave
     # another scenario waiting on the same request.
@@ -1753,7 +2538,17 @@ def run_suite(host, frontend, suite, ask_user):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            if suite == "ask_user":
+            if suite == "host_alignment":
+                compare_selectors(host, frontend, server, matching_host=True)
+                compare_session_filter(host, frontend, server, matching_host=True)
+                compare_turns(host, frontend, server, burst=True)
+                compare_model_endpoints(host, frontend, server)
+                compare_host_alignment(host, frontend, server)
+            elif suite == "completion":
+                compare_completion(host, frontend, server)
+            elif suite == "long_tree":
+                compare_long_tree(host, frontend, server)
+            elif suite == "ask_user":
                 compare_streaming(host, frontend, server, ask_user)
             elif suite == "durable":
                 compare_durable(host, frontend, server.server_port)
@@ -1763,6 +2558,8 @@ def run_suite(host, frontend, suite, ask_user):
                 compare_tasks(host, frontend, server.server_port, ask_user)
             elif suite == "clipboard":
                 compare_clipboard(host, frontend, server)
+            elif suite == "selectors":
+                compare_selectors(host, frontend, server)
             elif suite == "turns":
                 compare_turns(host, frontend, server)
             elif suite == "footer":
@@ -1787,6 +2584,8 @@ def run_suite(host, frontend, suite, ask_user):
                 compare(host, frontend, (24, 42), server.server_port)
             elif suite == "startup":
                 compare_startup(host, frontend, server.server_port)
+            elif suite == "session_filter":
+                compare_session_filter(host, frontend, server)
             elif suite == "history":
                 compare_history(host, frontend, server.server_port)
             elif suite == "notices":
@@ -1815,10 +2614,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", type=Path, required=True)
     suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--shared", action="store_true",
+                        help="compare shared screens and transitions on the post-migration host")
     suites.add_argument("--all", type=Path, metavar="ASK_USER_LIBRARY",
                         help="run the main comparisons, including dialogs with this ask_user library")
     suites.add_argument("--ask-user", type=Path,
                         help="real ask_user library for streaming, question and queue comparison")
+    suites.add_argument("--completion", action="store_true",
+                        help="check Apple Terminal, SSH, burst completion and selector interactions")
+    suites.add_argument("--long-tree", action="store_true",
+                        help="check cross-window filtering against a 690-row native tree")
     suites.add_argument("--fork", action="store_true",
                         help="compare inclusive and exclusive branch boundaries at startup")
     suites.add_argument("--initial", action="store_true",
@@ -1833,6 +2638,8 @@ if __name__ == "__main__":
                         help="compare the main-screen renderer without entering the alternate buffer")
     suites.add_argument("--narrow", action="store_true",
                         help="compare a compact 42-column viewport on a matching host")
+    suites.add_argument("--session-filter", action="store_true",
+                        help="check session picker filtering, focus and delivery beyond the first page")
     suites.add_argument("--startup", action="store_true",
                         help="compare the launch-time resume picker and selection")
     suites.add_argument("--history", action="store_true",
@@ -1853,6 +2660,8 @@ if __name__ == "__main__":
                         help="compare plan and todo tools, commands and journal restore")
     suites.add_argument("--clipboard", action="store_true",
                         help="compare OSC 52, fallback and multi-file image pastes")
+    suites.add_argument("--selectors", action="store_true",
+                        help="compare model filtering, resize, cycling and remapped dialog keys")
     suites.add_argument("--turns", action="store_true",
                         help="compare session commands during generation and transcript search")
     suites.add_argument("--footer", action="store_true",
@@ -1867,6 +2676,8 @@ if __name__ == "__main__":
                         help="compare provider creation, validation, removal, and default cleanup")
     suites.add_argument("--controls", action="store_true",
                         help="compare provider dialogs, keyboard shortcuts and help on a matching host")
+    suites.add_argument("--host-alignment", action="store_true",
+                        help="compare completion, fork and negotiated multi-image input on a matching host")
     suites.add_argument("--sessions", action="store_true",
                         help="compare native persisted branches and session controls on a matching host")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -1878,7 +2689,13 @@ if __name__ == "__main__":
         frontend = [host, "--extension", args.extension.resolve(), "--tui", "--tui-screen=fullscreen"]
     else:
         frontend = [args.tui.resolve(), "--rpi", host, "--tui-mode", "fullscreen"]
-    choices = ("default", "clipboard", "turns", "footer", "shell", "durable", "ephemeral", "fork", "initial", "project", "themes", "settings", "regular", "narrow", "startup", "sessions", "history", "controls", "auth", "providers", "resources", "notices", "tools", "ask_user")
-    selected = choices if args.all else [next((key for key in (*choices[1:], "oauth", "widgets", "tasks") if getattr(args, key)), "default")]
+    choices = ("default", "selectors", "completion", "long_tree", "clipboard", "turns", "footer", "shell", "durable", "ephemeral", "fork", "initial", "project", "themes", "settings", "regular", "narrow", "startup", "session_filter", "sessions", "history", "controls", "auth", "providers", "resources", "notices", "tools", "ask_user")
+    if args.shared:
+        selected = ("default", "narrow", "regular", "selectors", "turns", "long_tree", "session_filter")
+    elif args.all:
+        selected = choices
+    else:
+        flags = (*choices[1:], "host_alignment", "oauth", "widgets", "tasks")
+        selected = [next((key for key in flags if getattr(args, key)), "default")]
     for suite in selected:
         run_suite(host, frontend, suite, args.all or args.ask_user or args.oauth or args.widgets or args.tasks)

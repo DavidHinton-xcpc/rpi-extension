@@ -48,6 +48,27 @@ pub(crate) fn login_description(row: &Value) -> String {
     }
 }
 
+fn prepare_provider_rows(rows: &mut [OptionRow], current: Option<&str>) {
+    // Match the native selector. Keep the BTreeMap's literal ID order for
+    // ties, independent of the model names configured under each provider.
+    rows.sort_by_cached_key(|row| row.label.to_ascii_lowercase());
+    let Some(current) = current else { return };
+    let selected = rows
+        .iter()
+        .position(|row| row.label == current)
+        .or_else(|| {
+            let mut matches = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.label.eq_ignore_ascii_case(current));
+            let (index, _) = matches.next()?;
+            matches.next().is_none().then_some(index)
+        });
+    if let Some(index) = selected {
+        rows[index].current = true;
+    }
+}
+
 pub(crate) async fn provider_rows(
     session: &Session,
     editable: bool,
@@ -116,34 +137,37 @@ pub(crate) async fn provider_rows(
                 (origin, protocol)
             }
         };
-        let mut description = format!("{count} model(s) · {origin} · {protocol}");
+        let mut details = vec![origin, protocol];
         if let Some(source) = source {
-            description.push_str(match source {
-                "anonymous" => " · 无需 key",
-                "headers" => " · 已配置认证头",
-                "none" => " · 未配置 key",
-                _ => " · 已配置 key",
+            details.push(match source {
+                "anonymous" => "无需 key",
+                "headers" => "已配置认证头",
+                "none" => "未配置 key",
+                _ => "已配置 key",
             });
         }
-        let label = if current.is_some_and(|c| c.eq_ignore_ascii_case(&id)) {
-            format!("{id} (current)")
-        } else {
-            id.clone()
-        };
         rows.push(OptionRow {
-            label,
-            pick: Pick::Provider { id, description },
+            current: false,
+            label: id.clone(),
+            pick: Pick::Provider {
+                id,
+                description: format!("{count} model(s) · {}", details.join(" · ")),
+                keywords: details.join(" "),
+            },
         });
     }
+    prepare_provider_rows(&mut rows, current);
     if local {
         rows.push(OptionRow {
             label: "Add provider".into(),
+            current: false,
             pick: Pick::AddProvider,
         });
     }
     if editable && session.supports("delete_provider_config") {
         rows.push(OptionRow {
             label: "Remove provider".into(),
+            current: false,
             pick: Pick::RemoveProvider,
         });
     }
@@ -214,6 +238,7 @@ pub(crate) async fn switch(
             }
         })
         .ok_or("Provider has no available models")?;
+    crate::session::check_model_route(&data, provider, selected)?;
     let reply = session
         .command(json!({"type":"set_model_defaults","provider":provider,"modelId":selected}))
         .await?;
@@ -226,4 +251,36 @@ pub(crate) async fn switch(
         )
     };
     Ok(format!("Provider switched to {provider} (model {selected}) — applies to the next message. {result}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_order_and_focus_keep_distinct_case_variants() {
+        for (current, expected) in [
+            ("myprovider", Some("myprovider")),
+            ("MYPROVIDER", None),
+            ("Fixture", Some("fixture")),
+        ] {
+            let mut rows = ["MyProvider", "fixture", "myprovider"].map(|id| OptionRow {
+                label: id.into(),
+                current: false,
+                pick: Pick::Provider {
+                    id: id.into(),
+                    description: String::new(),
+                    keywords: String::new(),
+                },
+            });
+            prepare_provider_rows(&mut rows, Some(current));
+            assert_eq!(
+                rows.each_ref().map(|r| r.label.as_str()),
+                ["fixture", "MyProvider", "myprovider"]
+            );
+            let mut marked = rows.iter().filter(|r| r.current);
+            assert_eq!(marked.next().map(|r| r.label.as_str()), expected);
+            assert!(marked.next().is_none());
+        }
+    }
 }

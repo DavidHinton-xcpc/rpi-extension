@@ -6,6 +6,36 @@
 
 - *(web)* give the mobile chat search input explicit font, line and box metrics so Android Chrome no longer paints a 1-2px light strip under the caret and typed text
 
+## [0.2.0](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.132...rpi-web-v0.2.0) - 2026-12-14
+
+### Changed
+
+- Show upload progress around the attachment icon without moving the draft.
+- Count extension calls by category in grouped tool messages.
+
+## [0.1.132](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.127...rpi-web-v0.1.132) - 2026-12-13
+
+### Added
+
+- *(web)* watch a running session while the Android app is backgrounded ([#473](https://github.com/pi-rust/rpi-extension/pull/473))
+- *(web)* group tool messages and add a display setting ([#460](https://github.com/pi-rust/rpi-extension/pull/460))
+
+### Fixed
+
+- *(web)* synchronize send button ready state ([#470](https://github.com/pi-rust/rpi-extension/pull/470))
+- *(web)* keep room between a tool row and the next block ([#471](https://github.com/pi-rust/rpi-extension/pull/471))
+- *(web)* tighten icon-only queue action tests ([#467](https://github.com/pi-rust/rpi-extension/pull/467))
+- *(web)* merge reviewed PR #466
+- *(web)* merge reviewed PR #464
+- *(web)* merge reviewed PR #462
+- *(web)* keep session details read-only ([#461](https://github.com/pi-rust/rpi-extension/pull/461))
+- *(web)* match the TUI output token readout ([#451](https://github.com/pi-rust/rpi-extension/pull/451))
+
+### Other
+
+- *(web)* prepare 0.1.132-preview ([#474](https://github.com/pi-rust/rpi-extension/pull/474))
+- *(web)* prepare 0.1.129-preview ([#469](https://github.com/pi-rust/rpi-extension/pull/469))
+
 ## [0.1.132-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.130-preview...rpi-web-v0.1.132-preview) - 2026-12-13
 
 ### Added

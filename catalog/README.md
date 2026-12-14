@@ -1,6 +1,11 @@
 # Package catalog metadata
 
-[`packages.json`](packages.json) is the extension discovery catalog. Each entry
+For a new extension repository, use `description` for the Chinese summary and
+`descriptionEn` for the English summary in the default-branch root
+`rpi-extension.json`. Discovery uses any existing `descriptionZh` first to
+preserve Chinese descriptions in previously published metadata.
+
+[`packages.json`](packages.json) is the official extension discovery catalog. Each current entry
 keeps its stable Cargo package ID in `name` and includes bilingual card metadata:
 
 ```json

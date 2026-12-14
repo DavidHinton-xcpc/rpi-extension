@@ -817,7 +817,7 @@ function uploadFile(
     );
     request.setRequestHeader("x-rpi-web", "1");
     request.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+      onProgress?.(event.loaded, event.lengthComputable ? event.total : 0);
     };
     request.onerror = () => fail(new ApiError("upload failed", 0));
     request.onload = () => {

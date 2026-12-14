@@ -939,27 +939,35 @@ code {
   color: var(--blue-text);
   font-size: 12px;
 }
-/* Show upload progress under the attachment control without moving the draft. */
+/* Overlay the attachment icon without resizing the composer controls. */
 .composer-attachment-control {
   position: relative;
   flex: none;
   display: flex;
 }
-.composer-upload {
+.composer-upload-ring {
   position: absolute;
-  inset-inline: 6px;
-  bottom: 2px;
-  height: 2px;
-  border-radius: 999px;
-  background: var(--line);
-  overflow: hidden;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  --upload-ring-fill: var(--green);
+  --upload-ring-track: var(--line);
 }
-.composer-upload-fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--green);
-  transition: width 0.12s linear;
+.composer-upload-ring::before {
+  content: "";
+  inline-size: 22px;
+  block-size: 22px;
+  border-radius: 50%;
+  background: conic-gradient(var(--upload-ring-fill) var(--upload-progress), var(--upload-ring-track) 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+}
+@media (forced-colors: active) {
+  .composer-upload-ring::before {
+    forced-color-adjust: none;
+    --upload-ring-fill: Highlight;
+    --upload-ring-track: GrayText;
+  }
 }
 .composer-attachments {
   display: flex;

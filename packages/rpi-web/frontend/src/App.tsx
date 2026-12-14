@@ -71,7 +71,10 @@ import { speakableText, splitForSpeech } from "./speech";
 import { MarkdownBody } from "./MarkdownBody";
 import { ShellCommand } from "./ShellCommand";
 import { GrepResult, parseGrepOutput } from "./GrepResult";
-import { extensionToolPresentation } from "./extensionToolPresentation";
+import {
+  extensionToolPresentation,
+  type ExtensionToolGroup,
+} from "./extensionToolPresentation";
 import { StructuredToolResult } from "./StructuredToolResult";
 import { playwrightFailure, ShellTestFailure } from "./ShellTestFailure";
 import { SessionAnswerBadge, SessionIssueBadge } from "./SessionIssueBadge";
@@ -1462,9 +1465,10 @@ export default function App() {
   );
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
-  // Bytes accepted so far for the file currently on the wire. `null` while no
-  // batch is in flight, so the composer shows no progress bar at rest.
+  // Null also covers uploads whose size is still unknown.
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const uploadPercent =
+    uploadProgress === null ? null : Math.round(uploadProgress * 100);
   const [dropping, setDropping] = useState(false);
   const dropDepth = useRef(0);
   const uploadQueue = useRef<Promise<void>>(Promise.resolve());
@@ -5207,8 +5211,8 @@ export default function App() {
       try {
         if (!current()) return;
         for (const file of batch) {
-          // Progress is per file: a batch reports the file now on the wire.
-          if (current()) setUploadProgress(0);
+          // Wait for each file’s first measurable progress event.
+          if (current()) setUploadProgress(null);
           const result = await api.upload(
             projectId,
             file,
@@ -8606,7 +8610,11 @@ export default function App() {
                         type="button"
                         className="composer-attach"
                         aria-label={t("attachFiles")}
-                        title={t("attachFiles")}
+                        title={
+                          uploadPercent === null
+                            ? t(uploading ? "uploading" : "attachFiles")
+                            : `${t("uploading")} ${uploadPercent}%`
+                        }
                         disabled={
                           Boolean(visiblePreview) ||
                           !sessionId ||
@@ -8615,29 +8623,24 @@ export default function App() {
                         }
                         onClick={() => fileInputRef.current?.click()}
                       >
-                        {uploading ? (
-                          <Loader2 className="spin" size={14} />
+                        {uploading && uploadPercent === null ? (
+                          <Loader2 className="spin" size={14} aria-hidden="true" />
                         ) : (
-                          <Paperclip size={14} />
+                          <Paperclip size={14} aria-hidden="true" />
                         )}
-                        <span className="sr-only">
-                          {uploading ? t("uploading") : t("attachFiles")}
-                        </span>
                       </button>
-                      {uploadProgress !== null && (
-                        <div
-                          className="composer-upload"
+                      {uploading && (
+                        <span
+                          className={uploadPercent === null ? "sr-only" : "composer-upload-ring"}
                           role="progressbar"
                           aria-label={t("uploading")}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={Math.round(uploadProgress * 100)}
-                        >
-                          <span
-                            className="composer-upload-fill"
-                            style={{ width: `${Math.round(uploadProgress * 100)}%` }}
-                          />
-                        </div>
+                          aria-valuenow={uploadPercent ?? undefined}
+                          style={
+                            uploadPercent === null
+                              ? undefined
+                              : ({ "--upload-progress": `${uploadPercent}%` } as CSSProperties)
+                          }
+                        />
                       )}
                     </div>
                     <div className="composer-runtime-controls">
@@ -10003,6 +10006,27 @@ function MessageRow({
   );
 }
 
+const extensionGroupLabels = {
+  office: "toolGroupOffice",
+  workflow: "toolGroupWorkflow",
+  connection: "toolGroupConnection",
+  messaging: "toolGroupMessaging",
+  diagnostics: "toolGroupDiagnostics",
+} as const satisfies Record<ExtensionToolGroup, MessageKey>;
+
+function groupedExtensionSummary(tools: ToolRow[], language: Language) {
+  const counts = new Map<ExtensionToolGroup, number>();
+  for (const tool of tools) {
+    const group = extensionToolPresentation(tool.name)?.group;
+    if (group) counts.set(group, (counts.get(group) ?? 0) + 1);
+  }
+  return [...counts]
+    .map(([group, count]) =>
+      translate(language, extensionGroupLabels[group], { count }),
+    )
+    .join(" · ");
+}
+
 function GroupedToolCard({
   expansion,
   row,
@@ -10020,9 +10044,11 @@ function GroupedToolCard({
   const command = isShellTool(row.name)
     ? shellCommand(row.args).command
     : "";
-  const secondary = command
-    ? t("toolRunCommand")
-    : toolSummary(row.name, row.args, row.status, language).action;
+  const secondary =
+    groupedExtensionSummary(all, language) ||
+    (command
+      ? t("toolRunCommand")
+      : toolSummary(row.name, row.args, row.status, language).action);
   // The run's own clock: a live member keeps ticking, finished members add up.
   const running = all.find((member) => member.timing?.running)?.timing;
   const timing =

@@ -40,7 +40,7 @@ supported-targets = [
 [dependencies]
 base64 = "0.22"
 fs2 = "0.4"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 crossterm = { version = "=0.27.0", features = ["bracketed-paste", "events"] }
 rpi-extcore = { path = "../rpi-extcore" }
 rpi-plugin-sdk.workspace = true
@@ -52,6 +52,7 @@ semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
+uuid = "1"
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "signal"] }
 
 [target.'cfg(unix)'.dependencies]

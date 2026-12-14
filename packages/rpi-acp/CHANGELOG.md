@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.29](https://github.com/pi-rust/rpi-extension/compare/rpi-acp-v0.2.28...rpi-acp-v0.2.29) - 2026-12-13
+
+### Added
+
+- *(acp)* name sessions at the first-prompt anchor and list titles
+- *(acp)* forward external main-lane runs to the ACP client
+
+### Fixed
+
+- *(acp)* publish session titles only after persistence ([#450](https://github.com/pi-rust/rpi-extension/pull/450))
+- *(acp)* correlate autonomous runs and preserve ACP output order
+- *(acp)* preserve native history written outside ACP prompts
+- *(acp)* drain the shared dispatcher on SIGTERM
+- *(acp)* anchor titles to native prompt acceptance
+- *(acp)* preserve recorded titles and budget the sidecar scan
+- *(acp)* make SIGTERM graceful and clean up unused new sessions on exit
+- *(acp)* keep the dispatcher title fixture under -D warnings
+
+### Other
+
+- Integrate autonomous ACP runs with title and shutdown fixes
+- Merge ACP shutdown cleanup and session title metadata
+- *(acp)* apply rustfmt to the SIGTERM cleanup changes
+- *(acp)* format session_list_fixture_tests for rustfmt --check
+
 ### Fixed
 
 - On Unix, SIGTERM asks the ACP dispatcher to stop in both standalone and

@@ -74,6 +74,12 @@ class Model(BaseHTTPRequestHandler):
         elif content.startswith("/skill:parity-missing"):
             deltas = [{"content": "Model received the unknown skill."}]
             reason = "stop"
+        elif getattr(self.server, "echo_input", False):
+            self.server.tree_requests.append(messages)
+            # Cross the streaming renderer's incomplete-line buffer before
+            # the fixture holds the response open to exercise a follow-up.
+            deltas = [{"content": f"Received input [{content}] " + "x" * 76}]
+            reason = "stop"
         elif content == "/unregistered fixture":
             deltas = [{"content": "Unregistered slash line reached the model."}]
             reason = "stop"
@@ -360,16 +366,17 @@ def verify_queue(host, tui, root, env, server):
         terminal.quit()
 
 
-def verify_abort_reclaims_images(host, tui, root, env, server, *, remote=None, dequeue=False):
-    def png(seed):
-        def chunk(tag, data):
-            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
-        side = 416
-        rng = random.Random(seed)
-        rows = b"".join(b"\0" + rng.randbytes(side * 3) for _ in range(side))
-        header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
-        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+def fixture_png(seed, side=416):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    rng = random.Random(seed)
+    rows = b"".join(b"\0" + rng.randbytes(side * 3) for _ in range(side))
+    header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
+
+def verify_abort_reclaims_images(host, tui, root, env, server, *, remote=None, dequeue=False,
+                                 pending_switch=None):
     models_path = root / "agent/models.json"
     original = models_path.read_bytes()
     models = json.loads(original)
@@ -380,7 +387,8 @@ def verify_abort_reclaims_images(host, tui, root, env, server, *, remote=None, d
     server.recovered_images = {}
     colors = {"red": 1, "blue": 2}
     expected = {}
-    registry = root / "abort-queue-index.json"
+    case = pending_switch or ("dequeue" if dequeue else "abort")
+    registry = root / f"abort-queue-{case}-index.json"
     command = [tui, "--connect", remote] if remote else [tui, "--rpi", host, "--registry", registry]
     try:
         if dequeue:
@@ -403,7 +411,7 @@ def verify_abort_reclaims_images(host, tui, root, env, server, *, remote=None, d
                 terminal.receive(.1)
             assert server.queue_started.is_set(), "native model never received the abort test prompt"
             for color, seed in colors.items():
-                image = png(seed)
+                image = fixture_png(seed)
                 path = root / f"{color}.png"
                 path.write_bytes(image)
                 text = f"queue fixture recovered {color}"
@@ -414,26 +422,67 @@ def verify_abort_reclaims_images(host, tui, root, env, server, *, remote=None, d
             terminal.send(b"/queue\r")
             terminal.wait_for("Follow-up · queue fixture recovered blue".encode())
             abort_at = len(terminal.output)
+            if pending_switch:
+                terminal.send(f"/{pending_switch}\r".encode())
             if dequeue:
                 terminal.send(b"/dequeue\r")
                 terminal.wait_for(b"Recovered 2 queued draft(s)", timeout=35)
                 terminal.send(b"\x1b")
             else:
                 terminal.send(b"\x1b")
-                terminal.wait_for(b"Recovered 2 queued draft(s)", timeout=35)
+                if pending_switch in ("new", "clear"):
+                    terminal.wait_screen("Started new session ", timeout=35)
+                elif pending_switch == "clone":
+                    terminal.wait_for(b"Session switch cancelled.", offset=abort_at, timeout=35)
+                else:
+                    terminal.wait_for(b"Recovered 2 queued draft(s)", timeout=35)
             terminal.wait_settled(offset=abort_at, state=b"idle", timeout=30)
             server.queue_release.set()
-            for text in expected:
+            terminal.wait_screen("Images attached: 1")
+            if pending_switch:
+                count = 2 if pending_switch in ("new", "clear") else 1
+                assert len(json.loads(registry.read_text())["sessions"]) == count
+            if dequeue and not remote:
+                # A same-session resume is harmless. A different destination
+                # must not consume the second draft already released by the host.
+                current_id = json.loads(registry.read_text())["sessions"][0]["sessionId"]
+                terminal.send(f"\x15/resume {current_id}\r/clone\r".encode())
+                terminal.wait_screen("Review recovered drafts with /draft-next")
+                assert len(json.loads(registry.read_text())["sessions"]) == 1
+                terminal.send(next(iter(expected)).encode())
+            for index, text in enumerate(expected):
+                if index == 1 and dequeue and not remote:
+                    # Once the last pair is in the editor a failed fork can run.
+                    # The image must survive the refresh with its text restored.
+                    missing = "12345678-0000-0000-0000-000000000000"
+                    terminal.send(f"\x15/fork {missing}\r".encode())
+                    terminal.wait_screen(f"entry {missing} not found")
+                    terminal.send(text.encode())
                 offset = submit_running_prompt(terminal, server, b"\r")
                 reply = f"Native answer for {text}".encode()
                 terminal.wait_screen(reply.decode(), timeout=40)
                 terminal.wait_settled(offset=len(terminal.output))
             assert server.recovered_images == expected, "recovered prompts did not retain their original image pairings"
+            if pending_switch == "new":
+                # A fresh drop has a transcript notice. Once /new removes
+                # that notice the surviving attachments need a visible count.
+                from tui_screen import screen
+                terminal.send(b"\x1b[200~" + os.fsencode(root / "red.png") + b"\x1b[201~")
+                terminal.wait_screen("Dropped images attached to the next prompt.")
+                assert not any("Images attached:" in row for row in screen(terminal.output, *terminal.size)[0])
+                terminal.send(b"/new\r")
+                terminal.wait_screen("Images attached: 1")
+                terminal.send(b"\x1b[200~" + os.fsencode(root / "blue.png") + b"\x1b[201~")
+                terminal.wait_screen("Images attached: 2")
+                terminal.send(b"/detach-images\rempty-draft")
+                terminal.wait_screen("empty-draft")
+                assert not any("Images attached:" in row for row in screen(terminal.output, *terminal.size)[0])
+                terminal.send(b"\x15")
             if dequeue:
                 terminal.wait_for(b"[Image]")
                 assert b"\x1b_Ga=T," not in terminal.output, "hidden images were uploaded"
                 image_at = len(terminal.output)
-                terminal.send(b"/images on\r")
+                terminal.send(b"/images set on\r")
                 terminal.wait_for(b"\x1b_Ga=T,", offset=image_at, visible=False, timeout=30)
             terminal.quit()
     finally:
@@ -543,15 +592,18 @@ for line in sys.stdin:
     command = [tui, "--rpi", launcher, "--registry", root / "draft-index.json"]
     with Terminal(command, root / "project", dict(env, TUI_DRAFT_PROMPTS=str(prompts))) as terminal:
         terminal.wait_for(b"(fixture) draft-test", timeout=30)
-        terminal.send(b"\x1b[200~preserved prompt fixture\x1b[201~\r")
+        terminal.send(b"\x1b[200~  preserved prompt fixture  \x1b[201~\r")
         terminal.wait_for(b"fixture refused the prompt", timeout=30)
-        terminal.send(b"\r")
+        # Make the restored whitespace internal so a second trim cannot
+        # conceal the loss of the user's original draft.
+        terminal.send(b"\x1b[H<\x1b[F>\r")
+        expected = ["preserved prompt fixture", "<  preserved prompt fixture  >"]
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             terminal.receive(.1)
-            if prompts.read_text().splitlines() == ["preserved prompt fixture"] * 2:
+            if prompts.read_text().splitlines() == expected:
                 break
-        assert prompts.read_text().splitlines() == ["preserved prompt fixture"] * 2
+        assert prompts.read_text().splitlines() == expected
         terminal.quit()
 
 
@@ -613,6 +665,9 @@ def verify_session_switch(host, tui, root, env, server):
                       GIST_FIXTURE=str(gist), SSH_CONNECTION="terminal-clipboard-fixture")
     with Terminal([tui, "--rpi", wrapper, "--registry", root / "independent-name-index.json",
                    "--session-id", original], project, export_env) as terminal:
+        # The footer places the working directory before the session title.
+        # Give both fields room even under macOS runner temp directories.
+        terminal.resize(38, max(116, len(str(project)) + 48))
         terminal.wait_for(b"Original fixture session", timeout=60)
         terminal.wait_for(original_reply, timeout=30)
         for format in ("md", "html", "jsonl", "md"):
@@ -641,6 +696,7 @@ def verify_session_switch(host, tui, root, env, server):
     destination = root / "imported-sessions"
     with Terminal([tui, "--rpi", host, "--registry", root / "import-index.json",
                    "--session-dir", destination], target, env) as terminal:
+        terminal.resize(38, max(116, len(str(target)) + 48))
         terminal.wait_for(b"(fixture) parity-model", timeout=60)
         command = f"/import {source}\r".encode()
         terminal.send(command)
@@ -720,14 +776,18 @@ def verify_configured_keys(host, tui, root, env):
         with Terminal([tui, "--rpi", host], project, env) as terminal:
             terminal.wait_for(b"(fixture) parity-model", timeout=60)
             terminal.send(b"/hotkeys\r")
-            terminal.wait_screen("F(2)")
+            terminal.wait_screen("F2")
             terminal.wait_screen("Open model selector")
-            terminal.wait_screen("F(3)")
+            terminal.wait_screen("F3")
             terminal.wait_screen("Clear the editor")
             mark = len(terminal.output)
             terminal.send(b"\x1bOQ")
             terminal.wait_for(b"Select model", offset=mark)
-            terminal.send(b"\x1b[15~")
+            # Rebinding interrupt affects the prompt, not the model picker.
+            terminal.send(b"\x1b[15~alternate")
+            terminal.wait_screen("> alternate")
+            terminal.send(b"\x1b")
+            terminal.wait_screen("Open model selector")
             terminal.send(b"\x1b[200~clear this draft\x1b[201~")
             terminal.wait_for(b"clear this draft", offset=mark)
             terminal.send(b"\x1bOR/usage\r")
@@ -960,16 +1020,18 @@ def verify_control_options(host, tui, root, env, server):
         terminal.send(b"/thinking\r")
         terminal.wait_for(b"Off ", offset=offset)
         terminal.send(b"\r")
-        terminal.send(b"/tools\r")
+        terminal.send(b"/tools filter\r")
         terminal.wait_for(b"[x] read")
         no_tool_at = len(terminal.output)
         terminal.send(b"no-tool-with-this-name")
         terminal.wait_for(b"No matching items", offset=no_tool_at)
         tool_at = len(terminal.output)
-        terminal.send(b"\x7f" * len("no-tool-with-this-name") + b"read")
+        terminal.send(b"\x7f" * len("no-tool-with-this-name") + b"red")
         terminal.wait_for(b"[x] read", offset=tool_at)
-        terminal.send(b"\r")
+        terminal.send(b"\x1b[D\r")
         terminal.wait_screen("[ ] read")
+        terminal.send(b"a")
+        terminal.wait_screen("> read")
         terminal.send(b"\x03")
         offset = submit_running_prompt(terminal, server, b"\x1b[200~tree fixture tools changed\x1b[201~\r")
         terminal.wait_for(b"Native branch response tree fixture tools changed", offset=offset)
@@ -980,9 +1042,10 @@ def verify_control_options(host, tui, root, env, server):
         settings = root / "agent/settings.json"
 
         def set_default(row, choice, field, value):
-            start = len(terminal.output)
+            # Reopening settings can reuse the leading C from the previous
+            # frame. Compare rendered cells, including text that was not resent.
             terminal.send(b"/settings\r")
-            terminal.wait_for(b"Cycle scope", offset=start)
+            terminal.wait_screen("Cycle scope")
             terminal.send(b"\x1b[B" * row + b"\r")
             if row == 1:
                 terminal.send(choice + b"\r")
@@ -1001,17 +1064,19 @@ def verify_control_options(host, tui, root, env, server):
         set_default(2, b"off", "defaultThinkingLevel", "off")
         set_default(1, b"parity-model", "defaultModel", "parity-model")
         set_default(14, None, "httpIdleTimeout", 30_000)
-        start = len(terminal.output)
         terminal.send(b"/settings\r")
-        terminal.wait_for(b"Cycle scope", offset=start)
+        terminal.wait_screen("Cycle scope")
         terminal.send(b"\x1b[B" * 6 + b" \x03")
+        terminal.wait_screen("Cache miss notices enabled.")
+        assert json.loads(settings.read_text())["showCacheMissNotices"] is True
         for label in ("warm", "miss"):
             content = f"tree fixture cache {label}".encode()
             offset = submit_running_prompt(terminal, server, content + b"\r")
             answer = b"Native branch response " + content
             terminal.wait_for(answer, offset=offset, timeout=30)
             terminal.wait_settled(offset=terminal.output.find(answer, offset), timeout=30)
-        terminal.wait_for(b"Cache miss: 4096 tokens re-billed", offset=start, timeout=30)
+        # Check the settled screen, including the native compact token count.
+        terminal.wait_screen("Cache miss: 4.1K tokens re-billed")
         terminal.quit()
 
 
@@ -1053,7 +1118,7 @@ def verify_loaded_resources(host, tui, root, env, server):
         terminal.wait_for(b"(fixture) parity-model", timeout=60)
         terminal.send(b"/version\r")
         terminal.wait_for(b"rpi-cli v", timeout=30)
-        terminal.send(b"/hotkeys all\r")
+        terminal.send(b"/hotkeys extended\r")
         terminal.wait_screen("Alt+Enter")
         terminal.wait_screen("Queue a follow-up")
         offset = len(terminal.output)
@@ -1084,13 +1149,16 @@ def verify_loaded_resources(host, tui, root, env, server):
             offset = submit_running_prompt(terminal, server, data)
             reply = b"Native model received the resource fixture."
             terminal.wait_for(reply, offset=offset, timeout=40)
-            terminal.wait_settled(offset=terminal.output.find(reply, offset), timeout=30)
+            # A previous turn can have the same reply. Use this submission's
+            # boundary even if its final status preceded the visible text.
+            terminal.wait_for(b"\x1b]7501;state=done:app=rpi-tui", offset=offset,
+                              visible=False, timeout=30)
 
         terminal.send(b"/skills\r")
         terminal.wait_for(b"Native fixture skill")
         assert b"Private skill marker" not in terminal.output, "inventory exposed a skill body"
         terminal.wait_screen("Invoke with: /skill:<name>")
-        terminal.send(b"/context skills\r")
+        terminal.send(b"/context browse skills\r")
         terminal.wait_screen("Loaded skills")
         terminal.send(b"\r")
         terminal.wait_for(b"/skills context-check")
@@ -1161,8 +1229,12 @@ def verify_loaded_resources(host, tui, root, env, server):
 def verify_tree_reload(host, tui, root, env, server):
     server.finish_response.set()
     marker = "Live RPC reload fixture system prompt"
+    context_path = root / "agent/APPEND_SYSTEM.md"
     with Terminal([tui, "--rpi", host, "--registry", root / "tree-index.json"],
                   root / "project", dict(env, SSH_CONNECTION="terminal-clipboard-fixture")) as terminal:
+        # /context truncates long absolute paths. Keep the file name visible
+        # even when the runner supplies a long temporary directory.
+        terminal.resize(38, max(116, len(str(context_path)) + 12))
         terminal.wait_for(b"(fixture) parity-model", timeout=60)
 
         def prompt(label):
@@ -1179,7 +1251,7 @@ def verify_tree_reload(host, tui, root, env, server):
         terminal.send(b"/copy\r")
         encoded = base64.b64encode(b"Native branch response tree fixture initial history")
         terminal.wait_for(b"\x1b]52;c;" + encoded + b"\x07", visible=False)
-        (root / "agent/APPEND_SYSTEM.md").write_text(marker)
+        context_path.write_text(marker)
         terminal.send(b"/trust yes\r")
         terminal.wait_for(b"project marked trusted")
         terminal.send(b"/reload\r")
@@ -1641,13 +1713,24 @@ def verify_installed_default(host, tui, extension, root, server, version, instal
     # 150 ms deadline must not become part of the first submitted prompt.
     probe_env = env.copy()
     probe_env.pop("RPI_PROGRAM_STATUS", None)
+    # A remote shell may know only the SSH tty, not the local terminal app.
+    probe_env["SSH_TTY"] = "/dev/pts/fixture"
     with Terminal([host], project, probe_env) as terminal:
         terminal.wait_for(b"\x1b]7501;?\x1b\\", visible=False, timeout=45)
         time.sleep(0.4)
         terminal.send(b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\")
         terminal.wait_for(b"(fixture) parity-model", timeout=45)
         assert (ALT_ENTER in terminal.output) == (sys.platform != "darwin")
+        assert b"\x1b[7m   \x1b[27m" in terminal.output, "expected full-cell logo strokes over SSH"
+        assert "███".encode() not in terminal.output, "block glyphs can leave gaps between lines"
         server.finish_response.set()
+        # Single-write input through plain rpi, with the actual installer
+        # layout. The selected path must not submit the unfinished draft.
+        (project / "中文示例.md").touch()
+        terminal.send("查 @中文x\x1b[D\x1b[B\r".encode())
+        terminal.wait_screen("查 @中文示例.md", timeout=10)
+        assert not server.prompts, server.prompts
+        terminal.send(b"\x15")
         working = b"\x1b]7501;state=working:app=rpi-tui\x1b\\"
         done = b"\x1b]7501;state=done:app=rpi-tui\x1b\\"
         offset = len(terminal.output)
@@ -1661,7 +1744,18 @@ def verify_installed_default(host, tui, extension, root, server, version, instal
         # The status report and transcript may appear in either order.
         terminal.wait_for(b"Native branch response tree fixture installed default", offset=offset, timeout=40)
         terminal.wait_for(done, offset=offset, visible=False, timeout=30)
+        server.echo_input = True
+        try:
+            offset = len(terminal.output)
+            terminal.send(b"!printf literal-installed\x1b\r")
+            terminal.wait_screen("Received input [!printf literal-installed]", timeout=10)
+            terminal.wait_for(done, offset=offset, visible=False, timeout=30)
+            assert server.prompts == ["tree fixture installed default", "!printf literal-installed"]
+        finally:
+            server.echo_input = False
         terminal.quit()
+        assert b"Goodbye!" in terminal.output and b"--session-dir " in terminal.output
+        print("PASS installed path selection, literal Alt+Enter and exit hint", flush=True)
     saved = set(sessions.rglob("*.jsonl"))
     histories = {path for path in saved if not path.name.endswith(".progress.jsonl")}
     assert len(histories) == 1, histories
@@ -1868,6 +1962,9 @@ def main():
                     print("PASS abort restores separate queued text and image pairs", flush=True)
                     verify_abort_reclaims_images(host, tui, root, env, server, dequeue=True)
                     print("PASS dequeue restores drafts without cancelling the active run", flush=True)
+                    for pending in ("new", "clear", "clone"):
+                        verify_abort_reclaims_images(host, tui, root, env, server, pending_switch=pending)
+                    print("PASS pending switches protect all recovered text and image pairs", flush=True)
                     verify_compaction(host, tui, root, env, server)
                     print("PASS manual compaction uses the native provider and custom guidance", flush=True)
                     verify_pending_resume(host, tui, root, env, server)
