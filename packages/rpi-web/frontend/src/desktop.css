@@ -1956,10 +1956,12 @@
     color var(--ui-transition),
     opacity var(--ui-transition);
 }
-.workspace button:active:not(:disabled),
-.workspace .mobile-session-option:active,
-.workspace .project-session-link:active {
-  opacity: 0.78;
+@media (hover: hover) {
+  .workspace button:active:not(:disabled),
+  .workspace .mobile-session-option:active,
+  .workspace .project-session-link:active {
+    opacity: 0.78;
+  }
 }
 .workspace button:focus-visible,
 .workspace a:focus-visible,

@@ -25,8 +25,12 @@
     background: var(--blue);
   }
 }
-.workspace-splitter:focus-visible::after,
-.workspace-splitter:active::after {
+@media (hover: hover) {
+  .workspace-splitter:active::after {
+    background: var(--blue);
+  }
+}
+.workspace-splitter:focus-visible::after {
   background: var(--blue);
 }
 .workspace-splitter:focus-visible {

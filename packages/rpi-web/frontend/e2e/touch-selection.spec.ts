@@ -204,6 +204,12 @@ test("mobile taps leave no focus highlight on rows", async ({ page }) => {
   await expect(projectRow).toHaveCSS("background-color", baseline);
   await expect.poll(() => focusedControl(page)).toBeNull();
   await expect.poll(() => focusVisibleCount(page)).toBe(0);
+  await expect(projectName).not.toHaveCSS("opacity", "0.78");
+
+  await projectName.tap();
+  await expect(projectRow).toHaveCSS("background-color", baseline);
+  await expect.poll(() => focusedControl(page)).toBeNull();
+  await expect.poll(() => focusVisibleCount(page)).toBe(0);
 
   await page.getByRole("button", { name: "Close sidebar" }).tap();
   const summary = page.locator(".tool-card > summary").first();

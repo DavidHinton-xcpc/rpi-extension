@@ -4323,8 +4323,10 @@ details[open] > summary:before {
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
-  .slash-item:active:not(:disabled) {
-    background: var(--hover);
+  @media (hover: hover) {
+    .slash-item:active:not(:disabled) {
+      background: var(--hover);
+    }
   }
 }
 .transcript-note {
