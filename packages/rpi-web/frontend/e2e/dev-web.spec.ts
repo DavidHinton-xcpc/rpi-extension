@@ -5591,6 +5591,91 @@ test("image viewer fits a mobile viewport and resets local zoom in Chinese", asy
   expect(pageAfter).toEqual(pageBefore);
 });
 
+test("image viewer reaches every overflowing edge without page zoom", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockImageViewer(page);
+  await page.goto("/");
+  const pageBefore = await page.evaluate(() => ({
+    scale: visualViewport.scale,
+    offsetX: visualViewport.offsetLeft,
+    offsetY: visualViewport.offsetTop,
+  }));
+  await page.getByAltText("Markdown photo").click();
+  const viewer = page.getByRole("dialog", { name: "Image viewer", exact: true });
+  await expect(viewer).toBeVisible();
+  const image = viewer.locator("img");
+  await expect
+    .poll(() => image.evaluate((e: HTMLImageElement) => e.naturalWidth))
+    .toBe(3000);
+  const viewport = viewer.locator(".image-viewer-viewport");
+  const box = (await viewport.boundingBox())!;
+  const fitted = (await image.boundingBox())!;
+  const origin = {
+    x: box.x + box.width / 2,
+    y: box.y + box.height / 2,
+  };
+  await page.mouse.move(origin.x, origin.y);
+  for (let step = 0; step < 6; step++) await page.mouse.wheel(0, -300);
+  await expect
+    .poll(() =>
+      image.evaluate((e) => {
+        const match = /scale\(([0-9.]+)\)/.exec(e.style.transform);
+        return match ? Number(match[1]) : 1;
+      }),
+    )
+    .toBeGreaterThan(3);
+
+  // Expose the far edge: image left reaches viewport left (and vice versa).
+  const directionNames = {
+      left: { x: 1, y: 0 },
+      right: { x: -1, y: 0 },
+    } as const;
+  for (const [key, direction] of Object.entries(directionNames) as [
+    keyof typeof directionNames,
+    { x: number; y: number },
+  ][]) {
+    for (let repeat = 0; repeat < 12; repeat++) {
+      const start = {
+        x: origin.x - direction.x * (box.width / 2 - 8),
+        y: origin.y,
+      };
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(
+        start.x + direction.x * (box.width - 16),
+        start.y,
+        { steps: 4 },
+      );
+      await page.mouse.up();
+    }
+    const reached = await image.evaluate(
+      (element, edge) => {
+        const rect = element.getBoundingClientRect();
+        const viewport = element.parentElement!.getBoundingClientRect();
+        const checks: Record<string, boolean> = {
+          left: Math.abs(rect.left - viewport.left) <= 2,
+          right: Math.abs(rect.right - viewport.right) <= 2,
+        };
+        if (checks[edge]) return "ok";
+        return `${edge}: ${element.style.transform}|${rect.left}|${rect.right}|${viewport.left}|${viewport.right}`;
+      },
+      key,
+    );
+    expect(reached, `${key} edge: ${reached}`).toMatch(/^ok$/);
+  }
+
+  expect(await page.evaluate(() => visualViewport.scale)).toBe(pageBefore.scale);
+  await viewer.getByRole("button", { name: "Reset" }).click();
+  await expect
+    .poll(() => image.evaluate((e) => e.style.transform))
+    .toMatch(/^((?:translate(?:3d)?\(0px(?:, 0px){1,2}\) )?)scale\(1\)$/);
+  await viewer.getByRole("button", { name: "Close dialog" }).click();
+  await expect(viewer).toHaveCount(0);
+  expect(await page.evaluate(() => visualViewport.scale)).toBe(pageBefore.scale);
+});
+
 test("streamed markdown handles incomplete fences and stays formatted in dark mode", async ({
   page,
 }, testInfo) => {
