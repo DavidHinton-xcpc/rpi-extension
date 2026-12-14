@@ -128,11 +128,17 @@
 .slim-chat-search-field input {
   flex: 1;
   min-width: 0;
+  height: 24px;
   border: 0;
+  border-radius: 0;
   padding: 0;
-  background: transparent;
+  /* Explicit box and line metrics keep the native caret inside the input.
+     The opaque surface matches the field, so a transparent native input
+     background cannot expose a light strip under the caret or glyphs. */
+  background: var(--surface);
   color: var(--text);
   font-size: 12px;
+  line-height: 24px;
   outline: none;
 }
 .slim-chat-search-field input:focus,
@@ -381,6 +387,14 @@
     left: 8px;
     width: calc(100vw - 16px);
     max-height: calc(100dvh - 96px);
+  }
+  /* Keep the search field chrome visible while preventing mobile Chrome from
+     zooming the focused input on tap. The explicit metrics also keep its
+     caret inside the input box instead of clipping against the field edge. */
+  .slim-chat-search-field input {
+    height: 36px;
+    font-size: 16px;
+    line-height: 36px;
   }
   .workspace .sidebar .project-new-session,
   .workspace .project-session .session-menu-trigger {

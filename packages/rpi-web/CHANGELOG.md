@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- *(web)* give the mobile chat search input explicit font, line and box metrics so Android Chrome no longer paints a 1-2px light strip under the caret and typed text
+
 ## [0.2.0](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.132...rpi-web-v0.2.0) - 2026-12-14
 
 ### Changed
