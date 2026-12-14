@@ -1948,6 +1948,25 @@ test("phone chat search keeps its row actions reachable", async ({ page }) => {
   ).toBe(true);
 });
 
+test("phone chat search input uses explicit font and line metrics", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockHost(page);
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Toggle sidebar", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Search chats", exact: true }).click();
+  const input = page.locator(".slim-chat-search-field input");
+  await expect(input).toHaveCSS("font-size", "16px");
+  await expect(input).toHaveCSS("line-height", "36px");
+  await expect(input).toHaveCSS("height", "36px");
+  await expect(input).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await input.fill("pr");
+  await expect(input).toHaveValue("pr");
+});
+
 test("archived rows in the project tree use the same reduced menu", async ({
   page,
 }) => {
