@@ -216,6 +216,11 @@
   height: 24px;
   margin-left: 2px;
 }
+.workspace-file-download:disabled,
+.source-download:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
 .workspace-file-row.selected .workspace-file-download {
   color: var(--blue-text);
 }
@@ -323,7 +328,7 @@
   flex-shrink: 0;
 }
 @media (hover: hover) {
-  .source-download:hover {
+  .source-download:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
   }

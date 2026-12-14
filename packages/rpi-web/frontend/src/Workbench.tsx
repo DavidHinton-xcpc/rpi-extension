@@ -351,8 +351,17 @@ export function Workbench({
               <button
                 type="button"
                 className="icon-button workspace-file-download"
-                aria-label={`${zh ? "下载" : "Download"} ${file.path}`}
-                title={zh ? "下载文件" : "Download file"}
+                aria-label={`${zh ? "下载" : "Download"} ${file.path} (${staged ? (zh ? "已暂存版本" : "staged version") : zh ? "工作区版本" : "working copy"})`}
+                title={
+                  zh
+                    ? `下载${staged ? "已暂存版本" : "工作区版本"}：${file.path}`
+                    : `Download ${staged ? "staged version" : "working copy"}: ${file.path}`
+                }
+                disabled={
+                  file.status.includes("D") || file.status.includes("R")
+                    ? true
+                    : !file.unstaged && !staged
+                }
                 onClick={() => void downloadFile(file.path)}
               >
                 <Download size={14} />
@@ -768,12 +777,27 @@ export function Workbench({
             <button
               type="button"
               className="source-download"
-              aria-label={`${zh ? "下载" : "Download"} ${active.path}`}
-              title={zh ? "下载文件" : "Download file"}
+              aria-label={`${zh ? "下载" : "Download"} ${active.path} (${active.mode === "diff" ? (active.staged ? (zh ? "已暂存版本" : "staged version") : zh ? "工作区版本" : "working copy") : zh ? "工作区版本" : "working copy"})`}
+              title={
+                zh
+                  ? active.mode === "diff"
+                    ? `下载${active.staged ? "已暂存版本" : "工作区版本"}：${active.path}（下载当前工作区文件）`
+                    : `下载工作区版本：${active.path}`
+                  : active.mode === "diff"
+                    ? `Download ${active.staged ? "staged version" : "working copy"}: ${active.path} (downloads the current working-copy bytes)`
+                    : `Download working copy: ${active.path}`
+              }
+              disabled={active.mode === "diff" && active.staged}
               onClick={() => void downloadFile(active.path)}
             >
               <Download size={14} aria-hidden="true" />
-              {zh ? "下载" : "Download"}
+              {active.mode === "diff" && active.staged
+                ? zh
+                  ? "暂存版不可下载"
+                  : "Staged copy unavailable"
+                : zh
+                  ? "下载工作区版本"
+                  : "Download working copy"}
             </button>
           </div>
           <div
