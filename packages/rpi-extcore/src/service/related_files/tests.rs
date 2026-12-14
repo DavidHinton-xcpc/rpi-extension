@@ -2,6 +2,21 @@ use super::*;
 use crate::{host::HostSession, service::BackendConfig};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+fn history_record(seq: u64, tool_name: &str, arguments: Value) -> Value {
+    json!({
+        "kind": "record",
+        "type": "tool_started",
+        "id": format!("record-{seq}"),
+        "seq": seq,
+        "lane": "main",
+        "runId": "run-1",
+        "toolCallId": format!("call-{seq}"),
+        "toolName": tool_name,
+        "effectiveArgs": arguments,
+        "replay": "safe",
+    })
+}
+
 fn assistant_tool(name: &str, arguments: Value) -> Value {
     json!({
         "role": "assistant",
@@ -91,7 +106,7 @@ async fn cleanup(
     std::fs::remove_dir_all(root).unwrap();
 }
 
-fn history_page(records: Vec<Value>, has_more: bool, last_seq: u64) -> Value {
+fn history_page(records: Vec<Value>, has_more: bool, first_seq: u64, last_seq: u64) -> Value {
     json!({
         "success": true,
         "data": {
@@ -99,6 +114,7 @@ fn history_page(records: Vec<Value>, has_more: bool, last_seq: u64) -> Value {
             "total": records.len() as u64,
             "limit": records.len() as u64,
             "hasMore": has_more,
+            "firstSeq": first_seq,
             "lastSeq": last_seq,
         },
     })
@@ -108,19 +124,22 @@ fn history_page(records: Vec<Value>, has_more: bool, last_seq: u64) -> Value {
 async fn aggregates_explicit_file_tools_newest_first() {
     let page = history_page(
         vec![
-            assistant_tool("read", json!({"path": "src/main.rs"})),
-            assistant_tool(
+            history_record(1, "read", json!({"path": "src/main.rs"})),
+            history_record(
+                2,
                 "write",
                 json!({"path": "docs/report.md", "content": "# report"}),
             ),
             // Bash is not a file record: its text must not leak into the list.
-            assistant_tool(
+            history_record(
+                3,
                 "bash",
                 json!({"command": "cargo test --manifest-path src/main.rs"}),
             ),
-            assistant_tool("edit", json!({"path": "src/main.rs", "edits": []})),
+            history_record(4, "edit", json!({"path": "src/main.rs", "edits": []})),
         ],
         false,
+        1,
         4,
     );
     let (service, root, task) = fixture(move |_| page.clone()).await;
@@ -149,14 +168,16 @@ async fn aggregates_explicit_file_tools_newest_first() {
 #[tokio::test]
 async fn pages_until_the_host_reports_no_more() {
     let first = history_page(
-        vec![assistant_tool("read", json!({"path": "a.rs"}))],
+        vec![history_record(5, "write", json!({"path": "b.rs"}))],
         true,
+        5,
         5,
     );
     let second = history_page(
-        vec![assistant_tool("write", json!({"path": "b.rs"}))],
+        vec![history_record(4, "read", json!({"path": "a.rs"}))],
         false,
-        6,
+        4,
+        4,
     );
     let mut calls = 0usize;
     let (service, root, task) = fixture(move |_| {
@@ -186,9 +207,15 @@ async fn pages_until_the_host_reports_no_more() {
 #[tokio::test]
 async fn caps_a_long_session_and_reports_truncation() {
     let records = (0..210)
-        .map(|index| assistant_tool("read", json!({"path": format!("src/{index}.rs")})))
+        .map(|index| {
+            history_record(
+                index + 1,
+                "read",
+                json!({"path": format!("src/{index}.rs")}),
+            )
+        })
         .collect::<Vec<_>>();
-    let page = history_page(records, false, 210);
+    let page = history_page(records, false, 1, 210);
     let (service, root, task) = fixture(move |_| page.clone()).await;
     let response = related_files(
         &service,
@@ -207,14 +234,15 @@ async fn caps_a_long_session_and_reports_truncation() {
 #[tokio::test]
 async fn refuses_a_session_owned_by_another_project() {
     let page = history_page(
-        vec![assistant_tool("read", json!({"path": "a.rs"}))],
+        vec![history_record(1, "read", json!({"path": "a.rs"}))],
         false,
+        1,
         1,
     );
     let (service, root, task) = fixture(move |_| page.clone()).await;
     let response = related_files(
         &service,
-        "0".repeat(16).into(),
+        "0".repeat(16),
         RelatedFilesQuery {
             session_id: "session".into(),
         },
@@ -226,7 +254,7 @@ async fn refuses_a_session_owned_by_another_project() {
 
 #[tokio::test]
 async fn a_missing_or_offline_session_is_an_explicit_error() {
-    let page = history_page(Vec::new(), false, 0);
+    let page = history_page(Vec::new(), false, 0, 0);
     let (service, root, task) = fixture(move |_| page.clone()).await;
     let offline = related_files(
         &service,
@@ -246,5 +274,78 @@ async fn a_missing_or_offline_session_is_an_explicit_error() {
     )
     .await;
     assert_eq!(empty.kind, ReplyKind::InvalidInput);
+    cleanup(service, root, task).await;
+}
+
+#[tokio::test]
+async fn pages_backwards_from_the_newest_record() {
+    let first = history_page(
+        vec![history_record(9, "edit", json!({"path": "new.rs"}))],
+        true,
+        9,
+        9,
+    );
+    let second = history_page(
+        vec![history_record(8, "read", json!({"path": "old.rs"}))],
+        false,
+        8,
+        8,
+    );
+    let cursors = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorder = cursors.clone();
+    let (service, root, task) = fixture(move |request| {
+        let mut cursors = recorder.lock().unwrap();
+        cursors.push((
+            request.get("beforeSeq").and_then(Value::as_u64),
+            request.get("afterSeq").and_then(Value::as_u64),
+        ));
+        if cursors.len() == 1 {
+            first.clone()
+        } else {
+            second.clone()
+        }
+    })
+    .await;
+    let response = related_files(
+        &service,
+        service.projects.read().await.entries[0].id.clone(),
+        RelatedFilesQuery {
+            session_id: "session".into(),
+        },
+    )
+    .await;
+    assert_eq!(response.kind, ReplyKind::Success);
+    let files = response.value["files"].as_array().unwrap();
+    assert_eq!(files[0]["path"], "new.rs");
+    assert_eq!(files[1]["path"], "old.rs");
+    {
+        let cursors = cursors.lock().unwrap();
+        assert_eq!(cursors[0], (None, None));
+        assert_eq!(cursors[1], (Some(9), None));
+    }
+    cleanup(service, root, task).await;
+}
+
+#[tokio::test]
+async fn aggregates_legacy_message_tool_blocks() {
+    let page = history_page(
+        vec![assistant_tool("read", json!({"path": "legacy/notes.md"}))],
+        false,
+        1,
+        1,
+    );
+    let (service, root, task) = fixture(move |_| page.clone()).await;
+    let response = related_files(
+        &service,
+        service.projects.read().await.entries[0].id.clone(),
+        RelatedFilesQuery {
+            session_id: "session".into(),
+        },
+    )
+    .await;
+    assert_eq!(response.kind, ReplyKind::Success);
+    let files = response.value["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["path"], "legacy/notes.md");
     cleanup(service, root, task).await;
 }

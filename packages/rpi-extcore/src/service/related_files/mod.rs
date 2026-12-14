@@ -52,15 +52,15 @@ pub struct RelatedFilesPage {
     pub truncated: bool,
 }
 
-/// Extract a validated path from one tool block, if this is a file tool.
-fn path_of(block: &Value) -> Option<(String, &'static str)> {
-    let name = block["name"].as_str()?;
+/// Extract a validated path and tool name, if this is a file tool.
+fn file_call(name: Option<&str>, arguments: Option<&Value>) -> Option<(String, &'static str)> {
+    let name = name?;
+    let arguments = arguments?;
     let index = FILE_TOOLS.iter().position(|tool| *tool == name)?;
-    let raw = block["arguments"]
+    let raw = arguments
         .get("path")
-        .or_else(|| block["arguments"].get("filePath"))?;
-    let path = raw.as_str()?;
-    let path = path.trim();
+        .or_else(|| arguments.get("filePath"))?;
+    let path = raw.as_str()?.trim();
     if path.is_empty()
         || path.len() > MAX_PATH
         || path.chars().any(char::is_control)
@@ -71,36 +71,54 @@ fn path_of(block: &Value) -> Option<(String, &'static str)> {
     Some((path.to_owned(), FILE_TOOLS[index]))
 }
 
-/// One record can carry several blocks (a write followed by nothing, or an
-/// assistant turn batching calls), so collect every file path in it.
-fn record_files(record: &Value) -> Vec<(String, &'static str)> {
-    let content = match record.get("content").and_then(Value::as_array) {
-        Some(content) => content,
-        None => return Vec::new(),
-    };
-    let mut found = Vec::new();
-    for block in content {
-        if block.get("type").and_then(Value::as_str) != Some("toolCall") {
-            continue;
-        }
-        if let Some(found_path) = path_of(block) {
-            found.push(found_path);
-        }
+/// `get_history` returns durable `LaneRecord`s. A file tool call is recorded
+/// as `tool_started` with `toolName` and `effectiveArgs`.
+fn record_tool_start(record: &Value) -> Vec<(String, &'static str)> {
+    if record.get("type").and_then(Value::as_str) != Some("tool_started") {
+        return Vec::new();
     }
+    file_call(
+        record.get("toolName").and_then(Value::as_str),
+        record.get("effectiveArgs"),
+    )
+    .into_iter()
+    .collect()
+}
+
+/// Legacy/UI message shape: one message can carry several tool-call blocks.
+fn record_message_blocks(record: &Value) -> Vec<(String, &'static str)> {
+    let Some(content) = record.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    content
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("toolCall"))
+        .filter_map(path_of_message_block)
+        .collect()
+}
+
+fn path_of_message_block(block: &Value) -> Option<(String, &'static str)> {
+    file_call(
+        block.get("name").and_then(Value::as_str),
+        block.get("arguments"),
+    )
+}
+
+/// One history record can carry one `tool_started` record or several message
+/// tool-call blocks, so collect every file path it contains.
+fn record_files(record: &Value) -> Vec<(String, &'static str)> {
+    let mut found = record_tool_start(record);
+    found.extend(record_message_blocks(record));
     found
 }
 
-/// Aggregate chronological scan results, newest touch first.
-fn aggregate(scanned: usize, found: Vec<(String, &'static str)>) -> RelatedFilesPage {
-    // First-seen order alone is not touch order: a path read early and edited
-    // late would sort by its first appearance. Track the last touch index.
+/// Aggregate scan results, newest touch first.
+fn aggregate(scanned: usize, found: Vec<(u64, String, &'static str)>) -> RelatedFilesPage {
     let mut order: Vec<String> = Vec::new();
     let mut ops: HashMap<String, Vec<String>> = HashMap::new();
     let mut counts: HashMap<String, u64> = HashMap::new();
     let mut last_touch: HashMap<String, u64> = HashMap::new();
-    for (index, (path, operation)) in found.iter().enumerate() {
-        let path = path.clone();
-        let operation = *operation;
+    for (seq, path, operation) in found {
         if !counts.contains_key(&path) {
             order.push(path.clone());
             ops.insert(path.clone(), Vec::new());
@@ -111,7 +129,7 @@ fn aggregate(scanned: usize, found: Vec<(String, &'static str)>) -> RelatedFiles
             entry.push(operation.to_string());
         }
         *counts.get_mut(&path).unwrap() += 1;
-        last_touch.insert(path.clone(), index as u64);
+        last_touch.insert(path, seq);
     }
     let capped = order.len() > MAX_FILES;
     let mut kept = order;
@@ -167,13 +185,13 @@ pub async fn related_files(
             .get(session_id)
             .cloned()
             .ok_or_else(|| failure(ReplyKind::NotFound, "session not found"))?;
-        let mut found: Vec<(String, &'static str)> = Vec::new();
+        let mut found: Vec<(u64, String, &'static str)> = Vec::new();
         let mut scanned = 0usize;
-        let mut after_seq: Option<u64> = None;
+        let mut before_seq: Option<u64> = None;
         loop {
             let mut request = json!({ "type": "get_history", "limit": PAGE_LIMIT });
-            if let Some(seq) = after_seq {
-                request["afterSeq"] = json!(seq);
+            if let Some(seq) = before_seq {
+                request["beforeSeq"] = json!(seq);
             }
             request["id"] = json!(uuid::Uuid::new_v4().to_string());
             let response = session
@@ -194,17 +212,20 @@ pub async fn related_files(
                 .unwrap_or_default();
             scanned += records.len();
             for record in &records {
-                found.extend(record_files(record));
+                let seq = record.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                for (path, operation) in record_files(record) {
+                    found.push((seq, path, operation));
+                }
             }
             let has_more = data["hasMore"].as_bool().unwrap_or(false);
-            let last_seq = data.get("lastSeq").and_then(Value::as_u64);
+            let first_seq = data.get("firstSeq").and_then(Value::as_u64);
             if scanned >= MAX_RECORDS {
                 break;
             }
-            if !has_more || last_seq.is_none() {
+            if !has_more || first_seq.is_none() {
                 break;
             }
-            after_seq = last_seq;
+            before_seq = first_seq;
         }
         serde_json::to_value(aggregate(scanned, found))
             .map_err(|_| failure(ReplyKind::Internal, "cannot encode related files"))
