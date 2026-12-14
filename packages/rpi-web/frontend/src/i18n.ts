@@ -422,12 +422,6 @@ const messages = {
     timelineCollapse: "Collapse conversation timeline",
     timelineGoToMessage: "Go to message {index}: {preview}",
     timelineImageMessage: "Image message",
-    historyContextTitle: "Earlier messages",
-    historyContextScope:
-      "Read-only · 48 messages per window. The live conversation is unchanged.",
-    historyContextPagination: "Historical context pagination",
-    historyContextEarlier: "Earlier page",
-    historyContextLater: "Later page",
     historyContextRetry: "Retry",
     historyContextEmpty: "No messages in this window.",
     timelineSummaryScope:
@@ -929,11 +923,6 @@ const messages = {
     timelineCollapse: "收起对话时间线",
     timelineGoToMessage: "跳转到第 {index} 条消息：{preview}",
     timelineImageMessage: "图片消息",
-    historyContextTitle: "历史消息",
-    historyContextScope: "只读 · 每页 48 条消息，不改变实时对话。",
-    historyContextPagination: "历史上下文分页",
-    historyContextEarlier: "上一页",
-    historyContextLater: "下一页",
     historyContextRetry: "重试",
     historyContextEmpty: "此窗口没有消息。",
     timelineSummaryScope:

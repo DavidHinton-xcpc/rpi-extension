@@ -8053,23 +8053,6 @@ export default function App() {
                 <div className="message-list">
                   {historical.active && (
                     <div className="history-window-status">
-                      <nav aria-label={t("historyContextPagination")}>
-                        <button
-                          type="button"
-                          onClick={historical.earlier}
-                          disabled={historical.loading || !historical.hasMoreBefore}
-                        >
-                          {t("historyContextEarlier")}
-                        </button>
-                        <span>{t("historyContextTitle")}</span>
-                        <button
-                          type="button"
-                          onClick={historical.later}
-                          disabled={historical.loading || !historical.hasMoreAfter}
-                        >
-                          {t("historyContextLater")}
-                        </button>
-                      </nav>
                       {historical.loading && (
                         <p role="status">{t("loadingEarlierMessages")}</p>
                       )}
