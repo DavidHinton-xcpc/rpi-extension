@@ -1940,8 +1940,14 @@ details[open] > summary:before {
   min-height: 0;
   align-items: center;
   justify-content: center;
-  overflow: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.image-viewer-viewport:active {
+  cursor: grabbing;
 }
 .image-viewer-viewport img {
   display: block;
@@ -1951,14 +1957,8 @@ details[open] > summary:before {
   width: auto;
   height: auto;
   object-fit: contain;
-}
-.image-viewer-viewport[data-actual-size="true"] {
-  display: block;
-}
-.image-viewer-viewport[data-actual-size="true"] img {
-  max-width: none;
-  max-height: none;
-  margin: 0 auto;
+  transform-origin: center;
+  user-select: none;
 }
 
 /* Codex-style activity rows: quiet summaries, one toggle, indented details. */

@@ -4,6 +4,16 @@ import { X } from "lucide-react";
 import { translate, type Language } from "./i18n";
 import { ProjectImageContext, projectImageSource } from "./projectImages";
 
+type Transform = { x: number; y: number; scale: number };
+
+const IDENTITY: Transform = { x: 0, y: 0, scale: 1 };
+const MIN_SCALE = 0.5;
+const MAX_SCALE = 8;
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
 function ImageViewer({
   src,
   alt,
@@ -17,17 +27,53 @@ function ImageViewer({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const [actualSize, setActualSize] = useState(false);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [transform, setTransform] = useState<Transform>(IDENTITY);
+  const transformRef = useRef(transform);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{ distance: number; scale: number } | null>(null);
+  const dragging = useRef(false);
+  const reset = () => {
+    transformRef.current = IDENTITY;
+    setTransform(IDENTITY);
+  };
+  const updateTransform = (nextTransform: Transform) => {
+    const box = viewportRef.current?.getBoundingClientRect();
+    const limitX = box ? box.width / 2 : 0;
+    const limitY = box ? box.height / 2 : 0;
+    const bounded: Transform = {
+      ...nextTransform,
+      x: clamp(nextTransform.x, -limitX, limitX),
+      y: clamp(nextTransform.y, -limitY, limitY),
+    };
+    transformRef.current = bounded;
+    setTransform(bounded);
+  };
+
   useEffect(() => {
     const dialog = ref.current!;
     const previousFocus = document.activeElement;
     const overflow = document.body.style.overflow;
     dialog.showModal();
     document.body.style.overflow = "hidden";
+    // Wheel and touch gestures inside the viewer must never change the page.
+    const preventPageZoom = (event: WheelEvent) => {
+    // The wheel must zoom the viewer image, never the document itself. Firefox
+    // maps Ctrl+wheel to full-page zoom and does not honor a passive listener.
+    if (event.ctrlKey || event.metaKey || event.target !== event.currentTarget)
+      event.preventDefault();
+  };
+    document.addEventListener("wheel", preventPageZoom, { passive: false });
+    const preventGestureZoom = (event: Event) => event.preventDefault();
+    document.addEventListener("gesturestart", preventGestureZoom);
+    document.addEventListener("gesturechange", preventGestureZoom);
     closeButton.current?.focus({ preventScroll: true });
     return () => {
       dialog.close();
       document.body.style.overflow = overflow;
+      document.removeEventListener("wheel", preventPageZoom);
+      document.removeEventListener("gesturestart", preventGestureZoom);
+      document.removeEventListener("gesturechange", preventGestureZoom);
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
         previousFocus.focus({ preventScroll: true });
     };
@@ -68,15 +114,17 @@ function ImageViewer({
       <div className="image-viewer-content">
         <header className="image-viewer-toolbar">
           <h2>{alt || translate(language, "imageViewer")}</h2>
-          <button
-            type="button"
-            onClick={() => setActualSize((value) => !value)}
-          >
-            {translate(
-              language,
-              actualSize ? "imageFitToWindow" : "imageActualSize",
-            )}
-          </button>
+          {transform !== IDENTITY && (
+            <button
+              type="button"
+              onClick={(event) => {
+                reset();
+                event.currentTarget.blur();
+              }}
+            >
+              {translate(language, "imageReset")}
+            </button>
+          )}
           <button
             ref={closeButton}
             type="button"
@@ -88,8 +136,100 @@ function ImageViewer({
             <X size={20} />
           </button>
         </header>
-        <div className="image-viewer-viewport" data-actual-size={actualSize}>
-          <img src={src} alt={alt} />
+        <div
+          ref={viewportRef}
+          className="image-viewer-viewport"
+          data-modifiable={transform !== IDENTITY}
+          onWheel={(event) => {
+            event.preventDefault();
+            const current = transformRef.current;
+            const nextScale = clamp(
+              current.scale * Math.exp(-event.deltaY / 300),
+              MIN_SCALE,
+              MAX_SCALE,
+            );
+            if (nextScale === current.scale) return;
+            const box = event.currentTarget.getBoundingClientRect();
+            const originX = event.clientX - box.left - box.width / 2;
+            const originY = event.clientY - box.top - box.height / 2;
+            const ratio = nextScale / current.scale;
+            updateTransform({
+              scale: nextScale,
+              x: originX - (originX - current.x) * ratio,
+              y: originY - (originY - current.y) * ratio,
+            });
+          }}
+          onPointerDown={(event) => {
+            event.currentTarget.setPointerCapture(event.pointerId);
+            pointers.current.set(event.pointerId, {
+              x: event.clientX,
+              y: event.clientY,
+            });
+            gesture.current = null;
+          }}
+          onPointerMove={(event) => {
+            const points = pointers.current;
+            const previous = points.get(event.pointerId);
+            if (!previous) return;
+            const next = { x: event.clientX, y: event.clientY };
+            points.set(event.pointerId, next);
+            if (points.size === 1) dragging.current = true;
+            if (points.size >= 2) {
+              const [first, second] = [...points.values()];
+              const distance = Math.hypot(
+                second.x - first.x,
+                second.y - first.y,
+              );
+              if (!gesture.current) {
+                gesture.current = {
+                  distance,
+                  scale: transformRef.current.scale,
+                };
+                return;
+              }
+              const current = transformRef.current;
+              const nextScale = clamp(
+                (gesture.current.scale * distance) / gesture.current.distance,
+                MIN_SCALE,
+                MAX_SCALE,
+              );
+              updateTransform({ ...current, scale: nextScale });
+              return;
+            }
+            const current = transformRef.current;
+            if (current === IDENTITY) return;
+            updateTransform({
+              ...current,
+              x: current.x + (next.x - previous.x),
+              y: current.y + (next.y - previous.y),
+            });
+          }}
+          onPointerUp={(event) => {
+            dragging.current = false;
+            const points = pointers.current;
+            points.delete(event.pointerId);
+            if (event.currentTarget.hasPointerCapture(event.pointerId))
+              event.currentTarget.releasePointerCapture(event.pointerId);
+            gesture.current = null;
+          }}
+          onPointerCancel={(event) => {
+            dragging.current = false;
+            pointers.current.delete(event.pointerId);
+            gesture.current = null;
+          }}
+        >
+          <img
+            src={src}
+            alt={alt}
+            draggable={false}
+            style={{
+              transform: `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scale})`,
+            }}
+            onPointerDown={(event) => {
+              if (!dragging.current && event.pointerType === "mouse")
+                event.preventDefault();
+            }}
+          />
         </div>
       </div>
     </dialog>,
