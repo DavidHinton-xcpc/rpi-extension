@@ -2,9 +2,14 @@
 
 ## [Unreleased]
 
+## [0.2.1-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.0...rpi-web-v0.2.1-preview) - 2026-12-14
+
 ### Fixed
 
-- *(web)* give the mobile chat search input explicit font, line and box metrics so Android Chrome no longer paints a 1-2px light strip under the caret and typed text
+- *(web)* keep historical context contiguous by extending the transcript with a bounded sliding window anchored at the selected message ([#486](https://github.com/pi-rust/rpi-extension/pull/486))
+- *(web)* clear touch tap residue on mobile rows by blurring touched controls after WebView focus and restricting pressed styles to hover devices ([#484](https://github.com/pi-rust/rpi-extension/pull/484))
+- *(web)* give the mobile chat search input explicit font, line and box metrics so Android Chrome no longer paints a 1-2px light strip under the caret and typed text ([#483](https://github.com/pi-rust/rpi-extension/pull/483))
+- *(extcore)* list related files from durable `tool_started` history records and page backwards ([#481](https://github.com/pi-rust/rpi-extension/pull/481))
 
 ## [0.2.0](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.132...rpi-web-v0.2.0) - 2026-12-14
 
