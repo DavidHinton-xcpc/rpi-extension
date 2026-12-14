@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.132...rpi-web-v0.2.0) - 2026-12-14
+
+### Changed
+
+- Show upload progress around the attachment icon without moving the draft.
+- Count extension calls by category in grouped tool messages.
+
 ## [0.1.132](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.127...rpi-web-v0.1.132) - 2026-12-13
 
 ### Added

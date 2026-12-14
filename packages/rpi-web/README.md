@@ -549,6 +549,10 @@ rpi-web --project /work/project-a --add-project /work/project-b --add-project /w
 
 Sessions are grouped by project. New sessions use the selected project as the tools' working directory; forks and clones retain their source project. Session menus support rename, tags, pin, archive, and restore. Archiving retains history and does not cancel a running task. Sidebar search filters project names, session titles, tags, and ids; tag and status selectors provide narrower views.
 
+When tool messages are grouped, the summary counts calls by extension category.
+Expand the group to see the individual calls and their results. During file
+uploads, the ring around the attachment icon shows progress for the current file.
+
 ### Composer footer and runtime details
 
 Expand **Settings → Footer readouts / 底部指标显示** to choose which metrics

@@ -28,11 +28,12 @@ crates.io 发布并创建各包标签，入口是
 
 提交前请准备：
 
-1. 在仓库根目录添加 `rpi-extension.json`，包含 `name`、`version`、
-   `type: "extension"`、`targets`，以及完整的安装命令，例如
-   `rpi install rpi-your-extension --github OWNER/REPO`。
-2. 提供可安装的扩展：Cargo 源码构建需产出 `cdylib`，也可在 GitHub Releases 中提供
-   分平台预编译动态库（推荐）。Release 标签采用 `<name>-v<version>` 格式。
+1. 在默认分支的仓库根目录添加 `rpi-extension.json`，填写 `name`、
+   `description`（中文简介）、`descriptionEn`（英文简介）、`version` 和 `type: "extension"`。安装命令由目录生成；`nameEn` 可选，仅用于覆盖英文显示名。
+2. 发布 `<name>-v<version>` GitHub Release，上传分平台归档和独立的 `rpi-extension.json`
+   安装清单，再运行 `rpi install rpi-your-extension --github OWNER/REPO` 验证（默认安装最新稳定版）。
+   只发布源码时，在收录清单填写 `build: "source"`，根目录提供对应的 Cargo `cdylib` crate，
+   并用 `rpi install --path .` 验证。
 3. 为 GitHub 仓库添加 `rpi-extension` topic，供目录发现任务识别。社区仓库会进入
    人工审核队列；免审和“官方”标记仅适用于官方仓库。
 4. 配置跨平台格式检查、测试、Clippy 与真实宿主安装冒烟 CI，并在干净环境中验证
@@ -286,7 +287,6 @@ rpi --extensions-dir "$HOME/.rpi/agent/extensions"
 
 ```powershell
 rpi install rpi-todo --github pi-rust/rpi-extension
-rpi install rpi-todo --github pi-rust/rpi-extension --version 0.3.4
 ```
 
 从本仓库安装 GitHub 预编译包时，使用 `--github` 指定来源。

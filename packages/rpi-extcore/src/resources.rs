@@ -314,7 +314,8 @@ impl ResourceObservation {
             body,
         })
     }
-    pub(crate) fn verify(&self, id: &str, selection: &ResourceSelection) -> ResourceResult<()> {
+    /// Check that a caller-owned native session loaded the requested declaration.
+    pub fn verify(&self, id: &str, selection: &ResourceSelection) -> ResourceResult<()> {
         let mut actual: ResourceSelection = serde_json::from_value(self.body["selection"].clone())
             .map_err(|_| ResourceError::unavailable("invalid observed declaration"))?;
         let mut expected = selection.clone();

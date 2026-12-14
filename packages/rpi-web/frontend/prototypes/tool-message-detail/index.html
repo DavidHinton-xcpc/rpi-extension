@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>工具消息原型 · RPI Web</title>
+    <link rel="stylesheet" href="./preview.css" />
+    <script type="module" src="./preview.js"></script>
+  </head>
+  <body>
+    <div class="workspace tool-message-preview">
+      <aside class="sidebar preview-sidebar" aria-label="示例导航">
+        <div class="sidebar-brand">
+          <img
+            class="rpi-logo"
+            width="25"
+            height="25"
+            alt=""
+            src="../../src/assets/rpi-logo.png"
+          />
+          <span>RPI Web</span>
+        </div>
+        <nav class="navigation" aria-label="示例会话">
+          <a href="#conversation" class="session-row active">
+            <span class="icon" data-icon="chat" aria-hidden="true"></span
+            ><strong>会话示例</strong>
+          </a>
+          <a href="#library" class="session-row">
+            <span class="icon" data-icon="grid" aria-hidden="true"></span
+            ><strong>更多工具</strong>
+          </a>
+        </nav>
+      </aside>
+      <div class="preview-main">
+        <header class="toolbar">
+          <div class="toolbar-left breadcrumb">
+            <span class="breadcrumb-project">原型</span
+            ><span aria-hidden="true">·</span>
+            <h1>工具消息</h1>
+          </div>
+          <div class="toolbar-actions">
+            <div
+              class="segments"
+              role="group"
+              aria-label="命令状态预览"
+              title="切换示例命令状态"
+            >
+              <button type="button" data-phase="done" aria-pressed="true">
+                完成
+              </button>
+              <button type="button" data-phase="running" aria-pressed="false">
+                运行中
+              </button>
+              <button type="button" data-phase="error" aria-pressed="false">
+                失败
+              </button>
+            </div>
+            <button class="mode" id="theme" type="button" aria-pressed="false">
+              <span class="icon" data-icon="moon" aria-hidden="true"></span
+              ><span id="theme-label">深色</span>
+            </button>
+          </div>
+        </header>
+        <main class="transcript" id="preview-transcript">
+          <div class="preview-thread">
+            <section id="conversation" aria-label="会话示例">
+              <div class="message user">
+                <div class="message-body plain-message">
+                  打开旧会话时，消息会先消失一截再补回来。帮我修一下，顺便验证手机端。
+                </div>
+              </div>
+              <p class="assistant-intro prose">
+                我会检查实时快照怎样接上已显示的历史，再验证 390 px 下的表现。
+              </p>
+              <div
+                id="thread-tools"
+                class="tool-list"
+                aria-label="本轮工具调用"
+              ></div>
+            </section>
+            <section
+              id="library"
+              class="library"
+              aria-labelledby="library-title"
+            >
+              <h2 id="library-title">更多工具</h2>
+              <div id="library-tools" class="tool-list"></div>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+    <p class="sr-only" id="status" role="status"></p>
+  </body>
+</html>
