@@ -246,9 +246,8 @@ class Terminal:
     def verify_current_model(self, model, *, shortcut=False):
         # A model switch may repaint only a few cells in the footer. Reopen
         # the model picker and assert its authoritative current selection.
-        offset = len(self.output)
         self.send(b"\x0c" if shortcut else b"/model\r")
-        self.wait_for(f"fixture/{model} (current)".encode(), offset=offset, timeout=30)
+        self.wait_screen(f"fixture/{model} (current)")
         self.send(b"\x03")
 
     def quit(self):
@@ -296,6 +295,8 @@ def configure(root, port, version):
         "HOME": str(root / "home"), "PATH": os.environ.get("PATH", os.defpath),
         "RPI_CODING_AGENT_DIR": str(root / "agent"), "TERM": "xterm-256color",
         "LANG": "en_US.UTF-8", "RPI_KITTY_KEYBOARD": "0", "RPI_PROGRAM_STATUS": "1",
+        # Live release notices would change the older host's welcome screen.
+        "RPI_DISABLE_UPDATE_CHECK": "1",
         "NO_PROXY": "127.0.0.1", "NO_COLOR": "1",
     }
 
@@ -729,6 +730,7 @@ def verify_prompt_recall(host, tui, root, env, server):
         terminal.send(b"/m alternate-mod\r")
         terminal.wait_for(b"fixture/alternate-model")
         terminal.send(b"\r")
+        terminal.wait_screen("Model set to fixture/alternate-model")
         terminal.verify_current_model("alternate-model", shortcut=True)
         terminal.send(b"/think\r")
         terminal.wait_for(b"Off ")
@@ -1098,7 +1100,7 @@ def verify_tool_picker_preserves_last_tool(host, tui, root, env, server):
         terminal.quit()
 
 
-def verify_loaded_resources(host, tui, root, env, server):
+def verify_loaded_resources(host, tui, root, env, server, version):
     skill_dir = root / "agent/skills/context-check"
     skill_dir.mkdir(parents=True)
     template_dir = root / "agent/prompts"
@@ -1115,6 +1117,8 @@ def verify_loaded_resources(host, tui, root, env, server):
     server.finish_response.set()
     command = [tui, "--rpi", host, "--registry", root / "resources-index.json"]
     with Terminal(command, root / "project", env) as terminal:
+        # Keep the version heading on screen even for longer release notes.
+        terminal.resize(80, 132)
         terminal.wait_for(b"(fixture) parity-model", timeout=60)
         terminal.send(b"/version\r")
         terminal.wait_for(b"rpi-cli v", timeout=30)
@@ -1123,7 +1127,9 @@ def verify_loaded_resources(host, tui, root, env, server):
         terminal.wait_screen("Queue a follow-up")
         offset = len(terminal.output)
         terminal.send(b"/changelog\r")
-        terminal.wait_for(b"the parsed prefix", offset=offset, timeout=30)
+        # The default view only includes the running host's latest release.
+        terminal.wait_for(b"Recent Changes", offset=offset, timeout=30)
+        terminal.wait_screen(version, after="Recent Changes")
 
         def expect_theme(theme):
             # Terminal diffs can reuse the "Theme set to" prefix. Check the
@@ -1980,7 +1986,7 @@ def main():
                     print("PASS native shell, persisted terminal display, copy and model context", flush=True)
                     verify_editor_and_provider_management(host, tui, root, env, server)
                     print("PASS external editor terminal handoff and masked provider management", flush=True)
-                    verify_loaded_resources(host, tui, root, env, server)
+                    verify_loaded_resources(host, tui, root, env, server, version)
                     print("PASS loaded skill and quoted template invocation through native prompts", flush=True)
                     verify_control_options(host, tui, root, env, server)
                     verify_tool_picker_preserves_last_tool(host, tui, root, env, server)

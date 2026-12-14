@@ -3079,8 +3079,8 @@ dependencies = [
 
 [[package]]
 name = "rpi-durable"
-version = "1.1.1"
-source = "git+https://github.com/bigfish1913/pi-rust.git?rev=fc07ab946990d31f18df76b44db71320233b1d20#fc07ab946990d31f18df76b44db71320233b1d20"
+version = "1.2.1"
+source = "git+https://github.com/bigfish1913/pi-rust.git?rev=95dc200cea3036c89ac900e168b00b4b071d308f#95dc200cea3036c89ac900e168b00b4b071d308f"
 dependencies = [
  "fs2",
  "serde",
@@ -3529,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-tui"
-version = "0.24.1"
+version = "0.24.2"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3541,7 +3541,7 @@ dependencies = [
  "rpi-durable",
  "rpi-extcore",
  "rpi-plugin-sdk",
- "rpi-tui 1.1.1",
+ "rpi-tui 1.2.1",
  "semver",
  "serde",
  "serde_json",
@@ -3552,8 +3552,8 @@ dependencies = [
 
 [[package]]
 name = "rpi-tui"
-version = "1.1.1"
-source = "git+https://github.com/bigfish1913/pi-rust.git?rev=fc07ab946990d31f18df76b44db71320233b1d20#fc07ab946990d31f18df76b44db71320233b1d20"
+version = "1.2.1"
+source = "git+https://github.com/bigfish1913/pi-rust.git?rev=95dc200cea3036c89ac900e168b00b4b071d308f#95dc200cea3036c89ac900e168b00b4b071d308f"
 dependencies = [
  "base64 0.22.1",
  "crossterm",

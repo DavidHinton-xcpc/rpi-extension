@@ -70,7 +70,7 @@ def check_escape(terminal, server, case, png):
         assert urls == ["data:image/png;base64," + base64.b64encode(png).decode()], urls
 
 
-def check(command, server, version, root, rpi, pi, enabled, escape):
+def check(command, server, version, root, rpi, pi, enabled, escape, *, console_reply=False):
     env = configure(root, server.server_port, version)
     env.pop("RPI_PROGRAM_STATUS")
     if rpi is not None:
@@ -89,8 +89,14 @@ def check(command, server, version, root, rpi, pi, enabled, escape):
     with Terminal([*command, "--no-session"], root / "project", env) as terminal:
         if rpi == "auto":
             terminal.wait_for(QUERY, visible=False)
-            time.sleep(.38)  # A slow client can reply after the original 150 ms window.
-            terminal.send(b"\x1b]7501;?:states=idle,working,done\x1b\\")
+            if console_reply:
+                # Replay a console that lost both ESC bytes and paused mid-reply.
+                terminal.send(b"]7501;?:states=idle,working,")
+                time.sleep(.25)
+                terminal.send(b"done,blocked,error:kinds=permission,question,auth\\")
+            else:
+                time.sleep(.38)  # A slow client can reply after the original 150 ms window.
+                terminal.send(b"\x1b]7501;?:states=idle,working,done\x1b\\")
         terminal.wait_for(b"(fixture) parity-model")
         terminal.send(b"probe\r")
         terminal.wait_screen("Received input [probe]")
@@ -137,6 +143,11 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             for label, command in frontends.items():
+                if label != "native":  # Older compatibility hosts have their own filter.
+                    with tempfile.TemporaryDirectory() as path:
+                        check(command, server, version, Path(path).resolve(),
+                              "auto", None, True, None, console_reply=True)
+                    print("PASS", label, "split console reply without ESC bytes")
                 for case in cases:
                     with tempfile.TemporaryDirectory() as path:
                         check(command, server, version, Path(path).resolve(), *case)

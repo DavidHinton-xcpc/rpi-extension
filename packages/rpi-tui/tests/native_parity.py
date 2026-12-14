@@ -104,7 +104,9 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
         if name == "reply":
             # The host publishes the completed reply before swapping the
             # page. Wait for the temporary /usage and /tree notices to retire.
-            ready = (ready and "↑10 ↓5" in lines[-1] and "Working" not in lines[-5]
+            # The streamed and committed copies can overlap during repaint.
+            ready = (ready and sum(marker in row for row in lines) == 1
+                     and "↑10 ↓5" in lines[-1] and "Working" not in lines[-5]
                      and not any("cache hit ratio" in line or "no entries to navigate" in line
                                  for line in lines))
         if name.endswith((" startup turns", " manual", " fork reply", " tasks")):
@@ -114,6 +116,12 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             ready = (ready and "↑10 ↓5" in lines[-1]
                      and not any("Usage: /import" in row or "Unknown export format" in row
                                  for row in lines))
+        # Notices can paint before the corresponding dock update.
+        if name == "--mini refuse switch":
+            ready = ready and "Resume session" not in lines
+        if name in ("disable images", "restore images"):
+            value = "false" if name == "disable images" else "true"
+            ready = ready and any(re.match(rf"^→ Show images\s+{value}\b", row) for row in lines)
         if name == "durable continued page":
             ready = sum("Scanned raw records:" in line for line in lines) == 2
         if name in ("--mini export", "--mini import"):
