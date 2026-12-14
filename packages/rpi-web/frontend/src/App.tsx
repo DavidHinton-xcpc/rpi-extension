@@ -1605,10 +1605,15 @@ export default function App() {
     !historical.active && bufferedAssistant?.binding === streamBinding
       ? bufferedAssistant
       : null;
+  // Keep the active flag while the first bounded page is loading: the rows
+  // arrive asynchronously, but navigation must not fall back to the live tail.
+  const hasHistoricalContext = historical.active;
   const hasTranscriptRows = Boolean(
-    rows.length || visibleBufferedAssistant?.rows.length,
+    rows.length ||
+      hasHistoricalContext ||
+      visibleBufferedAssistant?.rows.length,
   );
-  const transcriptRows = historical.active ? historical.rows : rows;
+  const transcriptRows = hasHistoricalContext ? historical.rows : rows;
   const displayedRows = useMemo(
     () => groupConsecutiveGoalWaits(transcriptRows),
     [transcriptRows],
@@ -1887,10 +1892,8 @@ export default function App() {
   useLayoutEffect(() => {
     const node = transcriptRef.current;
     if (!node || !historical.page) return;
-    const anchorId =
-      historical.cursor && "anchorId" in historical.cursor
-        ? historical.cursor.anchorId
-        : null;
+    const cursor = historical.cursor;
+    const anchorId = cursor && "anchorId" in cursor ? cursor.anchorId : null;
     const row = historical.rows.find((row) => row.entryId === anchorId);
     const target =
       row &&
@@ -1899,16 +1902,51 @@ export default function App() {
       ).find((element) => element.dataset.transcriptRow === row.id);
     followingRef.current = false;
     setFollowing(false);
-    node.scrollTop = target
-      ? node.scrollTop +
+    if (target) {
+      node.scrollTop +=
         target.getBoundingClientRect().top -
         node.getBoundingClientRect().top -
-        12
-      : historical.cursor && "beforeId" in historical.cursor
-        ? node.scrollHeight
-        : 0;
+        12;
+    } else if (cursor && "beforeId" in cursor) {
+      const previous = historical.rows.find(
+        (candidate) => candidate.entryId === cursor.beforeId,
+      );
+      const previousTarget =
+        previous &&
+        Array.from(
+          node.querySelectorAll<HTMLElement>("[data-transcript-row]"),
+        ).find((element) => element.dataset.transcriptRow === previous.id);
+      if (previousTarget) {
+        node.scrollTop +=
+          previousTarget.getBoundingClientRect().top -
+          node.getBoundingClientRect().top -
+          12;
+      } else {
+        node.scrollTop = 0;
+      }
+    } else if (cursor && "afterId" in cursor) {
+      const next = historical.rows.find(
+        (candidate) => candidate.entryId === cursor.afterId,
+      );
+      const nextTarget =
+        next &&
+        Array.from(
+          node.querySelectorAll<HTMLElement>("[data-transcript-row]"),
+        ).find((element) => element.dataset.transcriptRow === next.id);
+      if (nextTarget) {
+        node.scrollTop =
+          nextTarget.getBoundingClientRect().top -
+          node.getBoundingClientRect().top -
+          12 +
+          node.scrollTop;
+      } else {
+        node.scrollTop = node.scrollHeight;
+      }
+    } else {
+      node.scrollTop = 0;
+    }
     rememberTranscriptPosition();
-  }, [historical.page, historical.rows, rememberTranscriptPosition]);
+  }, [historical.page, historical.rows, historical.cursor, rememberTranscriptPosition]);
   const [mutationPending, setMutationPending] = useState(false);
   const [forkPending, setForkPending] = useState(false);
   const forkInFlight = useRef(false);
@@ -5627,7 +5665,10 @@ export default function App() {
       autoEarlierCursor.current = cursor;
       setLoadingEarlier(true);
       try {
-        const query = { beforeId: firstId, limit: 48 };
+        const query = {
+          beforeId: historical.nextBeforeId || firstId,
+          limit: 48,
+        };
         const page = desktopAttached
           ? await api.messageWindow(
               sessionId,
@@ -5690,6 +5731,7 @@ export default function App() {
       desktopAttached,
       leafId,
       historical.active,
+      historical.nextBeforeId,
       loadingSession,
       mutationPending,
       supported,
@@ -7976,6 +8018,18 @@ export default function App() {
                     followingRef.current = false;
                     setFollowing(false);
                     rememberTranscriptPosition();
+                    if (
+                      !historical.loading &&
+                      historical.hasMoreBefore &&
+                      node.scrollTop <= 24
+                    )
+                      historical.earlier();
+                    else if (
+                      !historical.loading &&
+                      historical.hasMoreAfter &&
+                      node.scrollHeight - node.scrollTop - node.clientHeight <= 24
+                    )
+                      historical.later();
                     return;
                   }
                   const nearBottom =
@@ -8003,11 +8057,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={historical.earlier}
-                          disabled={
-                            historical.loading ||
-                            !historical.page?.hasMoreBefore ||
-                            !historical.page.nextBeforeId
-                          }
+                          disabled={historical.loading || !historical.hasMoreBefore}
                         >
                           {t("historyContextEarlier")}
                         </button>
@@ -8015,11 +8065,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={historical.later}
-                          disabled={
-                            historical.loading ||
-                            !historical.page?.hasMoreAfter ||
-                            !historical.page.nextAfterId
-                          }
+                          disabled={historical.loading || !historical.hasMoreAfter}
                         >
                           {t("historyContextLater")}
                         </button>
