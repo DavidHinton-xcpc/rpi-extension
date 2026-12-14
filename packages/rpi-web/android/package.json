@@ -1,6 +1,6 @@
 {
   "name": "rpi-web-android-checks",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "Optional emulator/CDP smoke tests; not bundled into the APK",
   "scripts": {
