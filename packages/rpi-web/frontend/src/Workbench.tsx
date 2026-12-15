@@ -23,6 +23,7 @@ import {
 } from "./api";
 import { projectFileLink, type ProjectFileLink } from "./messageLinks";
 import type { Language } from "./i18n";
+import { attachmentName } from "./attachments";
 import { isMarkdownPath } from "./projectBase";
 import { isRichPreviewPath } from "./projectFileKind";
 
@@ -313,10 +314,27 @@ export function Workbench({
       )
     );
   }
+  function relatedRows(files: RelatedFile[]) {
+    const rows = new Map<
+      string,
+      { link: ProjectFileLink; path: string; name: string }
+    >();
+    for (const file of files) {
+      const link = projectFileLink(file.path, project);
+      if (!link || link.root || rows.has(link.path)) continue;
+      rows.set(link.path, {
+        link,
+        path: file.path,
+        name: attachmentName(link.path),
+      });
+    }
+    return [...rows.values()];
+  }
+  const relatedLinks = relatedRows(related);
   /**
-   * Related files use the same row as the Files and Changes tabs: the full
-   * path opens a project-contained preview, while paths outside the project
-   * stay non-openable because the server download boundary refuses them.
+   * Related files are stable shortcuts to the files a session touched. Hidden
+   * or outside paths cannot be previewed by the server, so they are omitted;
+   * every visible row behaves exactly like a Files-tab file row.
    */
   const relatedPanel = (
     <>
@@ -337,37 +355,39 @@ export function Workbench({
             <p className="workbench-error" role="alert">
               {relatedError}
             </p>
-          ) : related.length === 0 ? (
+          ) : relatedLinks.length === 0 ? (
             <p className="workbench-empty">
               {zh
-                ? "此会话还没有读写文件记录"
-                : "This session has no file reads or writes yet"}
+                ? "此会话还没有可预览的文件记录"
+                : "This session has no previewable file records yet"}
             </p>
           ) : (
             <>
-              {related.map((file) => {
-                const link = projectFileLink(file.path, project);
-                return (
-                  <div
-                    key={file.path}
-                    className={`workspace-file-row ${active?.mode === "file" && active.path === link?.path ? "selected" : ""}`}
+              {relatedLinks.map(({ link, path, name }) => (
+                <div
+                  key={link.path}
+                  className={`workspace-file-row ${active?.mode === "file" && active.path === link.path ? "selected" : ""}`}
+                  title={path}
+                >
+                  <button
+                    type="button"
+                    className="workspace-file-open"
+                    onClick={() =>
+                      isRichPreviewPath(link.path)
+                        ? onPreview?.(link)
+                        : open({
+                            path: link.path,
+                            mode: "file",
+                            staged: false,
+                          })
+                    }
+                    title={path}
                   >
-                    <button
-                      type="button"
-                      className="workspace-file-open"
-                      disabled={!link}
-                      onClick={() => {
-                        if (!link) return;
-                        onPreview?.(link);
-                      }}
-                      title={file.path}
-                    >
-                      <FileCode2 size={14} />
-                      <span>{file.path}</span>
-                    </button>
-                  </div>
-                );
-              })}
+                    <FileCode2 size={14} />
+                    <span>{name}</span>
+                  </button>
+                </div>
+              ))}
               {relatedTruncated && (
                 <p className="workbench-empty">
                   {zh
@@ -421,8 +441,8 @@ export function Workbench({
           >
             <FileCode2 size={14} />
             {zh ? "相关文件" : "Related"}
-            {related.length > 0 && (
-              <span className="count">{related.length}</span>
+            {relatedLinks.length > 0 && (
+              <span className="count">{relatedLinks.length}</span>
             )}
           </button>
         </div>

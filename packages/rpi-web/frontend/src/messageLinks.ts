@@ -85,7 +85,12 @@ export function projectFileLink(
   const components = parts.filter((part) => part && part !== ".");
   // The server refuses these outright, so do not advertise a preview button
   // that can only fail. The text still renders as plain code.
-  if (components.some(hiddenProjectComponent)) return null;
+  if (
+    components.some((name, index) =>
+      hiddenProjectComponent(name, index, components),
+    )
+  )
+    return null;
   path = components.join("/");
   if (!path || source.endsWith("/")) return null;
   return root ? { path, root, line, endLine } : { path, line, endLine };

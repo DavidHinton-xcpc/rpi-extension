@@ -5,6 +5,7 @@
 ### Changed
 
 - *(web)* keep file rows clean and use a single icon-only download action in the active file toolbar and file preview
+- *(web)* make related-file rows behave like project file rows with basename labels and shared preview/download actions
 
 ### Fixed
 

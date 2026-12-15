@@ -3,8 +3,8 @@
  * rejects before and after canonicalisation. The file and image endpoints
  * answer `403 path is outside the browsable project` for them, so the client
  * must not advertise a preview that can only fail. `.rpi` deliberately holds
- * session transcripts and uploads; keep both sides aligned instead of relaxing
- * the server boundary.
+ * session transcripts; its `uploads/<uuid>-…` files are the one controlled
+ * exception that the read-only file endpoints may preview.
  */
 const HIDDEN_COMPONENTS = new Set([
   ".git",
@@ -14,8 +14,24 @@ const HIDDEN_COMPONENTS = new Set([
   ".deploy",
 ]);
 
-export function hiddenProjectComponent(name: string): boolean {
+const UUID_UPLOAD =
+  /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}-.+$/i;
+
+export function hiddenProjectComponent(
+  name: string,
+  index = 0,
+  components: readonly string[] = [],
+): boolean {
   const lower = name.toLowerCase();
+  if (lower === ".rpi")
+    return !(
+      index === 0 &&
+      components[1]?.toLowerCase() === "uploads" &&
+      components.length === 3 &&
+      UUID_UPLOAD.test(components[2] ?? "")
+    );
+  if (lower === "uploads")
+    return !(index === 1 && components[0]?.toLowerCase() === ".rpi");
   return HIDDEN_COMPONENTS.has(lower) || lower.startsWith(".env");
 }
 

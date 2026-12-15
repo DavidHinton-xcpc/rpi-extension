@@ -66,6 +66,27 @@ fn hidden(name: &str) -> bool {
     ) || name.to_ascii_lowercase().starts_with(".env")
 }
 
+/// Whether a relative path names one of the browser's own uploads.
+///
+/// `.rpi` still hides session transcripts and every other metadata file; only
+/// the upload directory is presentation-safe. Upload names are generated as
+/// `<uuid>-<original name>`, so this also rejects traversal and hidden names.
+fn is_upload_path(path: &Path) -> bool {
+    let components = path.components().collect::<Vec<_>>();
+    let Some((first, rest)) = components.split_first() else {
+        return false;
+    };
+    matches!(first, Component::Normal(name) if name.eq_ignore_ascii_case(".rpi"))
+        && matches!(rest.first(), Some(Component::Normal(name)) if name.eq_ignore_ascii_case("uploads"))
+        && matches!(rest.get(1), Some(Component::Normal(name)) if {
+            let name = name.to_string_lossy();
+            name.as_bytes().get(36) == Some(&b'-')
+                && name.get(..36).is_some_and(|prefix| uuid::Uuid::parse_str(prefix).is_ok())
+                && name.get(37..).is_some_and(|suffix| !suffix.is_empty())
+        })
+        && rest.len() == 2
+}
+
 /// Check components before resolving, then check the canonical target/ancestor.
 /// The ancestor check also covers deleted and untracked paths used by Git diff.
 fn resolve(root: &Path, relative: &str) -> Result<PathBuf, (ReplyKind, Value)> {
@@ -73,9 +94,11 @@ fn resolve(root: &Path, relative: &str) -> Result<PathBuf, (ReplyKind, Value)> {
         return Err(failure(ReplyKind::InvalidInput, "invalid project path"));
     }
     let path = Path::new(relative);
-    for part in path.components() {
+    let upload = is_upload_path(path);
+    for (index, part) in path.components().enumerate() {
         match part {
-            Component::Normal(name) if !hidden(&name.to_string_lossy()) => {}
+            Component::Normal(name)
+                if !hidden(&name.to_string_lossy()) || (upload && index < 3) => {}
             _ => {
                 return Err(failure(
                     ReplyKind::AccessDenied,
@@ -93,7 +116,8 @@ fn resolve(root: &Path, relative: &str) -> Result<PathBuf, (ReplyKind, Value)> {
                     return Err(failure(ReplyKind::AccessDenied, "path leaves the project"));
                 }
                 let inside = actual.strip_prefix(root).unwrap();
-                if inside.components().any(|part| matches!(part, Component::Normal(name) if hidden(&name.to_string_lossy()))) {
+                let inside_upload = is_upload_path(inside);
+                if inside.components().enumerate().any(|(index, part)| matches!(part, Component::Normal(name) if hidden(&name.to_string_lossy()) && !(inside_upload && index < 3))) {
                     return Err(failure(ReplyKind::AccessDenied, "path is outside the browsable project"));
                 }
                 // Use the checked canonical ancestor, rather than following the alias again.
@@ -1341,6 +1365,50 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn upload_paths_are_the_only_browsable_metadata_path() {
+        for path in [
+            ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-screenshot.jpg",
+            ".rpi/uploads/00000000-0000-4000-8000-000000000000-note.txt",
+        ] {
+            assert!(is_upload_path(Path::new(path)), "{path}");
+        }
+        for path in [
+            ".rpi/sessions/session-1.jsonl",
+            ".rpi/uploads/a.md",
+            ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3",
+            ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-extra/nested.jpg",
+            "src/.rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-a.txt",
+        ] {
+            assert!(!is_upload_path(Path::new(path)), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_files_can_be_previewed_without_exposing_other_metadata() {
+        let root = fixture();
+        let p = Project::new(&root).unwrap();
+        let upload = "b2778cc0-913a-4ff9-972c-b9290975bfb3-screenshot.txt";
+        std::fs::create_dir_all(root.join(".rpi/uploads")).unwrap();
+        std::fs::create_dir_all(root.join(".rpi/sessions")).unwrap();
+        std::fs::write(root.join(".rpi/uploads").join(upload), "upload body\n").unwrap();
+        std::fs::write(root.join(".rpi/sessions/session-1.jsonl"), "private\n").unwrap();
+        let uploaded = format!(".rpi/uploads/{upload}");
+        assert!(file(&p, &uploaded).await.unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("upload body"));
+        assert_eq!(
+            download_at(&p, "", &uploaded).await.unwrap().file_name,
+            upload,
+        );
+        assert!(file(&p, ".rpi/sessions/session-1.jsonl").await.is_err());
+        assert!(download_at(&p, "", ".rpi/sessions/session-1.jsonl")
+            .await
+            .is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn porcelain_keeps_rename_and_space_paths() {
         let files = parse_status(

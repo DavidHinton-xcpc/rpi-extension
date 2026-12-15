@@ -448,7 +448,18 @@ async function mockHost(
 const related = [
   { path: "src/main.rs", ops: ["read", "edit"], count: 2 },
   { path: "docs/report.md", ops: ["write"], count: 1 },
-  // Outside the browsable project: copy-only, never a preview or download.
+  // Browser uploads are the one safe `.rpi` exception and should behave like
+  // ordinary related files. Session metadata and outside paths stay hidden.
+  {
+    path: ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-screenshot.jpg",
+    ops: ["read"],
+    count: 1,
+  },
+  {
+    path: ".rpi/sessions/session-1.jsonl",
+    ops: ["read"],
+    count: 1,
+  },
   { path: "/home/user/Desktop/notes.txt", ops: ["read"], count: 1 },
 ];
 
@@ -473,29 +484,39 @@ test("related files list every touched path and previews project files", async (
   await page.getByRole("button", { name: "Toggle project files" }).click();
   await expect(page.getByRole("tab", { name: "Files" })).toBeVisible();
   await page.getByRole("tab", { name: "Related" }).click();
-  // Related rows use the same file-row control and display the project path.
+  // Related rows match the Files tab: a file icon, the basename, and a full
+  // path tooltip. Session metadata and outside paths are omitted because the
+  // server refuses to preview or download them.
   const panel = page.locator(".workbench-browser");
   const inside = panel.getByRole("button", {
-    name: "src/main.rs",
+    name: "main.rs",
     exact: true,
   });
   await expect(inside).toBeVisible();
+  await expect(inside).toHaveAttribute("title", "src/main.rs");
   await expect(
-    panel.getByRole("button", { name: "docs/report.md", exact: true }),
+    panel.getByRole("button", { name: "report.md", exact: true }),
   ).toBeVisible();
-  await expect(panel.locator(".related-file-op")).toHaveCount(0);
-  // An outside-project path stays non-interactive because the server would
-  // refuse a download for it.
-  const outside = panel.getByRole("button", {
-    name: "/home/user/Desktop/notes.txt",
+  const upload = panel.getByRole("button", {
+    name: "screenshot.jpg",
     exact: true,
   });
-  await expect(outside).toBeDisabled();
-  // A project-contained path opens the shared preview, with download.
-  await inside.click();
-  await expect(page.locator(".file-preview-path")).toContainText(
-    "/workspace/pi-rust/src/main.rs",
+  await expect(upload).toBeVisible();
+  await expect(upload).toHaveAttribute(
+    "title",
+    ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-screenshot.jpg",
   );
+  await expect(panel.locator(".related-file-op")).toHaveCount(0);
+  await expect(
+    panel.getByRole("button", { name: "session-1.jsonl", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    panel.getByRole("button", { name: "notes.txt", exact: true }),
+  ).toHaveCount(0);
+  // A project-contained path opens the same source preview as the Files tab.
+  await inside.click();
+  await expect(page.getByLabel("File contents")).toBeVisible();
+  await expect(page.locator(".source-heading")).toContainText("src/main.rs");
 });
 
 test("the workbench downloads only from the active file toolbar", async ({
@@ -545,7 +566,7 @@ test("the workbench downloads only from the active file toolbar", async ({
   await download.click();
   const file = await started;
   expect(file.suggestedFilename()).toBe("README.md");
-  // Changes and related rows no longer add redundant download actions.
+  // Changes rows stay clean; related rows expose only the basename.
   await workbench.getByRole("tab", { name: /Changes/ }).click();
   await expect(
     workbench
@@ -553,7 +574,10 @@ test("the workbench downloads only from the active file toolbar", async ({
       .getByRole("button", { name: /^Download / }),
   ).toHaveCount(0);
   await workbench.getByRole("tab", { name: "Related" }).click();
-  await expect(panel.getByRole("button", { name: /^Download / })).toHaveCount(
-    0,
-  );
+  await expect(
+    panel.getByRole("button", { name: "main.rs", exact: true }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: "src/main.rs", exact: true }),
+  ).toHaveCount(0);
 });
