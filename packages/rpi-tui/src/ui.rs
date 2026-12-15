@@ -1,6 +1,7 @@
 //! Terminal presentation and input. Native session state lives in extcore.
 
 mod ask;
+mod assistant;
 mod brand;
 mod command;
 mod completion;
@@ -44,6 +45,7 @@ use serde_json::Value;
 use crate::appearance::{resolve_theme, themes, Preferences, ThemeChoice};
 use crate::options_picker::PickerView;
 use crate::session_menu::SessionMenu;
+use assistant::AssistantRow;
 use images::{ImageBudget, StagedImages};
 use tools::{safe_excerpt, ToolRow};
 
@@ -197,7 +199,7 @@ pub struct Screen {
     clipboard: Mutex<Option<arboard::Clipboard>>,
     user_shell: Option<Arc<BashExecutionComponent>>,
     assistant: Option<usize>,
-    assistants: Vec<Arc<AssistantMessageComponent>>,
+    assistants: Vec<Arc<AssistantRow>>,
     tools: HashMap<String, ToolRow>,
     history_tools: Vec<Arc<rpi_tui::ToolExecutionComponent>>,
     state_cards: HashMap<&'static str, Arc<rpi_tui::ToolExecutionComponent>>,
@@ -1173,7 +1175,11 @@ impl Screen {
             if let Some(image) = child.as_any().downcast_ref::<rpi_tui::Image>() {
                 image.set_inline_visible(visible);
             }
-            if let Some(assistant) = child.as_any().downcast_ref::<AssistantMessageComponent>() {
+            if let Some(assistant) = child.as_any().downcast_ref::<AssistantRow>() {
+                assistant.set_show_images(visible);
+            } else if let Some(assistant) =
+                child.as_any().downcast_ref::<AssistantMessageComponent>()
+            {
                 assistant.set_show_images(visible);
             }
         }
@@ -1374,17 +1380,16 @@ impl Screen {
         match message["role"].as_str() {
             Some("assistant") => {
                 let index = *self.assistant.get_or_insert_with(|| {
-                    let component = Arc::new(AssistantMessageComponent::default());
-                    component.set_trailing_spacing(1);
-                    component.set_show_images(show_images);
-                    component.set_hide_thinking(self.hide_thinking.load(Ordering::Relaxed));
+                    let component = Arc::new(AssistantRow::new(
+                        self.assistants.len(),
+                        show_images,
+                        self.hide_thinking.load(Ordering::Relaxed),
+                    ));
                     self.rows.add_child(component.clone());
                     self.assistants.push(component);
                     self.assistants.len() - 1
                 });
                 let row = &self.assistants[index];
-                row.set_message_id(&format!("assistant-{index}"));
-                row.set_streaming(!finished);
                 let mut images = ImageBudget::default();
                 let blocks = message["content"]
                     .as_array()
@@ -1415,7 +1420,7 @@ impl Screen {
                         _ => None,
                     })
                     .collect::<Vec<_>>();
-                row.update_blocks(&blocks);
+                row.update(&blocks, finished);
                 if finished {
                     self.assistant = None;
                     if let Some(error) = assistant_diagnostic(message) {
@@ -1881,7 +1886,7 @@ impl Screen {
                 .and_then(|i| i.parse::<usize>().ok())
                 .and_then(|i| self.assistants.get(i))
             {
-                row.set_expand_thinking(Some(!row.expand_thinking().unwrap_or(true)));
+                row.toggle_thinking(self.thinking_hidden());
                 self.terminal.request_render(false);
                 return;
             }

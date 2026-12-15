@@ -440,7 +440,7 @@ Use `--themes` to compare custom palette selection, replacement, error
 recovery, switching away, deletion and fallback after a reload.
 Use `--auth` to compare masked key login, validation, logout and cancellation.
 For a separate offline OAuth test, build the fixture with
-`cargo build --locked -p rpi-tui@0.24.2 --example oauth_fixture` and pass
+`cargo build --locked -p rpi-tui@0.24.3 --example oauth_fixture` and pass
 `--oauth target/debug/examples/liboauth_fixture.dylib` instead of `--all`.
 The test covers pending input, cancellation, rejection, multiple interactions,
 save and revoke against a local test provider. It never contacts a real provider.
@@ -503,7 +503,7 @@ the library suffix to `.so`.
 
 ```sh
 set -e
-cargo build --locked -p rpi-tui@0.24.2 --lib --bins --examples
+cargo build --locked -p rpi-tui@0.24.3 --lib --bins --examples
 cargo build --locked -p rpi-plan-mode -p rpi-todo -p rpi-ask-user --lib
 compare_terminal() {
   python3 packages/rpi-tui/tests/native_parity.py --host "$HOST" "$@"

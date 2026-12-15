@@ -129,6 +129,10 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             # partially typed draft just because the previous notice matches.
             count = 3 if name == "--mini export" else 2
             ready = sum(marker in line for line in lines) == count
+        if name in ("--mini after clear manual", "--no-session after clear manual"):
+            # The first reply after /clear can paint before the reset notice retires.
+            ready = (ready and "↑10 ↓5" in lines[-1]
+                     and not any("Started a new ephemeral session" in line for line in lines))
         if name == "--no-session saved manual":
             # A completed reply can paint before the host retires the previous
             # page and its switch/skill notices.
@@ -138,6 +142,10 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
                     "quick path Enter", "selected mid-path", "bare path Tab"):
             # The popup can contain the same marker before Tab is accepted.
             ready = lines[-4].strip() == marker and "parity-model" in lines[-1]
+        if name in ("skill completion", "template completion"):
+            # Suggestions can already match a prefix of the submitted keystrokes.
+            draft = keys.removeprefix(b"\x15").decode()
+            ready = ready and lines[-4].strip() == draft
         if name == "filter" and marker == "> alternate":
             # The native picker can paint the new query in the previous
             # two-result dock. Wait for the one-result layout to settle.
@@ -155,8 +163,19 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
                 and terminal.output.rfind(ALT_ENTER) > terminal.output.rfind(ALT_EXIT)
                 and any("0.0%/33k (auto)" in row and "parity-model" in row for row in lines[:-1])):
             ready = False
+        if name == "recovered id":
+            # The protocol selector is two rows taller than the ID editor.
+            # Its title can appear while the dock still has the old height.
+            ready = (ready and lines[-5] == "Enter selects · Esc cancels"
+                     and "(fixture) parity-model" in lines[-1])
+        if name == "remove provider":
+            # The removal acknowledgement can precede the picker closing.
+            ready = ready and not any("Enter deletes" in row for row in lines)
         if name == "endpoint close provider":
             ready = ready and "Select provider" not in lines
+        if name in ("selector select nested", "selector reselect current"):
+            # The model label can update while the old picker still occupies the dock.
+            ready = ready and marker in lines[-1] and "Select model" not in lines
         if name == "selector navigate":
             # The query stays visible during navigation. Wait for the
             # destination row, not just the unchanged search text.
