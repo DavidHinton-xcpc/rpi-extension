@@ -82,6 +82,9 @@ impl UnixInternalEventSource {
 fn read_complete(fd: &FileDesc, buf: &mut [u8]) -> io::Result<usize> {
     loop {
         match fd.read(buf, buf.len()) {
+            // select(2) on macOS reports EOF as persistent readability.
+            // A nonblocking drain that would block still returns Ok(0) below.
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "input closed")),
             Ok(x) => return Ok(x),
             Err(e) => match e.kind() {
                 io::ErrorKind::WouldBlock => return Ok(0),
@@ -157,6 +160,13 @@ impl EventSource for UnixInternalEventSource {
                     }
                 }
             }
+            // poll(2) may report only hangup. Drain any readable keys first.
+            if fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "terminal disconnected",
+                ));
+            }
             if fds[1].revents & POLLIN != 0 {
                 let fd = FileDesc::new(self.winch_signal_receiver.as_raw_fd(), false);
                 // drain the pipe
@@ -192,5 +202,31 @@ impl EventSource for UnixInternalEventSource {
     #[cfg(feature = "event-stream")]
     fn waker(&self) -> Waker {
         self.wake_pipe.waker.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::unix::io::IntoRawFd;
+
+    #[test]
+    fn idle_is_not_eof_and_queued_keys_survive_hangup() {
+        let (read, mut write) = nonblocking_unix_pair().unwrap();
+        let fd = FileDesc::new(read.into_raw_fd(), true);
+        assert_eq!(read_complete(&fd, &mut [0; 8]).unwrap(), 0);
+        let mut source = UnixInternalEventSource::from_file_descriptor(fd).unwrap();
+        let timeout = Some(Duration::from_millis(100));
+        write.write_all(b"ab").unwrap();
+        drop(write);
+        for expected in ['a', 'b'] {
+            assert!(matches!(source.try_read(timeout).unwrap(),
+                Some(InternalEvent::Event(Event::Key(key))) if key.code == crate::event::KeyCode::Char(expected)));
+        }
+        assert_eq!(
+            source.try_read(timeout).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
     }
 }

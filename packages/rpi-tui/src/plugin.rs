@@ -54,7 +54,9 @@ fn finish(api: &PluginApi, result: Result<(), String>) {
     let code = match result {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("rpi-tui: {error}");
+            // A terminal hangup may have closed stderr along with stdin.
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "rpi-tui: {error}");
             1
         }
     };

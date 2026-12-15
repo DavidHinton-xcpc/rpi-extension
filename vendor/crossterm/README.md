@@ -15,6 +15,10 @@ bytes as one key. The shared parser in `src/event/source/unix.rs` emits the
 pending Esc and lets the next byte start its own event. This applies only to
 a pending bare Esc. Both the mio and use-dev-tty backends use this parser.
 It adds no timer and leaves the bytes inside a bracketed paste intact.
+The `use-dev-tty` reader also distinguishes nonblocking `WouldBlock` from
+EOF and reports a terminal hangup after buffered keys have been delivered.
+This stops the input thread when the terminal disappears without a signal.
+
 The remaining changes declare upstream diagnostic cfg names, remove redundant
 parentheses and restrict a test-only filter to test builds.
 
