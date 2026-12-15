@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Proxy the read-only `run-timings/query` POST through the desktop attachment so an attached browser can show native session work time.
+
 ## [0.1.36](https://github.com/pi-rust/rpi-extension/compare/rpi-httpcore-v0.1.35...rpi-httpcore-v0.1.36) - 2026-12-13
 
 ### Other

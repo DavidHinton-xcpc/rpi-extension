@@ -24,6 +24,8 @@ const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CAPABILITIES_BYTES: usize = 256 * 1024;
 const MAX_PROMPT_BYTES: usize = 16 * 1024;
 const MAX_PROMPT_BODY_BYTES: usize = 6 * MAX_PROMPT_BYTES + 128;
+/// A timing query carries at most 400 entry IDs plus a short cursor.
+const MAX_TIMINGS_BODY_BYTES: usize = 256 * 1024;
 
 type ServerError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -177,6 +179,7 @@ enum ReadRoute {
     Capabilities,
     Observer,
     Events,
+    RunTimings,
 }
 
 fn read_route(uri: &Uri) -> Option<ReadRoute> {
@@ -194,6 +197,11 @@ fn read_route(uri: &Uri) -> Option<ReadRoute> {
     let route = match segments.next() {
         Some("events") => ReadRoute::Events,
         Some("snapshot" | "message-summaries" | "message-window") => ReadRoute::Observer,
+        // Run timing query is a read-only POST. It is the only POST routed
+        // here; the strict path match keeps every other mutation blocked.
+        Some("run-timings") if matches!(segments.next(), Some("query")) => {
+            return segments.next().is_none().then_some(ReadRoute::RunTimings);
+        }
         None => ReadRoute::Json,
         _ => return None,
     };
@@ -227,17 +235,21 @@ async fn read(state: Attachment, request: Request) -> Response {
     let Some(route) = read_route(request.uri()) else {
         return api_error(StatusCode::NOT_FOUND, "unknown desktop attachment endpoint");
     };
-    if request.method() != Method::GET {
+    let is_timing = route == ReadRoute::RunTimings;
+    let allowed_method = if is_timing { Method::POST } else { Method::GET };
+    if request.method() != allowed_method {
         return (
-            [(header::ALLOW, "GET")],
+            [(header::ALLOW, if is_timing { "POST" } else { "GET" })],
             api_error(
                 StatusCode::METHOD_NOT_ALLOWED,
-                "desktop attachment supports GET",
+                "desktop attachment supports GET reads and read-only run-timings POST",
             ),
         )
             .into_response();
     }
     let events = route == ReadRoute::Events;
+    let last_event_id = request.headers().get("last-event-id").cloned();
+    let lease = crate::transport::lease_from_request(&request).cloned();
     let uri = request.uri();
     let path = uri.path();
     let address = state.upstream.address;
@@ -252,7 +264,8 @@ async fn read(state: Attachment, request: Request) -> Response {
         target.push('?');
         target.push_str(query);
     }
-    let mut upstream = state.upstream.request(Method::GET, target).header(
+    let method = if is_timing { Method::POST } else { Method::GET };
+    let mut upstream = state.upstream.request(method, target).header(
         header::ACCEPT,
         if events {
             "text/event-stream"
@@ -260,9 +273,39 @@ async fn read(state: Attachment, request: Request) -> Response {
             "application/json"
         },
     );
+    if is_timing {
+        let headers = request.headers().clone();
+        let content_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if content_type != "application/json" {
+            return api_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "run-timings requires application/json",
+            );
+        }
+        let bytes = match to_bytes(request.into_body(), MAX_TIMINGS_BODY_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                return api_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "run-timings body is too large",
+                )
+            }
+        };
+        upstream = upstream
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(bytes);
+    }
     if events {
-        if let Some(id) = request.headers().get("last-event-id") {
-            upstream = upstream.header("last-event-id", id.clone());
+        if let Some(id) = last_event_id {
+            upstream = upstream.header("last-event-id", id);
         }
     } else {
         upstream = upstream.timeout(UPSTREAM_TIMEOUT);
@@ -288,11 +331,11 @@ async fn read(state: Attachment, request: Request) -> Response {
         return upstream_error();
     }
     let body = upstream_stream(upstream).take_until(stopping(state.shutdown));
-    let body = match crate::transport::lease_from_request(&request) {
+    let body = match lease {
         Some(lease) => Body::from_stream(authorized_stream(
             body,
             state.security.access_state(),
-            lease.clone(),
+            lease,
         )),
         None => Body::from_stream(body),
     };
@@ -624,6 +667,14 @@ mod tests {
                     return Json(json!({"type": "response", "command": "prompt", "success": true}))
                         .into_response();
                 }
+                if path == "/api/v1/sessions/id/run-timings/query" {
+                    assert_eq!(request.method(), Method::POST);
+                    assert!(!request.headers().contains_key("x-rpi-web"));
+                    let bytes = to_bytes(request.into_body(), 1024).await.unwrap();
+                    let body: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(body, json!({"all": true}));
+                    return Json(json!({"timings": [], "complete": true})).into_response();
+                }
                 assert_eq!(request.method(), Method::GET);
                 assert!(!request.headers().contains_key("x-rpi-web"));
                 match request.uri().path() {
@@ -776,6 +827,16 @@ mod tests {
             ),
             (
                 Method::GET,
+                "/api/v1/sessions/id/run-timings/query",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                Method::POST,
+                "/api/v1/sessions/id/run-timings/other",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                Method::GET,
                 "/api/v1/sessions/id%2Fsnapshot",
                 StatusCode::NOT_FOUND,
             ),
@@ -911,6 +972,29 @@ mod tests {
             assert_eq!(response.json::<Value>().await.unwrap(), json!({"ok":true}));
             assert_eq!(observed.recv().await.unwrap(), forwarded);
         }
+        // The read-only timing query is the one POST a desktop browser may send
+        // besides an opted-in prompt; it must reach the live host unchanged.
+        let timings = send(Method::POST, "/api/v1/sessions/id/run-timings/query")
+            .header(header::COOKIE, &cookie)
+            .header("x-rpi-web", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{\"all\":true}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(timings.status(), StatusCode::OK);
+        assert_eq!(
+            timings.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        assert_eq!(
+            timings.json::<Value>().await.unwrap(),
+            json!({"timings": [], "complete": true})
+        );
+        assert_eq!(
+            observed.recv().await.unwrap(),
+            "/api/v1/sessions/id/run-timings/query"
+        );
         let redirect = send(Method::GET, "/api/v1/sessions/redirect")
             .header(header::COOKIE, &cookie)
             .send()

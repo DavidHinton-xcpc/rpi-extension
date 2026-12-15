@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- *(web)* show the footer status row (including session work time) in the attached desktop live-prompt composer, and read native run timings through the desktop proxy
 - *(web)* use direct attachment URLs for downloads so file downloads work inside the Android WebView
 - *(android)* handle HTTP download responses with DownloadManager instead of treating them as external browser links
 

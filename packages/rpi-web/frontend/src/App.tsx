@@ -1623,11 +1623,14 @@ export default function App() {
   // queries are bounded by the visible transcript window and can exclude older
   // rounds after pagination or a history jump.
   const sessionWorkEnabled = footerMetrics.includes("work");
+  // The footer only renders where a composer exists. A read-only attached
+  // desktop session renders no composer, so skip the timing scan entirely to
+  // keep it free of writes (including read-only POST queries).
   const sessionTimings = useSessionRunTimings(
     sessionId,
     `${connectionRevision}:${navigationRevision.current}`,
     sessionWorkEnabled &&
-      !desktopAttached &&
+      (!desktopAttached || desktopLivePrompt) &&
       !loadingSession &&
       Boolean(capabilities),
     settleTick,
@@ -3597,6 +3600,70 @@ export default function App() {
   useEffect(() => {
     writeSessionAutoArchivePreference(autoArchive);
   }, [autoArchive]);
+  // Both the attached-desktop composer and the regular/mobile composer render
+  // the same footer status strip. Keeping one renderer prevents the desktop
+  // prompt form from silently dropping the session work readout.
+  function renderComposerMetrics() {
+    return (
+      <div
+        className="composer-metrics slim-metrics"
+        aria-label={footerMetrics
+          .map((metric) => t(FOOTER_METRIC_LABELS[metric].label))
+          .join(", ")}
+      >
+        <div className="slim-metrics-readouts">
+          {footerMetrics.map((metric) => {
+            if (metric === "work") {
+              return (
+                <SessionWork
+                  key={`${runClockBinding}:work`}
+                  completedMs={sessionWorkMs}
+                  running={runActive && !loadingSession && !connectionFailed}
+                  startedAt={
+                    nativeRunStart?.binding === runClockBinding
+                      ? nativeRunStart.timestamp
+                      : undefined
+                  }
+                  language={language}
+                />
+              );
+            }
+            const { label, shortLabel } = FOOTER_METRIC_LABELS[metric];
+            const value = footerValues[metric];
+            const name = `${t(label)}: ${value}`;
+            const Icon = FOOTER_METRIC_ICONS[metric];
+            return (
+              <span
+                className="composer-metric"
+                key={metric}
+                title={
+                  metric === "context" && displayContext
+                    ? `${name} (${displayContext.percent}%)`
+                    : name
+                }
+                aria-label={name}
+              >
+                {Icon && <Icon size={12} aria-hidden="true" />}
+                {shortLabel && <span>{t(shortLabel)}</span>}
+                <strong>{value}</strong>
+              </span>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          className="slim-metrics-more"
+          onClick={() => {
+            setWorkbenchOpen(false);
+            setPanel("details");
+          }}
+        >
+          {t("details")}
+        </button>
+      </div>
+    );
+  }
+
   useEffect(() => {
     writeFooterMetricPreference(footerMetrics);
   }, [footerMetrics]);
@@ -8411,6 +8478,7 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                  {renderComposerMetrics()}
                 </div>
               </form>
             )}
@@ -8734,64 +8802,7 @@ export default function App() {
                     </button>
                   </div>
                 </div>
-                <div
-                  className="composer-metrics slim-metrics"
-                  aria-label={footerMetrics
-                    .map((metric) => t(FOOTER_METRIC_LABELS[metric].label))
-                    .join(", ")}
-                >
-                  <div className="slim-metrics-readouts">
-                    {footerMetrics.map((metric) => {
-                      if (metric === "work") {
-                        return (
-                          <SessionWork
-                            key={`${runClockBinding}:work`}
-                            completedMs={sessionWorkMs}
-                            running={
-                              runActive && !loadingSession && !connectionFailed
-                            }
-                            startedAt={
-                              nativeRunStart?.binding === runClockBinding
-                                ? nativeRunStart.timestamp
-                                : undefined
-                            }
-                            language={language}
-                          />
-                        );
-                      }
-                      const { label, shortLabel } = FOOTER_METRIC_LABELS[metric];
-                      const value = footerValues[metric];
-                      const name = `${t(label)}: ${value}`;
-                      const Icon = FOOTER_METRIC_ICONS[metric];
-                      return (
-                        <span
-                          className="composer-metric"
-                          key={metric}
-                          title={
-                            metric === "context" && displayContext
-                              ? `${name} (${displayContext.percent}%)`
-                              : name
-                          }
-                          aria-label={name}
-                        >
-                          {Icon && <Icon size={12} aria-hidden="true" />}
-                          {shortLabel && <span>{t(shortLabel)}</span>}
-                          <strong>{value}</strong>
-                        </span>
-                      );
-                    })}
-                  </div>
-                  <button
-                    type="button"
-                    className="slim-metrics-more"
-                    onClick={() => {
-                      setWorkbenchOpen(false);
-                      setPanel("details");
-                    }}
-                  >
-                    {t("details")}
-                  </button>
-                </div>
+                {renderComposerMetrics()}
               </div>
             </form>}
           </div>

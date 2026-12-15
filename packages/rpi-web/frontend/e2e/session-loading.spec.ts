@@ -111,6 +111,7 @@ class MockHost {
   previews: Record<string, string> = {};
   desktopAttached = false;
   desktopLivePrompt = false;
+  timingPages: Record<string, Json> = {};
   sessionSettlements: Record<string, Json | null> = { [A]: null, [B]: null };
   sessionLastSeq: Record<string, number> = { [A]: 10, [B]: 10 };
   states: Record<string, Json> = { [A]: state(A), [B]: state(B) };
@@ -311,7 +312,7 @@ class MockHost {
           );
         } else if (kind === "run-timings/query") {
           await route.fulfill({
-            json: {
+            json: this.timingPages[id] ?? {
               timings: [],
               complete: true,
               cursor: null,
@@ -902,6 +903,76 @@ test("desktop attachment reads the requested live session without opening or mut
   expect(host.calls.filter((call) => call.request.method() !== "GET").map((call) => call.kind)).toEqual([]);
 });
 
+test("desktop live-prompt composer shows the footer work time from native timings", async ({
+  page,
+  host,
+}) => {
+  host.desktopAttached = true;
+  host.desktopLivePrompt = true;
+  host.timingPages[B] = {
+    timings: [{
+      runId: "desktop-run",
+      lane: "main",
+      finalEntryId: `${B}-question`,
+      startedAt: 1000,
+      finishedAt: 181000,
+      elapsedMs: 180000,
+      outcome: "completed",
+    }],
+    complete: true,
+    cursor: null,
+    scannedBytes: 100,
+    totalBytes: 100,
+  };
+  // Open the synthetic EventSource so the live-prompt composer mounts.
+  await page.addInitScript(() => {
+    class DesktopEventSource extends EventTarget {
+      static readonly OPEN = 1;
+      static readonly CLOSED = 2;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        super();
+        window.addEventListener("desktop-fixture-open", () => {
+          if (this.readyState === 2) return;
+          this.readyState = 1;
+          this.onopen?.();
+        });
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    Object.defineProperty(window, "EventSource", {
+      value: DesktopEventSource,
+    });
+  });
+  await page.goto(`/?session=${B}`);
+  await expect(composer(page)).toHaveCount(0);
+  await expect
+    .poll(async () => {
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("desktop-fixture-open")),
+      );
+      return composer(page).count();
+    })
+    .toBe(1);
+  // The attached composer must render the same status strip as the mobile and
+  // standalone composers, including the native session work total.
+  const work = page.locator(
+    '.composer-metric[aria-label^="Session work:"]',
+  );
+  await expect(work).toHaveAttribute("aria-label", "Session work: 3m 00s");
+  await expect(
+    page.locator(".composer-metrics.slim-metrics .slim-metrics-more"),
+  ).toBeVisible();
+  // The whole-session timing scan is issued even in attached mode.
+  expect(host.count(B, "run-timings/query")).toBeGreaterThanOrEqual(1);
+  expect(host.calls.find((call) => call.kind === "run-timings/query")?.request
+    .postDataJSON()).toEqual({ all: true });
+});
+
 test("desktop browser sends only through the opted-in live prompt route", async ({
   page,
   host,
@@ -993,9 +1064,17 @@ test("desktop browser sends only through the opted-in live prompt route", async 
   await send.click();
   await expect(composer).toHaveValue("");
   expect(submissions).toHaveLength(2);
-  expect(host.calls.filter((call) => call.request.method() !== "GET")).toEqual(
-    [],
-  );
+  // Every write still goes through the opted-in prompt route. The footer's
+  // whole-session timing scan is a read-only POST and is the sole exemption.
+  expect(
+    host.calls
+      .filter(
+        (call) =>
+          call.request.method() !== "GET" &&
+          call.kind !== "run-timings/query",
+      )
+      .map((call) => call.kind),
+  ).toEqual([]);
 });
 
 test("a missing desktop session never falls back to another session", async ({ page, host }) => {
