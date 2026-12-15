@@ -4195,6 +4195,19 @@ details[open] > summary:before {
   overflow-wrap: anywhere;
 }
 .thinking-row-streaming {
+  background: transparent;
+  padding: 0;
+}
+.thinking-row-streaming > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.thinking-row-streaming > summary::-webkit-details-marker {
+  display: none;
+}
+.thinking-row-streaming[open] {
   background: var(--soft);
   padding: 6px 12px 10px;
 }

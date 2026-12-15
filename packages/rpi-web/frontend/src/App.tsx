@@ -9576,7 +9576,8 @@ const RowView = memo(function RowView({
     return <ImagePreview image={row.image} language={language} />;
   }
   if (row.kind === "thinking") {
-    // Let short text use its natural height and scroll long output in place.
+    // Thinking stays collapsed while it streams; an opened row follows new
+    // text and keeps long output scrollable in place.
     if (thinkingStreaming)
       return <StreamingThinkingRow text={row.text} language={language} t={t} />;
     return (
@@ -9627,19 +9628,21 @@ function StreamingThinkingRow({
   t: (key: MessageKey) => string;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
+  const detailsRef = useRef<HTMLDetailsElement>(null);
   const followingRef = useRef(true);
-  // New streamed text lands at the bottom. Follow it unless the reader
-  // deliberately scrolled up; returning to the bottom resumes following.
+  // Streamed text updates the closed row in place without forcing it open.
+  // An expanded row follows new text at the bottom unless the reader scrolled
+  // up; returning to the bottom resumes following.
   useLayoutEffect(() => {
     const node = viewportRef.current;
-    if (!node || !followingRef.current) return;
+    if (!detailsRef.current?.open || !node || !followingRef.current) return;
     node.scrollTop = node.scrollHeight;
   }, [text]);
   return (
-    <div className="thinking-row thinking-row-streaming">
-      <div className="thinking-row-heading">
+    <details ref={detailsRef} className="thinking-row thinking-row-streaming">
+      <summary>
         <Sparkles size={13} /> {t("thinking")}
-      </div>
+      </summary>
       <div
         ref={viewportRef}
         className="thinking-row-viewport"
@@ -9651,7 +9654,7 @@ function StreamingThinkingRow({
       >
         <MarkdownBody text={text} language={language} />
       </div>
-    </div>
+    </details>
   );
 }
 

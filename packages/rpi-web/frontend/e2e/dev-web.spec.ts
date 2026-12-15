@@ -6089,9 +6089,7 @@ for (const stop of ["viewport fills", "cursor stalls", "page limit"]) {
   });
 }
 
-test("streaming thinking grows up to a bounded scrollable height", async ({
-  page,
-}) => {
+test("streaming thinking stays collapsed until opened", async ({ page }) => {
   await mockHost(page);
   await page.route(snapshotRoute, (route) =>
     route.fulfill({
@@ -6167,21 +6165,17 @@ test("streaming thinking grows up to a bounded scrollable height", async ({
   const transcript = page.locator(".transcript");
   const row = page.locator(".thinking-row-streaming");
   await expect(row).toBeVisible();
-  await expect(row.locator(".thinking-row-viewport")).toHaveCSS(
-    "overflow-y",
-    "auto",
-  );
+  await expect(row).not.toHaveAttribute("open", "");
+  await expect(row.locator(".thinking-row-viewport")).toBeHidden();
   const firstHeight = await transcript.evaluate((node) => node.scrollHeight);
-  const viewport = row.locator(".thinking-row-viewport");
-  const viewportHeight = await viewport.evaluate((node) => node.clientHeight);
-  expect(viewportHeight).toBeGreaterThan(0);
-  expect(viewportHeight).toBeLessThan(112);
   releaseUpdate();
-  await expect(row.locator(".thinking-row-viewport")).toContainText(
-    "long_line_long_line",
-  );
   const secondHeight = await transcript.evaluate((node) => node.scrollHeight);
   expect(secondHeight).toBe(firstHeight);
+  await row.locator("summary").click();
+  await expect(row).toHaveAttribute("open", "");
+  const viewport = row.locator(".thinking-row-viewport");
+  await expect(viewport).toHaveCSS("overflow-y", "auto");
+  await expect(viewport).toContainText("long_line_long_line");
   expect(await viewport.evaluate((node) => node.clientHeight)).toBe(112);
   expect(
     await viewport.evaluate((node) => node.scrollHeight > node.clientHeight),
@@ -6213,9 +6207,7 @@ test("streaming thinking grows up to a bounded scrollable height", async ({
     .toBeLessThan(24);
   releaseShort();
   await expect(viewport).toHaveText("Checking the settings UI");
-  await expect
-    .poll(() => viewport.evaluate((node) => node.clientHeight))
-    .toBe(viewportHeight);
+  expect(await viewport.evaluate((node) => node.clientHeight)).toBeLessThan(112);
 });
 
 // The indicator is out of flow, so the only thing keeping it off the transcript
