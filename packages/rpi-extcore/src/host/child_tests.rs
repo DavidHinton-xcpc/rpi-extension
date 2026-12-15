@@ -129,3 +129,87 @@ async fn unconfirmed_exit_and_timed_out_waiter_cannot_release_launch_ownership()
     drop(startup::LaunchGuard::acquire(&options).unwrap());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observes_early_exit_stop_and_owner_drop() {
+    use super::NativeChild;
+    for action in ["exit", "stop", "drop", "reader"] {
+        let mut command = std::process::Command::new("sh");
+        command.args([
+            "-c",
+            if action == "exit" {
+                "exit 0"
+            } else {
+                "exec sleep 60"
+            },
+        ]);
+        let tree = rpi_mcp_core::ProcessTree::spawn(&mut command).unwrap();
+        let owner = NativeChild::start(tree, None);
+        let mut exit = owner.exit_signal();
+        if action != "exit" {
+            std::process::Command::new("true").status().unwrap();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), exit.changed())
+                    .await
+                    .is_err()
+            );
+        }
+        match action {
+            "stop" => owner.stop_checked().await.unwrap(),
+            "drop" => drop(owner),
+            "reader" => {
+                owner.stop_signal().request();
+            }
+            _ => {}
+        }
+        NativeChild::wait_checked(exit).await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wakes_when_only_the_owned_process_exits() {
+    use super::NativeChild;
+    let mut command = std::process::Command::new("sh");
+    command
+        .args(["-c", "read line"])
+        .stdin(std::process::Stdio::piped());
+    let mut tree = rpi_mcp_core::ProcessTree::spawn(&mut command).unwrap();
+    let input = tree.child_mut().stdin.take().unwrap();
+    let owner = NativeChild::start(tree, None);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    drop(input);
+    NativeChild::wait_checked(owner.exit_signal())
+        .await
+        .unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn exit_and_stop_notify_without_the_periodic_check() {
+    use super::{wake::Wake, Stop};
+    for stop_requested in [false, true] {
+        let mut command = std::process::Command::new("sh");
+        command
+            .args(["-c", "read line"])
+            .stdin(std::process::Stdio::piped());
+        let mut tree = rpi_mcp_core::ProcessTree::spawn(&mut command).unwrap();
+        let input = tree.child_mut().stdin.take().unwrap();
+        let (sender, wake) = Wake::new(tree.child_mut()).unwrap();
+        let stop = Stop {
+            requested: false.into(),
+            sender: Some(sender),
+        };
+        if stop_requested {
+            stop.request();
+        } else {
+            drop(input);
+        }
+        // Assert a kernel notification, not eventual success via the timeout.
+        assert!(wake.wait().unwrap(), "timed out with stop={stop_requested}");
+        if stop_requested {
+            assert!(tree.child_mut().try_wait().unwrap().is_none());
+        }
+    }
+}

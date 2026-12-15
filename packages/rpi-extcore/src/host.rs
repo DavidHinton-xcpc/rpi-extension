@@ -665,7 +665,10 @@ pub struct HostSession {
 // Shared with the reader and finalizer, without retaining the owning session.
 struct HostRuntime {
     execution: Arc<StdMutex<ExecutionAdmission>>,
-    raw_events: broadcast::Sender<Value>,
+    // Raw prompt traffic has a much larger ring than projected events. A
+    // session opened only for history or configuration needs no such ring.
+    raw_events: OnceLock<broadcast::Sender<Value>>,
+    raw_capacity: usize,
     events: broadcast::Sender<BufferedEvent>,
     pending: Pending,
     state: Arc<RwLock<HostState>>,
@@ -681,6 +684,14 @@ struct HostRuntime {
 }
 
 impl HostRuntime {
+    fn send_raw(&self, value: &Value) {
+        if let Some(sender) = self.raw_events.get() {
+            if sender.receiver_count() != 0 {
+                let _ = sender.send(value.clone());
+            }
+        }
+    }
+
     fn file_io(&self) -> Option<Arc<crate::file_io::FileIOService>> {
         self.file_io_bridge
             .lock()
@@ -769,7 +780,7 @@ impl HostRuntime {
         .await;
         *closed = true;
         self.closed_signal.send_replace(true);
-        let _ = self.raw_events.send(json!({"type":"host_closed"}));
+        self.send_raw(&json!({"type":"host_closed"}));
         self.fail_pending();
     }
 
@@ -1548,7 +1559,6 @@ impl HostSession {
             )))?;
         timings.set_session(session_id);
 
-        let (raw_events, _) = broadcast::channel(16_384);
         let (events, _) = broadcast::channel(512);
         let (commands, outbound) = mpsc::channel::<Outbound>(32);
         let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
@@ -1574,7 +1584,8 @@ impl HostSession {
         let seq = Arc::new(AtomicU64::new(0));
         let runtime = Arc::new(HostRuntime {
             execution: Arc::new(StdMutex::new(ExecutionAdmission::from_ready(&ready))),
-            raw_events: raw_events.clone(),
+            raw_events: OnceLock::new(),
+            raw_capacity: 16_384,
             events: events.clone(),
             pending: pending.clone(),
             state: state.clone(),
@@ -1728,7 +1739,7 @@ impl HostSession {
                         .as_mut()
                         .unwrap()
                         .response(&mut value);
-                    let _ = raw_events.send(value.clone());
+                    runtime.send_raw(&value);
                     if value["success"] == true
                         && value["data"]["accepted"] == true
                         && value["data"]["disposition"] != "queued"
@@ -1765,7 +1776,7 @@ impl HostSession {
                         .as_mut()
                         .unwrap()
                         .event(&mut value);
-                    let _ = raw_events.send(value.clone());
+                    runtime.send_raw(&value);
                     publish_with_execution(
                         &events_reader,
                         &history_reader,
@@ -1783,7 +1794,7 @@ impl HostSession {
             writer.abort();
             let _ = writer.await;
             if let Some((stop, exit)) = child_signals {
-                stop.send_replace(true);
+                stop.request();
                 let _ = child::NativeChild::wait_checked(exit).await;
             }
         });
@@ -1958,7 +1969,10 @@ impl HostSession {
     }
 
     pub fn subscribe_raw(&self) -> broadcast::Receiver<Value> {
-        self.runtime.raw_events.subscribe()
+        self.runtime
+            .raw_events
+            .get_or_init(|| broadcast::channel(self.runtime.raw_capacity).0)
+            .subscribe()
     }
 
     pub async fn notify(&self, mut value: Value) -> Result<(), String> {
@@ -2039,7 +2053,6 @@ impl HostSession {
     ) -> (Arc<Self>, TestEvents) {
         let (commands, outbound) = mpsc::channel(32);
         let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
-        let (raw_events, _) = broadcast::channel(capacity);
         let execution = ExecutionAdmission::from_ready(&ready);
         let changes = Arc::new(HostChanges::default());
         let (turn_end, turn_end_observer) =
@@ -2066,7 +2079,8 @@ impl HostSession {
             configuration_owner: Mutex::new(std::sync::Weak::new()),
             runtime: Arc::new(HostRuntime {
                 execution: Arc::new(StdMutex::new(execution)),
-                raw_events,
+                raw_events: OnceLock::new(),
+                raw_capacity: capacity,
                 events: broadcast::channel(capacity).0,
                 pending,
                 state: Arc::new(RwLock::new(HostState {
@@ -2742,14 +2756,17 @@ impl HostSession {
             .as_object_mut()
             .ok_or_else(|| format!("{kind}: params must be an object"))?;
         object.insert("type".into(), json!(kind));
-        let response = self.send_timeout(params, timeout).await?;
+        let mut response = self.send_timeout(params, timeout).await?;
         if response["success"] != true {
             return Err(format!(
                 "{kind}: {}",
                 response["error"].as_str().unwrap_or("invalid RPC response")
             ));
         }
-        Ok(response["data"].clone())
+        Ok(response
+            .get_mut("data")
+            .map(Value::take)
+            .unwrap_or_default())
     }
 }
 
@@ -2843,7 +2860,11 @@ impl TestEvents {
                 }
             }
         }
-        let result = match self.0.runtime.raw_events.send(value) {
+        let result = match self.0.runtime.raw_events.get() {
+            Some(sender) => sender.send(value),
+            None => Err(broadcast::error::SendError(value)),
+        };
+        let result = match result {
             Err(_) if delivered => Ok(0),
             result => result,
         };
@@ -3003,6 +3024,25 @@ mod tests {
     include!("host_file_io_tests.rs");
     include!("host_retirement_tests.rs");
     include!("host_execution_tests.rs");
+
+    #[tokio::test]
+    async fn raw_ring_is_lazy_and_reused_across_subscriptions() {
+        let (stdin, _peer) = tokio::io::duplex(1024);
+        let (session, events) = HostSession::test_connection(stdin, 16);
+        events.send_projected(json!({"type":"progress"})).await;
+        assert!(session.runtime.raw_events.get().is_none());
+        assert_eq!(session.history(None).await.len(), 1);
+        let mut first = session.subscribe_raw();
+        let mut second = session.subscribe_raw();
+        session
+            .runtime
+            .send_raw(&json!({"type":"progress","index":1}));
+        assert_eq!(first.try_recv().unwrap()["index"], 1);
+        assert_eq!(second.try_recv().unwrap()["index"], 1);
+        drop(first);
+        session.terminate().await;
+        assert_eq!(second.try_recv().unwrap()["type"], "host_closed");
+    }
 
     #[tokio::test]
     async fn child_binding_identity_uses_launch_metadata_not_a_ready_wire_field() {
@@ -3244,7 +3284,7 @@ mod tests {
         );
         for (index, raw) in frames.iter().enumerate() {
             // Same ordering as the native reader: raw first, projection second.
-            session.runtime.raw_events.send(raw.clone()).unwrap();
+            session.runtime.send_raw(raw);
             publish(
                 &session.runtime.events,
                 &session.runtime.history,

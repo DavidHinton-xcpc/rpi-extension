@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.27](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.26...rpi-extcore-v0.2.27) - 2026-12-15
+
+### Changed
+
+- Allocate the raw RPC event buffer on first subscription and avoid copying unused frames and command results ([#502](https://github.com/pi-rust/rpi-extension/pull/502)).
+- Wait for each native child with pidfd on Linux or kqueue on macOS. Keep polling as a fallback when registration is unavailable ([#502](https://github.com/pi-rust/rpi-extension/pull/502)).
+
 ### Fixed
 
 - *(extcore)* list related files from durable `tool_started` history records and page backwards

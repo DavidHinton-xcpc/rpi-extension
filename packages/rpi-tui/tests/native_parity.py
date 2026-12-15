@@ -207,6 +207,12 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
         if name == "unregistered command":
             ready = (ready and "↑10 ↓5" in lines[-1]
                      and not any("Working…" in line or "Unknown theme" in line for line in lines))
+        if name == "filtered login":
+            # The selection already matches while the query is still a prefix.
+            ready = ready and f"> {keys.decode()}" in lines
+        if name == "dismiss context":
+            # The underlying /skills notice is visible even with the panel open.
+            ready = ready and "Context — loaded resources" not in lines
         if name == "settled question":
             ready = ready and "↑20 ↓10" in lines[-1] and any('✓ ask_user "' in line for line in lines)
         if name in ("settled question", "draft sent", "queue complete"):
@@ -675,9 +681,12 @@ def compare_session_filter(host, frontend, server, *, matching_host=False):
                         terminal.send(b"\x1b[200~ready\x1b[201~")
                         terminal.wait_screen("ready")
                         terminal.send(b"\x15")
+                    offset = len(terminal.output)
                     probe = f"tree fixture delivery {case}"
                     terminal.send((probe + "\r").encode())
                     terminal.wait_screen(f"Native branch response {probe}", timeout=12)
+                    # A streamed reply can appear while /quit would still be queued.
+                    terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
                     users = [m["content"] for m in server.tree_requests[-1] if m["role"] == "user"]
                     assert users == [current if stay else target, probe], (label, case, users)
                     terminal.quit()
