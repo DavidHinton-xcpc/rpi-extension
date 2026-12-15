@@ -1,8 +1,4 @@
-import {
-  useEffect,
-  useState,
-  type ReactNode,
-} from "react";
+import { useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
@@ -66,13 +62,9 @@ function iconForTool(name: string) {
   return extensionToolPresentation(tool)?.icon ?? toolIcons.get(tool) ?? Wrench;
 }
 
-export function useToolExpansion(status: ToolStatus) {
-  const [open, setOpen] = useState(status === "error");
-  // Owned by the stable tool row, not its result-specific renderer. A new
-  // failure opens once; later time/output updates preserve the reader's toggle.
-  useEffect(() => {
-    if (status === "error") setOpen(true);
-  }, [status]);
+export function useToolExpansion() {
+  // Failure stays visible in the row label instead of forcing the detail open.
+  const [open, setOpen] = useState(false);
   return { open, setOpen };
 }
 
@@ -273,7 +265,10 @@ export function toolSummary(
     .toLowerCase()
     .replace(/^functions\./, "");
   const path = field("path", "filePath", "file_path", "directory");
-  const extensionTarget = extensionToolTarget(extensionToolPresentation(tool), record);
+  const extensionTarget = extensionToolTarget(
+    extensionToolPresentation(tool),
+    record,
+  );
   const active = status === "running" || status === "pending";
   const t = (key: Parameters<typeof translate>[1]) => translate(language, key);
   if (["read", "read_file", "readfile", "cat"].includes(tool)) {
@@ -341,6 +336,18 @@ export function toolSummary(
     };
   return {
     action: name,
-    target: extensionTarget || field("description", "query", "path", "filePath", "url", "action", "name", "symbol", "method"),
+    target:
+      extensionTarget ||
+      field(
+        "description",
+        "query",
+        "path",
+        "filePath",
+        "url",
+        "action",
+        "name",
+        "symbol",
+        "method",
+      ),
   };
 }

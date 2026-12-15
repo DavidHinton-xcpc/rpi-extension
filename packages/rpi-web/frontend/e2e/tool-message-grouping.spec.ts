@@ -93,7 +93,7 @@ const messages = [
   },
 ];
 
-async function mockHost(page: Page) {
+async function mockHost(page: Page, fixtureMessages = messages) {
   await page.addInitScript(() =>
     localStorage.setItem("rpi-web-language", "en"),
   );
@@ -116,7 +116,7 @@ async function mockHost(page: Page) {
     if (pathname === `/api/v1/sessions/${sessionId}/snapshot`)
       return json({
         sessionId,
-        messages,
+        messages: fixtureMessages,
         events: [],
         lastSeq: 5,
         leafId: "message-5",
@@ -124,7 +124,7 @@ async function mockHost(page: Page) {
       });
     if (pathname === `/api/v1/sessions/${sessionId}/message-window`)
       return json({
-        messages,
+        messages: fixtureMessages,
         firstId: "message-1",
         lastId: "message-5",
         nextBeforeId: null,
@@ -208,6 +208,72 @@ test("grouped tool messages collapse adjacent calls and keep every detail", asyn
   await expect(page.locator(".transcript-row > .tool-card")).toHaveCount(3);
   await expect(page.locator(".grouped-tool-card")).toHaveCount(0);
   await expect
-    .poll(() => page.evaluate(() => localStorage.getItem("rpi-web-tool-message-display")))
+    .poll(() =>
+      page.evaluate(() => localStorage.getItem("rpi-web-tool-message-display")),
+    )
     .toBe("flat");
+});
+
+test("failed tool calls keep the group and their details collapsed", async ({
+  page,
+}) => {
+  const failedResult = {
+    entryId: "message-3",
+    role: "toolResult",
+    toolCallId: "call-1",
+    toolName: "bash",
+    isError: true,
+    content: [{ type: "text", text: "tests failed" }],
+    timestamp: 3,
+  };
+  const failedMessages = [
+    ...messages.slice(0, 2),
+    failedResult,
+    ...messages.slice(3),
+  ];
+  await mockHost(page, failedMessages);
+  await page.goto(`/?session=${sessionId}`);
+
+  const card = page.locator(".transcript-row > .grouped-tool-card");
+  await expect(card).toHaveCount(1);
+  await expect(card).not.toHaveAttribute("open", "");
+  // The failure annotation survives in the header even while collapsed.
+  await expect(card.locator(":scope > summary")).toContainText("failed");
+
+  await card.locator(":scope > summary").click();
+  const members = card.locator(".grouped-tool-item .tool-card");
+  await expect(members).toHaveCount(3);
+  await expect(members.nth(0)).toHaveClass(/failed/);
+  await expect(members.nth(0)).not.toHaveAttribute("open", "");
+  await expect(members.nth(0).locator("summary")).toContainText("npm test");
+  await expect(members.nth(0).locator("summary")).toContainText("failed");
+});
+
+test("a single failed command stays collapsed", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-language", "en");
+    localStorage.setItem("rpi-web-tool-message-display", "flat");
+  });
+  await mockHost(page, [
+    ...messages.slice(0, 2),
+    {
+      entryId: "message-3",
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "bash",
+      isError: true,
+      content: [{ type: "text", text: "tests failed" }],
+      timestamp: 3,
+    },
+  ]);
+  await page.goto(`/?session=${sessionId}`);
+
+  const card = page.locator(".transcript-row > .shell-card.failed");
+  await expect(card).toHaveCount(1);
+  await expect(card).not.toHaveAttribute("open", "");
+  await expect(card.locator(":scope > summary")).toContainText("npm test");
+  await expect(card.locator(":scope > summary")).toContainText("failed");
+
+  await card.locator(":scope > summary").click();
+  await expect(card.locator(".shell-output")).toContainText("tests failed");
 });

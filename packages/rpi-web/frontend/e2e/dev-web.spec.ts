@@ -12415,7 +12415,7 @@ test("plan and todo disclosures start closed and reveal structured bodies in one
   await expect(todo.locator(":scope > summary")).toContainText("1/2");
 });
 
-test("a new tool error autoopens but manual collapse survives later SSE output and timing updates", async ({
+test("a new tool error stays collapsed and manual expansion survives later SSE output and timing updates", async ({
   page,
 }) => {
   await mockHost(page);
@@ -12481,7 +12481,8 @@ test("a new tool error autoopens but manual collapse survives later SSE output a
     await expect(card).toHaveJSProperty("open", false);
     releaseError();
     await expect(card).toHaveClass(/tool-error/);
-    await expect(card).toHaveJSProperty("open", true);
+    await expect(card).toHaveJSProperty("open", false);
+    await card.locator(":scope > summary").click();
     await expect(
       card.getByText("Missing file: initial failure", { exact: false }),
     ).toBeVisible();
@@ -17479,7 +17480,7 @@ test.describe("todo progress regression", () => {
         );
         await expect(live.locator(".tool-elapsed")).toHaveText("0.0s");
         const error = page.locator(".todo-card.tool-error");
-        await expect(error).toHaveJSProperty("open", true);
+        await expect(error).toHaveJSProperty("open", false);
         await expect(error.locator("summary .tool-status")).toHaveAttribute(
           "title",
           language === "zh" ? "失败" : "failed",
@@ -17867,11 +17868,12 @@ test.describe("ask tool card", () => {
         const card = cards.nth(index);
         if (entry.isError) {
           await expect(card).toHaveClass(/tool-error/);
-          await expect(card).toHaveJSProperty("open", true);
+          await expect(card).toHaveJSProperty("open", false);
           await expect(card.locator("summary .tool-status")).toHaveAttribute(
             "title",
             zh ? "失败" : "failed",
           );
+          await card.locator(":scope > summary").click();
           await expect(card.locator(".ask-result.ask-error p")).toHaveText(
             entry.output,
           );
@@ -19809,10 +19811,11 @@ test.describe("delegation tool card", () => {
         await expect(card).toHaveClass(/tool-error/);
         await expect(card).not.toHaveClass(/tool-done/);
         await expect(card.getByRole("progressbar")).toHaveCount(0);
-        await expect(card).toHaveJSProperty("open", true);
+        await expect(card).toHaveJSProperty("open", false);
         await expect(
           card.locator(":scope > summary .tool-status"),
         ).toHaveAttribute("title", failed);
+        await card.locator(":scope > summary").click();
         await expect(card.locator(".delegation-error")).toContainText(failure);
         await expect(
           card.locator(".delegation-status, .delegation-limit"),
@@ -19973,7 +19976,8 @@ test.describe("delegation tool card", () => {
           JSON.parse((await raw.locator("pre").textContent())!).output,
         ).toEqual({ content: text(output) });
         await expect(error).toHaveClass(/tool-error/);
-        await expect(error).toHaveJSProperty("open", true);
+        await expect(error).toHaveJSProperty("open", false);
+        await error.locator(":scope > summary").click();
         await expect(error.locator(".delegation-error")).toContainText(
           "subagent cancelled: parent aborted",
         );
@@ -19995,7 +19999,7 @@ test.describe("delegation tool card", () => {
           "0.0s",
         );
         await expect(error).toHaveClass(/tool-error/);
-        await expect(error).toHaveJSProperty("open", true);
+        await expect(error).toHaveJSProperty("open", false);
         expect(mutations).toEqual([]);
       } finally {
         releases.forEach((release) => release());

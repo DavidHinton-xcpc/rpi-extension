@@ -9677,7 +9677,7 @@ function ToolRowView({
   /** Rendered inside a grouped card; keep its detail block flush. */
   nested?: boolean;
 }) {
-  const expansion = useToolExpansion(row.status);
+  const expansion = useToolExpansion();
   const [historyOpen, setHistoryOpen] = useState(false);
   const t = (key: MessageKey) => translate(language, key);
   const history = todoHistory?.length ? (
