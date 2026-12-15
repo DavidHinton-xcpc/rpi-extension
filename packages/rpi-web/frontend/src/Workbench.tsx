@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import {
   ChevronRight,
   ChevronUp,
-  Copy,
   Download,
   Eye,
   FileCode2,
@@ -16,15 +15,12 @@ import {
 } from "lucide-react";
 import {
   api,
-  ApiError,
   type ChangedFile,
   type FileEntry,
   type GitStatus,
   type Project,
   type RelatedFile,
 } from "./api";
-import { writeClipboardText } from "./clipboard";
-import { FilePreview } from "./FilePreview";
 import { projectFileLink, type ProjectFileLink } from "./messageLinks";
 import type { Language } from "./i18n";
 import { isMarkdownPath } from "./projectBase";
@@ -168,7 +164,6 @@ export function Workbench({
   const [content, setContent] = useState("");
   const [views, setViews] = useState<View[]>([]);
   const [active, setActive] = useState<View | null>(null);
-  const [preview, setPreview] = useState<ProjectFileLink | null>(null);
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
@@ -264,43 +259,6 @@ export function Workbench({
     };
   }, [project.id, active, refresh, tick]);
 
-  const [downloading, setDownloading] = useState("");
-  const [downloadNotice, setDownloadNotice] = useState("");
-  /** Download a project-contained file with the same opaque-bytes API the preview uses. */
-  async function downloadFile(path: string, root?: string) {
-    const key = `${root ?? ""}:${path}`;
-    if (downloading === key) return;
-    setDownloading(key);
-    setDownloadNotice("");
-    try {
-      const blob = await api.download(project.id, path, { root });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = path.split("/").pop() || "download";
-      anchor.rel = "noopener";
-      document.body.append(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-      setDownloadNotice(zh ? "已开始下载" : "Download started");
-    } catch (cause) {
-      const routeMissing =
-        cause instanceof ApiError && cause.code === "route-missing";
-      setDownloadNotice(
-        routeMissing
-          ? zh
-            ? "当前服务版本不支持下载"
-            : "This service cannot download files"
-          : cause instanceof Error
-            ? cause.message
-            : String(cause),
-      );
-    } finally {
-      setDownloading("");
-    }
-  }
-
   function open(view: View) {
     setViews((current) =>
       current.some((item) => viewKey(item) === viewKey(view))
@@ -349,48 +307,16 @@ export function Workbench({
                 <span>{file.path}</span>
               </button>
               <code className="git-status-label">{file.status.trim()}</code>
-              <button
-                type="button"
-                className="icon-button workspace-file-download"
-                aria-label={`${zh ? "下载" : "Download"} ${file.path} (${staged ? (zh ? "已暂存版本" : "staged version") : zh ? "工作区版本" : "working copy"})`}
-                title={
-                  zh
-                    ? `下载${staged ? "已暂存版本" : "工作区版本"}：${file.path}`
-                    : `Download ${staged ? "staged version" : "working copy"}: ${file.path}`
-                }
-                disabled={
-                  file.status.includes("D") || file.status.includes("R")
-                    ? true
-                    : !file.unstaged && !staged
-                }
-                onClick={() => void downloadFile(file.path)}
-              >
-                <Download size={14} />
-              </button>
             </div>
           ))}
         </section>
       )
     );
   }
-  const opLabel = (op: string) =>
-    op === "read"
-      ? zh
-        ? "读"
-        : "R"
-      : op === "write"
-        ? zh
-          ? "写"
-          : "W"
-        : zh
-          ? "改"
-          : "E";
   /**
-   * Related files: every path a live session passed to read/write/edit.
-   * Project-contained paths open the shared preview (with download); a path
-   * outside the browsable project stays inert except for its copyable path,
-   * because the server download boundary refuses it. Never fake a download
-   * that can only 404.
+   * Related files use the same row as the Files and Changes tabs: the full
+   * path opens a project-contained preview, while paths outside the project
+   * stay non-openable because the server download boundary refuses them.
    */
   const relatedPanel = (
     <>
@@ -421,72 +347,24 @@ export function Workbench({
             <>
               {related.map((file) => {
                 const link = projectFileLink(file.path, project);
-                const name = file.path.split("/").pop() || file.path;
                 return (
                   <div
                     key={file.path}
-                    className={`workspace-file-row related-file-row ${
-                      link ? "openable" : "outside"
-                    }`}
-                    title={link ? undefined : file.path}
-                    onClick={link ? () => onPreview?.(link) : undefined}
+                    className={`workspace-file-row ${active?.mode === "file" && active.path === link?.path ? "selected" : ""}`}
                   >
-                    <span className="related-file-name">{name}</span>
-                    {!link && (
-                      <span className="related-file-abs">{file.path}</span>
-                    )}
-                    <span className="related-file-ops">
-                      {file.ops.map((op) => (
-                        <span key={op} className="related-file-op">
-                          {opLabel(op)}
-                        </span>
-                      ))}
-                      {file.count > file.ops.length && (
-                        <span className="related-file-count">
-                          ×{file.count}
-                        </span>
-                      )}
-                    </span>
-                    {link ? (
-                      <>
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label={zh ? "预览" : "Preview"}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onPreview?.(link);
-                          }}
-                        >
-                          <FileCode2 size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label={`${zh ? "下载" : "Download"} ${file.path}`}
-                          title={zh ? "下载文件" : "Download file"}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void downloadFile(link.path, link.root);
-                          }}
-                        >
-                          <Download size={13} />
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="icon-button related-file-copy"
-                        aria-label={
-                          zh
-                            ? "复制路径（项目外暂不可下载）"
-                            : "Copy path (outside the project)"
-                        }
-                        onClick={() => void writeClipboardText(file.path)}
-                      >
-                        <Copy size={13} />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="workspace-file-open"
+                      disabled={!link}
+                      onClick={() => {
+                        if (!link) return;
+                        onPreview?.(link);
+                      }}
+                      title={file.path}
+                    >
+                      <FileCode2 size={14} />
+                      <span>{file.path}</span>
+                    </button>
                   </div>
                 );
               })}
@@ -548,11 +426,6 @@ export function Workbench({
             )}
           </button>
         </div>
-        {downloadNotice && (
-          <span className="workbench-download-notice" role="status">
-            {downloadNotice}
-          </span>
-        )}
         <button
           className="icon-button"
           aria-label={zh ? "刷新项目" : "Refresh project"}
@@ -655,7 +528,7 @@ export function Workbench({
                       entry.kind === "directory"
                         ? setDirectory(entry.path)
                         : isRichPreviewPath(entry.path)
-                          ? setPreview({ path: entry.path })
+                          ? onPreview?.({ path: entry.path })
                           : open({
                               path: entry.path,
                               mode: "file",
@@ -671,17 +544,6 @@ export function Workbench({
                     <span>{entry.name}</span>
                     {entry.kind === "directory" && <ChevronRight size={12} />}
                   </button>
-                  {entry.kind === "file" && (
-                    <button
-                      type="button"
-                      className="icon-button workspace-file-download"
-                      aria-label={`${zh ? "下载" : "Download"} ${entry.path}`}
-                      title={zh ? "下载文件" : "Download file"}
-                      onClick={() => void downloadFile(entry.path)}
-                    >
-                      <Download size={14} />
-                    </button>
-                  )}
                 </div>
               ))
             )}
@@ -758,46 +620,25 @@ export function Workbench({
               <button
                 type="button"
                 className="source-rendered-view"
-                onClick={() => setPreview({ path: active.path })}
+                onClick={() => onPreview?.({ path: active.path })}
               >
                 <Eye size={14} aria-hidden="true" />
                 {zh ? "预览排版" : "Rendered view"}
               </button>
             )}
-            <span>
-              {active.mode === "diff"
-                ? zh
-                  ? "差异 · 只读"
-                  : "Diff · Read only"
-                : zh
-                  ? "只读"
-                  : "Read only"}
-            </span>
-            <button
-              type="button"
-              className="source-download"
-              aria-label={`${zh ? "下载" : "Download"} ${active.path} (${active.mode === "diff" ? (active.staged ? (zh ? "已暂存版本" : "staged version") : zh ? "工作区版本" : "working copy") : zh ? "工作区版本" : "working copy"})`}
-              title={
-                zh
-                  ? active.mode === "diff"
-                    ? `下载${active.staged ? "已暂存版本" : "工作区版本"}：${active.path}（下载当前工作区文件）`
-                    : `下载工作区版本：${active.path}`
-                  : active.mode === "diff"
-                    ? `Download ${active.staged ? "staged version" : "working copy"}: ${active.path} (downloads the current working-copy bytes)`
-                    : `Download working copy: ${active.path}`
-              }
-              disabled={active.mode === "diff" && active.staged}
-              onClick={() => void downloadFile(active.path)}
-            >
-              <Download size={14} aria-hidden="true" />
-              {active.mode === "diff" && active.staged
-                ? zh
-                  ? "暂存版不可下载"
-                  : "Staged copy unavailable"
-                : zh
-                  ? "下载工作区版本"
-                  : "Download working copy"}
-            </button>
+            <div className="source-heading-actions">
+              {active.mode === "diff" && <span>{zh ? "差异" : "Diff"}</span>}
+              <span>{zh ? "只读" : "Read only"}</span>
+              <a
+                className="source-download"
+                aria-label={`${zh ? "下载" : "Download"} ${active.path}`}
+                href={`/api/v1/projects/${encodeURIComponent(project.id)}/download?${new URLSearchParams({ path: active.path })}`}
+                download={active.path.split("/").pop() || "download"}
+                rel="noopener"
+              >
+                <Download size={14} aria-hidden="true" />
+              </a>
+            </div>
           </div>
           <div
             className="source-preview"
@@ -858,14 +699,6 @@ export function Workbench({
               : "Select a file to preview it, or review the agent’s code changes."}
           </p>
         </div>
-      )}
-      {preview && (
-        <FilePreview
-          project={project}
-          file={preview}
-          language={language}
-          onClose={() => setPreview(null)}
-        />
       )}
     </aside>
   );

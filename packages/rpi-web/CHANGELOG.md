@@ -2,9 +2,14 @@
 
 ## [Unreleased]
 
-### Added
+### Changed
 
-- *(web)* download buttons across the project file panel: each file row in the Files/Changes/Related tabs and the active file's toolbar now downloads the file directly
+- *(web)* keep file rows clean and use a single icon-only download action in the active file toolbar and file preview
+
+### Fixed
+
+- *(web)* use direct attachment URLs for downloads so file downloads work inside the Android WebView
+- *(android)* handle HTTP download responses with DownloadManager instead of treating them as external browser links
 
 ## [0.2.1-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.0...rpi-web-v0.2.1-preview) - 2026-12-14
 

@@ -473,43 +473,35 @@ test("related files list every touched path and previews project files", async (
   await page.getByRole("button", { name: "Toggle project files" }).click();
   await expect(page.getByRole("tab", { name: "Files" })).toBeVisible();
   await page.getByRole("tab", { name: "Related" }).click();
-  // Rows show the file name and op badges; the repeat count hides when
-  // every tool call was a distinct op.
+  // Related rows use the same file-row control and display the project path.
   const panel = page.locator(".workbench-browser");
-  await expect(panel.getByText("main.rs")).toBeVisible();
-  await expect(panel.getByText("report.md")).toBeVisible();
-  // One op badge per distinct tool op: read+edit on main.rs (2), write on report.md,
-  // read on notes.txt.
-  await expect(panel.locator(".related-file-op")).toHaveCount(4);
-  // An outside-project path renders its absolute path and a copy button,
-  // and never offers the preview a server download would refuse.
-  const outside = page
-    .locator(".related-file-row.outside", { hasText: "notes.txt" })
-    .first();
-  await expect(outside).toBeVisible();
-  await expect(
-    outside.getByRole("button", { name: /Copy path/ }),
-  ).toBeVisible();
-  await expect(outside.getByRole("button", { name: "Preview" })).toHaveCount(0);
-  // Project-contained rows expose a download action; outside paths never do.
-  await expect(
-    panel.getByRole("button", { name: "Download src/main.rs", exact: true }),
-  ).toBeVisible();
-  await expect(outside.getByRole("button", { name: /Download/ })).toHaveCount(
-    0,
-  );
-  // A project-contained path opens the shared preview, with download.
-  await panel.getByText("main.rs").click();
-  await expect(page.getByText("src/main.rs")).toBeVisible({
-    timeout: 10_000,
+  const inside = panel.getByRole("button", {
+    name: "src/main.rs",
+    exact: true,
   });
+  await expect(inside).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: "docs/report.md", exact: true }),
+  ).toBeVisible();
+  await expect(panel.locator(".related-file-op")).toHaveCount(0);
+  // An outside-project path stays non-interactive because the server would
+  // refuse a download for it.
+  const outside = panel.getByRole("button", {
+    name: "/home/user/Desktop/notes.txt",
+    exact: true,
+  });
+  await expect(outside).toBeDisabled();
+  // A project-contained path opens the shared preview, with download.
+  await inside.click();
+  await expect(page.locator(".file-preview-path")).toContainText(
+    "/workspace/pi-rust/src/main.rs",
+  );
 });
 
-test("workbench downloads the working copy and labels staged or deleted files", async ({
+test("the workbench downloads only from the active file toolbar", async ({
   page,
 }) => {
-  const downloads: Array<{ path: string; root: string | null; bytes: string }> =
-    [];
+  const downloads: Array<{ path: string; root: string | null }> = [];
   await mockHost(page, {});
   await page.route("**/api/v1/**", async (route: Route) => {
     const url = new URL(route.request().url());
@@ -518,8 +510,7 @@ test("workbench downloads the working copy and labels staged or deleted files", 
     }
     if (/\/projects\/[^/]+\/download$/.test(url.pathname)) {
       const path = url.searchParams.get("path") ?? "";
-      const bytes = `bytes for ${path}`;
-      downloads.push({ path, root: url.searchParams.get("root"), bytes });
+      downloads.push({ path, root: url.searchParams.get("root") });
       return route.fulfill({
         status: 200,
         contentType: "application/octet-stream",
@@ -537,51 +528,32 @@ test("workbench downloads the working copy and labels staged or deleted files", 
     name: "Project files and changes",
   });
   const panel = workbench.locator(".workbench-browser");
-  // Files tab: a download icon next to each file, not directories.
-  const workingLabel = "Download README.md (working copy)";
-  await expect(
-    panel
-      .getByRole("button", { name: "Download README.md", exact: true })
-      .first(),
-  ).toBeVisible();
-  await panel
-    .getByRole("button", { name: "Download README.md", exact: true })
-    .first()
-    .click();
-  await expect(workbench.getByRole("status")).toContainText("Download started");
+  await expect(panel.getByRole("button", { name: /^Download / })).toHaveCount(
+    0,
+  );
   // Open the file so the heading-level download action appears.
   await panel.getByRole("button", { name: "README.md", exact: true }).click();
   await expect(workbench.getByLabel("File contents")).toBeVisible();
-  await workbench
+  const download = workbench
     .locator(".source-heading")
-    .getByRole("button", { name: workingLabel, exact: true })
-    .click();
-  // Changes tab: staged and working rows are explicit; deleted rows are disabled.
+    .getByRole("link", { name: "Download README.md", exact: true });
+  await expect(download).toHaveAttribute(
+    "href",
+    "/api/v1/projects/project-a/download?path=README.md",
+  );
+  const started = page.waitForEvent("download");
+  await download.click();
+  const file = await started;
+  expect(file.suggestedFilename()).toBe("README.md");
+  // Changes and related rows no longer add redundant download actions.
   await workbench.getByRole("tab", { name: /Changes/ }).click();
-  await workbench
-    .locator(".change-group")
-    .filter({ hasText: "Staged" })
-    .getByRole("button", {
-      name: "Download README.md (staged version)",
-      exact: true,
-    })
-    .click();
-  const deleted = workbench
-    .locator(".change-group")
-    .filter({ hasText: "Staged" })
-    .getByRole("button", {
-      name: "Download removed.txt (staged version)",
-      exact: true,
-    });
-  await expect(deleted).toBeDisabled();
+  await expect(
+    workbench
+      .locator(".change-group")
+      .getByRole("button", { name: /^Download / }),
+  ).toHaveCount(0);
   await workbench.getByRole("tab", { name: "Related" }).click();
-  await panel
-    .getByRole("button", { name: "Download src/main.rs", exact: true })
-    .click();
-  expect(downloads).toEqual([
-    { path: "README.md", root: null, bytes: "bytes for README.md" },
-    { path: "README.md", root: null, bytes: "bytes for README.md" },
-    { path: "README.md", root: null, bytes: "bytes for README.md" },
-    { path: "src/main.rs", root: null, bytes: "bytes for src/main.rs" },
-  ]);
+  await expect(panel.getByRole("button", { name: /^Download / })).toHaveCount(
+    0,
+  );
 });

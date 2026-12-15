@@ -3,6 +3,7 @@ package cn.bigfisharc.rpiweb.local
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
@@ -13,6 +14,7 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Message
 import android.view.Gravity
 import android.view.View
@@ -198,8 +200,18 @@ class MainActivity : Activity() {
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             webViewClient = client()
             webChromeClient = chrome()
-            setDownloadListener { url, _, _, _, _ ->
-                if (this === web) confirmExternal(url)
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                if (this !== web) return@setDownloadListener
+                if (url.startsWith("blob:", ignoreCase = true)) {
+                    // The page fetched the bytes itself and handed them to the
+                    // browser downloader. Never send this local URL to a browser.
+                    return@setDownloadListener
+                }
+                if (OriginPolicy.isBrowserLink(url)) {
+                    downloadFile(url, userAgent, contentDisposition, mimeType)
+                } else {
+                    confirmExternal(url)
+                }
             }
         }
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
@@ -450,6 +462,28 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener { dialogs.remove(dialog) }
         dialog.show()
         tintDialog(dialog)
+    }
+
+    private fun downloadFile(
+        url: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+    ) {
+        val uri = Uri.parse(url)
+        val fileName = DownloadNames.resolve(contentDisposition, url)
+        val request = DownloadManager.Request(uri)
+            .setMimeType(mimeType?.takeUnless { it.isNullOrBlank() } ?: "application/octet-stream")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+        userAgent?.takeUnless { it.isNullOrBlank() }?.let { request.addRequestHeader("User-Agent", it) }
+        if (!contentDisposition.isNullOrBlank()) request.addRequestHeader("Content-Disposition", contentDisposition)
+        try {
+            getSystemService(DownloadManager::class.java).enqueue(request)
+            Toast.makeText(this, "已开始下载：$fileName", Toast.LENGTH_SHORT).show()
+        } catch (error: Exception) {
+            Toast.makeText(this, "下载失败：${error.message ?: error.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun confirmExternal(url: String) {

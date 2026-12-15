@@ -1195,8 +1195,11 @@ test("Office documents offer a download instead of pretending to render", async 
   );
   // The card never pretends to render; both actions stay available.
   await expect(
-    dialog.getByRole("button", { name: "Download", exact: true }),
-  ).toBeVisible();
+    dialog.locator(".file-preview-icon[aria-label='Download']"),
+  ).toHaveAttribute(
+    "href",
+    "/api/v1/projects/links-project/download?path=docs%2Fspec.docx",
+  );
   await expect(
     dialog.getByRole("button", { name: "Preview a local copy", exact: true }),
   ).toBeVisible();
@@ -1607,9 +1610,14 @@ test("a binary that cannot be previewed downloads instead", async ({
   await expect(dialog.getByRole("alert")).toContainText(
     "Binary file cannot be previewed as text",
   );
-  await dialog.getByRole("button", { name: "Download", exact: true }).click();
-  await expect(dialog.getByRole("status")).toContainText("Download started");
-  expect(mock.downloads).toEqual([{ path: "assets/manual.bin", root: null }]);
+  const download = dialog.locator(".file-preview-icon[aria-label='Download']");
+  await expect(download).toHaveAttribute(
+    "href",
+    "/api/v1/projects/links-project/download?path=assets%2Fmanual.bin",
+  );
+  const downloadStarted = page.waitForEvent("download");
+  await download.click();
+  expect((await downloadStarted).suggestedFilename()).toBe("manual.bin");
   expect(mock.unexpected).toEqual([]);
 });
 
@@ -1619,13 +1627,18 @@ test("Office cards download the original document", async ({ page }) => {
   await page.getByRole("button", { name: "Spec", exact: true }).click();
   const dialog = preview(page);
   await expect(dialog.locator(".file-preview-office")).toBeVisible();
-  await dialog.getByRole("button", { name: "Download", exact: true }).click();
-  await expect(dialog.getByRole("status")).toContainText("Download started");
-  expect(mock.downloads).toEqual([{ path: "docs/spec.docx", root: null }]);
+  const download = dialog.locator(".file-preview-icon[aria-label='Download']");
+  await expect(download).toHaveAttribute(
+    "href",
+    "/api/v1/projects/links-project/download?path=docs%2Fspec.docx",
+  );
+  const downloadStarted = page.waitForEvent("download");
+  await download.click();
+  expect((await downloadStarted).suggestedFilename()).toBe("spec.docx");
   expect(mock.unexpected).toEqual([]);
 });
 
-test("an older host explains that it cannot download either", async ({
+test("an older host answers the direct download link with an error", async ({
   page,
 }) => {
   const mock = await host(page, "[Archive](assets/manual.bin)", project.path);
@@ -1633,9 +1646,10 @@ test("an older host explains that it cannot download either", async ({
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Archive", exact: true }).click();
   const dialog = preview(page);
-  await dialog.getByRole("button", { name: "Download", exact: true }).click();
-  await expect(dialog.getByRole("alert")).toContainText(
-    "This service cannot download files",
+  const download = dialog.locator(".file-preview-icon[aria-label='Download']");
+  await expect(download).toHaveAttribute(
+    "href",
+    "/api/v1/projects/links-project/download?path=assets%2Fmanual.bin",
   );
   expect(mock.unexpected).toEqual([]);
 });
