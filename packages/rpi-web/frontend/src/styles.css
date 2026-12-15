@@ -3669,8 +3669,7 @@ details[open] > summary:before {
   .workspace .toolbar .toolbar-actions {
     gap: 0;
   }
-  .toolbar-actions .toolbar-picker,
-  .toolbar-actions .toolbar-clone {
+  .toolbar-actions .toolbar-picker {
     display: none;
   }
   .toolbar-actions .icon-button {

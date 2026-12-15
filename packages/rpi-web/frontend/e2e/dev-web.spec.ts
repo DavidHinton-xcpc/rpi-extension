@@ -7704,12 +7704,13 @@ test.describe("mobile fork regression", () => {
       await expect(button).toHaveAccessibleName("Fork from this point");
       await expect(button).toBeVisible();
       await expect(button).toBeEnabled();
-      const clone = page.getByRole("button", {
-        name: "Clone current session",
-        exact: true,
-      });
-      if (width < 768) await expect(clone).toBeHidden();
-      else await expect(clone).toBeVisible();
+      await expect(
+        page.getByRole("button", {
+          name: "Clone current session",
+          exact: true,
+        }),
+      ).toHaveCount(0);
+      await expect(page.locator(".toolbar-clone")).toHaveCount(0);
       const bounds = await button.boundingBox();
       expect(bounds).not.toBeNull();
       // Message actions use compact icon buttons at every viewport.
@@ -7837,95 +7838,6 @@ test.describe("mobile fork regression", () => {
     });
   }
 
-  for (const outcome of ["cancel", "submit"] as const) {
-    test(`message fork unlocks when a keyboard-opened clone replaces its prompt (${outcome})`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: 1280, height: 844 });
-      const mock = await host(page);
-      const cloneRequests: Array<{
-        method: string;
-        source: string;
-        body: unknown;
-      }> = [];
-      await page.route("**/api/v1/sessions/*/clone", (route) => {
-        const request = route.request();
-        cloneRequests.push({
-          method: request.method(),
-          source: new URL(request.url()).pathname.split("/")[4],
-          body: request.postDataJSON(),
-        });
-        // Reuse the host's other mocked session; never contact a real clone API.
-        return route.fulfill({
-          status: 201,
-          json: { sessionId: "session-2" },
-        });
-      });
-      await page.goto("/?session=session-1");
-      await messageFork(page).click();
-      await expect(titleDialog(page)).toBeVisible();
-      await titleDialog(page).getByRole("textbox").fill("Abandoned fork title");
-      await assertLocked(page, true);
-
-      const clone = page.getByRole("button", {
-        name: "Clone current session",
-        exact: true,
-      });
-      // The modal has no focus trap/inert background. Exercise real keyboard
-      // activation of the top-bar clone, not a pointer through its backdrop.
-      await clone.focus();
-      await page.keyboard.press("Enter");
-      const cloneDialog = page.getByRole("dialog", {
-        name: "Name the cloned session",
-        exact: true,
-      });
-      await expect(cloneDialog).toBeVisible();
-      await expect(titleDialog(page)).toHaveCount(0);
-      // Replacement must settle the abandoned fork, even before clone finishes.
-      await assertLocked(page, false);
-      expect(mock.requests).toEqual([]);
-      if (outcome === "submit") {
-        await cloneDialog.getByRole("textbox").fill("Replacement clone title");
-        await cloneDialog
-          .getByRole("button", { name: "Submit", exact: true })
-          .click();
-        await expect(page).toHaveURL(/session=session-2/);
-        await expect(page.locator(".message.user")).toContainText(
-          "Transcript: session-2",
-        );
-        // The right-hand slot is per session, so navigation closes it.
-      } else {
-        await cloneDialog
-          .getByRole("button", { name: "Cancel", exact: true })
-          .click();
-        await expect(page).toHaveURL(/session=session-1/);
-      }
-      await expect(cloneDialog).toHaveCount(0);
-      await assertLocked(page, false);
-      // Retry proves the shared ref lock cleared.
-      await messageFork(page).click();
-      await expect(titleDialog(page)).toBeVisible();
-      await assertLocked(page, true);
-      await titleDialog(page)
-        .getByRole("button", { name: "Cancel", exact: true })
-        .click();
-      await assertLocked(page, false);
-      expect(mock.requests).toEqual([]);
-      expect(cloneRequests).toEqual(
-        outcome === "submit"
-          ? [
-              {
-                method: "POST",
-                source: sessionId,
-                body: { title: "Replacement clone title" },
-              },
-            ]
-          : [],
-      );
-      await expect(page.locator(".error-banner")).toHaveCount(0);
-    });
-  }
-
   for (const destination of ["project", "session"] as const) {
     test(`${destination} navigation during the title prompt sends no stale fork`, async ({
       page,
@@ -8047,12 +7959,8 @@ for (const action of ["fork", "clone"] as const) {
         .nth(1)
         .click();
     } else {
-      await page
-        .getByRole("button", {
-          name: "Clone current session",
-          exact: true,
-        })
-        .click();
+      await clickRowAction(page, "Session actions: Mock session");
+      await page.getByRole("menuitem", { name: "Clone", exact: true }).click();
     }
     await page.getByRole("dialog").getByRole("textbox").fill("Derived chat");
     await page

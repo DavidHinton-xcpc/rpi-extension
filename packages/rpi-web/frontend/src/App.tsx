@@ -6260,14 +6260,6 @@ export default function App() {
     }
   }
 
-  async function cloneCurrent() {
-    if (!sessionId) return;
-    await cloneSession({
-      sessionId,
-      title: current?.title ?? null,
-    });
-  }
-
   async function rewindTo(entryId: string) {
     if (!sessionId || !actions.has("history_mutation") || mutationPending)
       return;
@@ -7721,17 +7713,6 @@ export default function App() {
               >
                 <span className="status-dot" /> {connectionLabel}
               </span>
-            )}
-            {actions.has("clone") && (
-              <button
-                disabled={!sessionId}
-                className="icon-button toolbar-clone"
-                title={t("cloneSession")}
-                aria-label={t("cloneSession")}
-                onClick={() => void cloneCurrent()}
-              >
-                <Copy size={16} />
-              </button>
             )}
             <button
               type="button"
