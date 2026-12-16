@@ -508,7 +508,7 @@ def compare_questions(command, label, root, env, server, reference):
         check("multiple choices", b" \x1b[B\x1b[B ", "→ [x] Third item")
         check("free response", b"\r", "Type a fixture response", "Type a fixture response")
         check("free text", b"typed fixture response", "> typed fixture response")
-        settle("multiple", '"suggest":"Suggested value"}]', "typed fixture response")
+        settle("multiple", 'value"}]', "typed fixture response")
         assert all(choice in server.answers[-1] for choice in ("First item", "Third item"))
         check("confirm", b"confirm dialog fixture\r", "→ Yes", "Confirm fixture action")
         check("decline", b"\x1b[B", "→ No")
@@ -632,10 +632,12 @@ def compare_tools(host, frontend, port):
                     glyph = "▸" if restore else "▾"
                     check_frame(reference, label, terminal, f"{prefix} toggle", b"\x0f", f"✓ read demo.md {glyph}")
                     if restore:
+                        # Wrapping can split the shell command at its space.
+                        # The output field still identifies the completed row.
                         check_frame(reference, label, terminal, "shell command",
-                                    b"!printf hello\r", 'bashExecution: {"command":"printf hello"')
+                                    b"!printf hello\r", '"output":"hello"')
                         check_frame(reference, label, terminal, "excluded shell command",
-                                    b"!!printf private\r", 'bashExecution: {"command":"printf private"')
+                                    b"!!printf private\r", '"output":"private"')
                     terminal.quit()
 
 

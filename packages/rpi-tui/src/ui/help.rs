@@ -180,3 +180,19 @@ impl Screen {
         self.terminal.request_render(false);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_description_wraps_at_word_boundaries() {
+        let rows = CommandRows(vec![("/deploy".into(), "Use terminal sessions".into())]);
+        let lines: Vec<_> = rows
+            .render(29)
+            .iter()
+            .map(|row| rpi_tui::strip_ansi(row).trim().to_owned())
+            .collect();
+        assert_eq!(lines, ["/deploy  —  Use terminal", "sessions"]);
+    }
+}

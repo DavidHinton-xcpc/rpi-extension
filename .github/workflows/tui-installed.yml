@@ -43,14 +43,14 @@ jobs:
           import os, pathlib, tomllib
           package = pathlib.Path('extension/packages/rpi-tui/Cargo.toml')
           dependencies = tomllib.loads(package.read_text(encoding='utf-8'))['dependencies']
-          # Keep the pre-migration host for the complete historical matrix.
-          revision = 'f1ebb7886eb4e5cde5cc992238e39963fef4472a'
-          if '${{ matrix.reference }}' == 'current':
-              revision = dependencies['rpi-tui']['rev']
-              assert revision == dependencies['rpi-durable']['rev']
-          assert len(revision) == 40 and all(c in '0123456789abcdef' for c in revision)
+          widgets = dependencies['rpi-tui']['rev']
+          assert widgets == dependencies['rpi-durable']['rev']
+          assert len(widgets) == 40 and all(c in '0123456789abcdef' for c in widgets)
+          # Keep the pre-migration host for the historical protocol matrix.
+          revision = widgets if '${{ matrix.reference }}' == 'current' else 'f1ebb7886eb4e5cde5cc992238e39963fef4472a'
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               print(f'revision={revision}', file=output)
+              print(f'widgets={widgets}', file=output)
       - uses: actions/checkout@v4
         with:
           repository: bigfish1913/pi-rust
@@ -106,6 +106,18 @@ jobs:
               '--ask-user', artifacts / (prefix + 'rpi_ask_user' + suffix), '--installer-tests', harness,
               *options], check=True)
           if not windows:
+              if '${{ matrix.reference }}' == 'compatibility':
+                  # The installed PTY smoke above uses the original host. For
+                  # exact cell comparisons, give the legacy visual reference
+                  # the same word wrapping as the extension.
+                  widgets = '${{ steps.host.outputs.widgets }}'
+                  subprocess.run(['git', 'fetch', '--no-tags', 'origin', widgets], cwd=native, check=True)
+                  for filename in ('utils.rs', 'markdown.rs'):
+                      source = 'crates/rpi-tui/src/' + filename
+                      (native / source).write_bytes(subprocess.check_output(
+                          ['git', 'show', f'{widgets}:{source}'], cwd=native))
+                  subprocess.run(['cargo', 'build', '--locked', '-p', 'rpi-cli', '--bin', 'rpi',
+                                  '--target-dir', 'target'], cwd=native, check=True)
               parity = extension / 'packages/rpi-tui/tests/native_parity.py'
               for flag, frontend in (('--extension', artifacts / (prefix + 'rpi_tui_extension' + suffix)),
                                      ('--tui', artifacts / 'rpi-tui')):
