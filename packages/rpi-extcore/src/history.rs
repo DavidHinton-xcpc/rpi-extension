@@ -241,24 +241,30 @@ fn list_saved_directories(
                 continue;
             }
             let path = entry.path();
-            if let Some(mut session) = saved_workspace_summary_for_scope(&path, id, workspace)? {
-                if !ids.insert(session.id.clone()) {
-                    return Err(failure(
-                        ReplyKind::Conflict,
-                        "multiple saved files for sessionId",
-                    ));
-                }
-                session.modified_at_ms = entry
-                    .metadata()
-                    .ok()
-                    .and_then(|meta| meta.modified().ok())
-                    .and_then(|mtime| mtime.duration_since(std::time::UNIX_EPOCH).ok())
-                    .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok());
-                sessions.push(SavedFile {
-                    summary: session,
-                    path,
-                });
+            // One unreadable or malformed transcript must not hide every
+            // other saved session in this workspace. Native pickers summarize
+            // each file best-effort; drop only this entry, like
+            // local_index::summarize already does during page reads.
+            let Ok(Some(mut session)) = saved_workspace_summary_for_scope(&path, id, workspace)
+            else {
+                continue;
+            };
+            if !ids.insert(session.id.clone()) {
+                return Err(failure(
+                    ReplyKind::Conflict,
+                    "multiple saved files for sessionId",
+                ));
             }
+            session.modified_at_ms = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|mtime| mtime.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok());
+            sessions.push(SavedFile {
+                summary: session,
+                path,
+            });
         }
     }
     budget

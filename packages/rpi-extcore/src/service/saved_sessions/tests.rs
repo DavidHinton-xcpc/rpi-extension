@@ -342,3 +342,69 @@ async fn local_selector_prefers_names_and_continues_past_empty_files() {
     );
     service.shutdown().await;
 }
+
+#[tokio::test]
+async fn discovery_skips_an_unreadable_transcript_instead_of_hiding_the_project() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let project = root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let sessions = root.join("sessions");
+    let service = Service::new(BackendConfig {
+        project: project.clone(),
+        session_dir: Some(sessions.clone()),
+        registry: root.join("registry.json"),
+        rpi_bin: root.join("never-start"),
+        ..BackendConfig::default()
+    })
+    .unwrap();
+    let (good, _) = save(&sessions, &project, &project, 2);
+    let directory = sessions.join(crate::history::encoded_cwd(project.to_str().unwrap()));
+    // A torn fragment with no header (the shape left by an interrupted
+    // native rewrite) used to fail the entire discovery with
+    // "invalid saved session header".
+    let bad = directory.join(format!("fixture_{}.jsonl", uuid::Uuid::new_v4()));
+    fs::write(
+        &bad,
+        format!(
+            "{}\n",
+            json!({"kind":"entry","type":"message","id":"torn","seq":1,"parentId":null,
+                   "message":{"kind":"user","role":"user","content":"torn fragment"}})
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        list_saved_sessions(&service, None, 50)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|session| session.id)
+            .collect::<Vec<_>>(),
+        [good.clone()]
+    );
+    let mut index = local_session_index(&service, &service.default_project_id, false)
+        .await
+        .unwrap();
+    let mut rows = Vec::new();
+    while index.has_more() {
+        rows.extend(index.next_page().await.unwrap());
+    }
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].session.id, good);
+    // A strict single-ID restore still rejects the malformed file.
+    let bad_id = bad
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .rsplit_once('_')
+        .unwrap()
+        .1;
+    assert!(
+        open_saved_session(&service, bad_id.to_owned(), None)
+            .await
+            .0
+            != ReplyKind::Success
+    );
+    service.shutdown().await;
+}
