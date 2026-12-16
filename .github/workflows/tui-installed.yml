@@ -108,11 +108,13 @@ jobs:
           if not windows:
               if '${{ matrix.reference }}' == 'compatibility':
                   # The installed PTY smoke above uses the original host. For
-                  # exact cell comparisons, give the legacy visual reference
-                  # the same word wrapping as the extension.
+                  # exact cell comparisons, use the extension's wrapping and
+                  # sanitized widget rendering in the legacy visual reference.
                   widgets = '${{ steps.host.outputs.widgets }}'
                   subprocess.run(['git', 'fetch', '--no-tags', 'origin', widgets], cwd=native, check=True)
-                  for filename in ('utils.rs', 'markdown.rs'):
+                  for filename in ('ansi.rs', 'assistant_message.rs', 'bash_execution.rs',
+                                   'diff.rs', 'footer.rs', 'markdown.rs', 'select_list.rs',
+                                   'settings_list.rs', 'tool_execution.rs', 'utils.rs'):
                       source = 'crates/rpi-tui/src/' + filename
                       (native / source).write_bytes(subprocess.check_output(
                           ['git', 'show', f'{widgets}:{source}'], cwd=native))

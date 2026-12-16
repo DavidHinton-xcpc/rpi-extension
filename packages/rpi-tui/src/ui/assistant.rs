@@ -107,6 +107,20 @@ mod tests {
     }
 
     #[test]
+    fn assistant_markdown_sanitizes_decoded_terminal_controls() {
+        let row = AssistantRow::new(0, true, false);
+        let blocks = [AssistantBlock::Text("**before &#27;[2J after**".into())];
+        for finished in [false, true] {
+            row.update(&blocks, finished);
+            let rendered = row.render_document(80).lines(0, usize::MAX).join("\n");
+            assert!(rendered.contains("\x1b[1m"), "{rendered:?}");
+            assert!(!rendered.contains("\x1b[2J"), "{rendered:?}");
+            let text = rpi_tui::strip_ansi(&rendered);
+            assert!(text.contains("before  after"), "{text:?}");
+        }
+    }
+
+    #[test]
     fn closing_markdown_preserves_the_live_height_in_both_screen_modes() {
         for document in [false, true] {
             let row = AssistantRow::new(0, true, false);

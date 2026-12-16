@@ -1831,7 +1831,8 @@ def compare_durable(host, frontend, port):
             with Terminal([*command, "--no-session"], project, env) as terminal:
                 terminal.resize(68, 277)
                 terminal.wait_screen("parity-model")
-                check("enqueue", enqueue, "private  example")
+                # The payload is visible in the editor before submission.
+                check("enqueue", enqueue, 'Mutation committed ACK: action "enqueue"')
                 check("receipt", b'/durable {"action":"status","requestId":"job-1"}\r',
                       "Stored ACK lookup")
                 rows = screen(terminal.output, *terminal.size)[0]
@@ -1848,7 +1849,7 @@ def compare_durable(host, frontend, port):
             with Terminal(args, project, env) as terminal:
                 terminal.wait_screen("parity-model")
                 terminal.send(enqueue)
-                terminal.wait_screen("private  example")
+                terminal.wait_screen('Mutation committed ACK: action "enqueue"')
                 terminal.quit()
             [journal] = [p for p in session_dir.rglob("*_*.jsonl") if not p.name.endswith(".progress.jsonl")]
             with Terminal([*args, "--session", journal], project, env) as terminal:

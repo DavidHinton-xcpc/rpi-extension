@@ -10,7 +10,7 @@ transcripts. The standalone binary uses pipes to its local RPC child.
 Use a host build whose `rpi install --help` lists `rpi install rpi-tui`.
 Automatic local startup with this extension requires a host build that supports
 the workspace handoff. The current-host smoke test uses [this host source
-revision](https://github.com/bigfish1913/pi-rust/tree/381725328be531ed1c65cdf624d6089cdb6a36e1).
+revision](https://github.com/bigfish1913/pi-rust/tree/4cc622cac4957cb8e76c18cbc3452e0a83c61e3f).
 
 Install the extension once, then run `rpi` from your project directory for each session.
 
