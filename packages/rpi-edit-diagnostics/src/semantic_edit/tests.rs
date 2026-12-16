@@ -22,6 +22,16 @@ fn first_candidate(content: &str, old: &str) -> crate::semantic_edit::Candidate 
 // --- Passes still answer with the *original* text (they feed the reports) ---
 
 #[test]
+fn span_ending_in_a_newline_excludes_the_following_line() {
+    let content = "header\n一\n二\nnext";
+    let lines: Vec<_> = content.split('\n').collect();
+    assert_eq!(
+        super::line_range_of_span(&lines, content, "一\n二\n"),
+        Some((2, 3))
+    );
+}
+
+#[test]
 fn line_trimmed_pass_offers_the_indented_original() {
     let original = "fn a() {\n        let x = 1;\n}\n";
     assert_eq!(

@@ -184,8 +184,9 @@ fn push_unique(
 fn line_range_of_span(lines: &[&str], content: &str, span: &str) -> Option<(usize, usize)> {
     let start = content.find(span)?;
     let start_line = content[..start].matches('\n').count() + 1;
-    let last = start + span.len().saturating_sub(1);
-    let end_line = content[..last].matches('\n').count() + 1;
+    // A final newline belongs to the line it terminates.
+    let covered = span.strip_suffix('\n').unwrap_or(span);
+    let end_line = start_line + covered.matches('\n').count();
     (start_line <= lines.len() && end_line <= lines.len()).then_some((start_line, end_line))
 }
 

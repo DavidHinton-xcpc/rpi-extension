@@ -213,6 +213,18 @@ fn escape_sequence_difference_is_named() {
 }
 
 #[test]
+fn escape_mismatch_reports_a_candidate_ending_in_multibyte_punctuation() {
+    let message = failed_edit(
+        "utf8-escape",
+        "f.txt",
+        "header\n路径 C:\\bin。\n".as_bytes(),
+        json!([{ "oldText": r"路径 C:\\bin。", "newText": "replacement" }]),
+    );
+    assert!(message.contains("line 2 is the closest match"), "{message}");
+    assert!(message.contains(r"  | 路径 C:\bin。"), "{message}");
+}
+
+#[test]
 fn unrelated_old_text_points_at_the_first_line_and_asks_for_a_reread() {
     // The file is too short for any candidate window and nothing in the chain
     // matches: the only useful fact left is where the first line occurs.
