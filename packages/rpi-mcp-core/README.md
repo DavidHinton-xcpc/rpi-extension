@@ -176,7 +176,19 @@ Host custom-message formatting, turn-boundary timing, active-session environment
 fallbacks and the decision to retry after a host switches sessions belong to the
 embedding adapter, not this crate.
 
-## Existing protocol behavior
+## MCP 2026-07-28
+
+Set `protocolVersion` to `2026-07-28` in a named server configuration or on each direct URL request. For typed targets call `ConfiguredHttp::with_modern_protocol()` or `ConfiguredStdio::with_modern_protocol()` before discovery. Changing the protocol invalidates earlier admission. The default remains the legacy handshake.
+
+The runtime sends `server/discover` and includes client metadata on each request. It accepts HTTP JSON and POST SSE. Use `call_with_input` or `resources_with_input` to answer form elicitation through a trusted callback. Each round uses a fresh request ID, the original arguments and only the most recent `requestState` and `inputResponses`. The runtime allows eight continuations and 16 prompts per round. The callback must honor cancellation and avoid reentering the locked connection. Other methods advertise no interactive capabilities.
+
+`resources` supports URI subscriptions over stdio and HTTP. A connection owns at most 64 listeners. The runtime checks acknowledgments, correlates updates by subscription ID and restores registrations when a connection is rebuilt. Unsubscribe closes the SSE response or sends a stdio cancellation. Subscribe again after a standalone stream ends.
+
+Modern tool inputs, declared structured outputs and submitted forms use JSON Schema 2020-12. Only local JSON Pointer references are accepted. Expansion is limited to depth 40 and 8192 visited values per schema. External and cyclic references fail closed.
+
+HTTP mirrors `Mcp-Method`, `Mcp-Name` and up to 128 valid `x-mcp-header` annotations per tool. Invalid annotations exclude that tool. Treat mirrored arguments as visible to intermediaries and avoid logging sensitive headers. Modern connections do not send legacy subscribe requests or session DELETE.
+
+## Legacy protocol behavior
 
 - Persistent stdio and Streamable HTTP, initialized notification and negotiated
   protocol/session headers; supported versions: 2024-11-05, 2025-03-26, 2025-06-18.

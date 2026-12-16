@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 /// Intentionally not `Debug`: command arguments and environment may contain secrets.
 #[derive(Clone)]
 pub struct ConfiguredStdio {
+    pub(crate) modern: bool,
     pub(crate) key: String,
     pub(crate) name: String,
     pub(crate) config: StdioServer,
@@ -18,6 +19,13 @@ pub struct ConfiguredStdio {
 }
 
 impl ConfiguredStdio {
+    /// Use per-request MCP 2026-07-28 instead of the legacy handshake.
+    pub fn with_modern_protocol(mut self) -> Self {
+        self.modern = true;
+        self.generation = Arc::new(Mutex::new(None));
+        self
+    }
+
     pub fn new(
         context: &CoreRequestContext,
         server_name: &str,
@@ -60,6 +68,7 @@ impl ConfiguredStdio {
             serde_json::to_string(&(context.scope.as_str(), ["configured-stdio"], server_name))
                 .map_err(|_| "MCP stdio target identity could not be encoded")?;
         Ok(Self {
+            modern: false,
             key,
             name: server_name.into(),
             config,
@@ -72,6 +81,7 @@ impl ConfiguredStdio {
 /// Intentionally not `Debug`: URLs, opaque queries and headers may contain secrets.
 #[derive(Clone)]
 pub struct ConfiguredHttp {
+    pub(crate) modern: bool,
     pub(crate) key: String,
     pub(crate) name: String,
     pub(crate) config: HttpServer,
@@ -79,6 +89,13 @@ pub struct ConfiguredHttp {
 }
 
 impl ConfiguredHttp {
+    /// Use per-request MCP 2026-07-28 instead of the legacy handshake.
+    pub fn with_modern_protocol(mut self) -> Self {
+        self.modern = true;
+        self.generation = Arc::new(Mutex::new(None));
+        self
+    }
+
     pub fn new(
         context: &CoreRequestContext,
         server_name: &str,
@@ -106,6 +123,7 @@ impl ConfiguredHttp {
             serde_json::to_string(&(context.scope.as_str(), ["configured-http"], server_name))
                 .map_err(|_| "MCP HTTP target identity could not be encoded")?;
         Ok(Self {
+            modern: false,
             key,
             name: server_name.into(),
             config,
@@ -124,6 +142,7 @@ pub struct DiscoveryLimits {
 
 pub(crate) struct Catalog {
     pub tools: Vec<Tool>,
+    pub modern: bool,
     names: HashSet<String>,
     cursors: HashSet<String>,
     bytes: usize,
@@ -137,6 +156,7 @@ impl Catalog {
         }
         Ok(Self {
             tools: Vec::new(),
+            modern: false,
             names: HashSet::new(),
             cursors: HashSet::new(),
             bytes: 2,
@@ -168,7 +188,8 @@ impl Catalog {
                 .map_err(|_| "MCP tools/list returned an invalid tool")?;
             validate_tool_name(&tool.name)?;
             if !tool.input_schema.is_object()
-                || tool.input_schema.get("type").and_then(Value::as_str) != Some("object")
+                || (!self.modern
+                    && tool.input_schema.get("type").and_then(Value::as_str) != Some("object"))
             {
                 return Err("MCP tool inputSchema must have object type".into());
             }

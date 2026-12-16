@@ -51,6 +51,7 @@ fn main() {
     let mut input = stdin.lock();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
     let mut calls = 0;
+    let mut last_id = Value::Null;
     let mut delivery_value = "current content".to_string();
     let mut subscribed = std::collections::BTreeSet::new();
     loop {
@@ -61,6 +62,9 @@ fn main() {
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if mode("--modern") && request["method"] == "notifications/cancelled" {
+            ownership_trace(&modes, "cancelled", request["params"].clone());
+        }
         let Some(id) = request.get("id").cloned() else {
             continue;
         };
@@ -111,7 +115,58 @@ fn main() {
             assert_eq!(reply["id"], "server-ping");
             assert_eq!(reply["result"], json!({}));
         }
+        if mode("--modern") {
+            let meta = &request["params"]["_meta"];
+            assert_eq!(
+                meta["io.modelcontextprotocol/protocolVersion"],
+                "2026-07-28"
+            );
+            assert!(meta["io.modelcontextprotocol/clientCapabilities"].is_object());
+            assert!(meta["io.modelcontextprotocol/clientInfo"]["name"].is_string());
+        }
+        if mode("--modern") && method == "subscriptions/listen" {
+            let uri = &request["params"]["notifications"]["resourceSubscriptions"][0];
+            ownership_trace(&modes, "listen", id.clone());
+            writeln!(stdout,"{}",json!({"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":id},"notifications":{"resourceSubscriptions":[uri]}}})).unwrap();
+            for sub in [json!("wrong"), id] {
+                writeln!(stdout,"{}",json!({"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":uri,"_meta":{"io.modelcontextprotocol/subscriptionId":sub}}})).unwrap();
+            }
+            stdout.flush().unwrap();
+            continue;
+        }
+        if mode("--modern-input") && method == "tools/call" {
+            let params = &request["params"];
+            assert_eq!(
+                params["_meta"]["io.modelcontextprotocol/clientCapabilities"]["elicitation"]
+                    ["form"],
+                json!({})
+            );
+            assert_ne!(last_id, id);
+            last_id = id.clone();
+            let result = if params.get("requestState").is_none()
+                && params.get("inputResponses").is_none()
+            {
+                json!({"resultType":"input_required","requestState":"opaque-state"})
+            } else if params.get("requestState").is_some() {
+                assert_eq!(params["requestState"], "opaque-state");
+                json!({"resultType":"input_required","inputRequests":{"a":{"method":"elicitation/create","params":{"message":"Name?","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}}}}}}})
+            } else {
+                assert_eq!(params["inputResponses"]["a"]["action"], "decline");
+                json!({"resultType":"complete","content":[{"type":"text","text":"done"}]})
+            };
+            writeln!(
+                stdout,
+                "{}",
+                json!({"jsonrpc":"2.0","id":id,"result":result})
+            )
+            .unwrap();
+            stdout.flush().unwrap();
+            continue;
+        }
         let result = match method {
+            "server/discover" if mode("--modern") => {
+                json!({"supportedVersions":["2026-07-28"],"capabilities":{"tools":{},"resources":{}}})
+            }
             "initialize" => {
                 json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"rpi-fake-mcp","version":"1"}})
             }
@@ -297,7 +352,7 @@ fn main() {
             }
             _ => json!({}),
         };
-        let result = if mode("--process-info") && method == "tools/call" {
+        let mut result = if mode("--process-info") && method == "tools/call" {
             let mut result = result;
             result["structuredContent"] = json!({
                 "pid":std::process::id(),
@@ -308,6 +363,13 @@ fn main() {
         } else {
             result
         };
+        if mode("--modern") {
+            result["resultType"] = json!("complete");
+            if method != "tools/call" {
+                result["ttlMs"] = json!(0);
+                result["cacheScope"] = json!("private");
+            }
+        }
         if writeln!(
             stdout,
             "{}",

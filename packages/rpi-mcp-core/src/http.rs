@@ -1,4 +1,6 @@
 //! Streamable HTTP: session headers, JSON/SSE responses and cancellable I/O.
+mod listen;
+mod metadata;
 use crate::control::{Control, Deadline, MAX_MESSAGE};
 use crate::jsonrpc::{Notification, Request, Response};
 use crate::transport::{client_reply, decode_response, validate_message};
@@ -89,6 +91,7 @@ pub struct HttpTransport {
     url: url::Url,
     session: Option<String>,
     pub(crate) version: Option<String>,
+    modern_tools: std::collections::HashMap<String, Option<Value>>,
     timeout: u64,
     startup_deadline: Option<Instant>,
     operation_deadline: Option<Instant>,
@@ -146,12 +149,48 @@ impl HttpTransport {
             url,
             session: None,
             version: None,
+            modern_tools: Default::default(),
             timeout: server.timeout.clamp(1, 300),
             startup_deadline: None,
             operation_deadline: None,
             catalog_revision: AtomicU64::new(0),
             configured,
         })
+    }
+    pub(crate) fn enable_modern(&mut self, config: &McpServerConfig) -> Result<(), String> {
+        if let McpServerConfig::Http(server) = config {
+            if server
+                .headers
+                .keys()
+                .any(|key| metadata::reserved(&key.to_ascii_lowercase()))
+            {
+                return Err("reserved MCP request header".into());
+            }
+        }
+        self.version = Some(crate::MODERN_PROTOCOL_VERSION.into());
+        Ok(())
+    }
+    fn modern(&self) -> bool {
+        self.version.as_deref() == Some(crate::MODERN_PROTOCOL_VERSION)
+    }
+    pub(crate) fn prepare_tools(&mut self, tools: &mut Vec<crate::Tool>) {
+        if !self.modern() {
+            return;
+        }
+        self.modern_tools.clear();
+        tools.retain(|tool| {
+            let Ok(mirror) = metadata::annotations(&tool.input_schema) else {
+                return false;
+            };
+            // Calls through the typed API must also reject filtered tools.
+            let entry = self.modern_tools.entry(tool.name.clone());
+            if let std::collections::hash_map::Entry::Vacant(entry) = entry {
+                entry.insert(mirror.then(|| tool.input_schema.clone()));
+                true
+            } else {
+                false
+            }
+        });
     }
     pub fn set_timeout(&mut self, seconds: u64) {
         self.timeout = seconds.clamp(1, 300);
@@ -223,7 +262,8 @@ impl HttpTransport {
             Ok(result) => result,
             Err(error) => {
                 let timeout = self.cleanup_timeout(Duration::from_millis(200));
-                if !timeout.is_zero()
+                if !self.modern()
+                    && !timeout.is_zero()
                     && (error.contains("cancelled") || error.contains("timed out"))
                 {
                     if let Some(id) = id {
@@ -249,8 +289,20 @@ impl HttpTransport {
         if serde_json::to_vec(value).map_err(|e| e.to_string())?.len() > MAX_MESSAGE {
             return Err("MCP request exceeded the 16 MiB limit".into());
         }
-        let mut response = self
-            .post(value)
+        let mut post = self.post(value);
+        if self.modern() {
+            let schema = if value["method"] == "tools/call" {
+                value["params"]["name"]
+                    .as_str()
+                    .and_then(|name| self.modern_tools.get(name))
+                    .ok_or("MCP tool is absent from the admitted catalog")?
+                    .as_ref()
+            } else {
+                None
+            };
+            post = post.headers(metadata::headers(value, schema)?);
+        }
+        let mut response = post
             .send()
             .await
             .map_err(|e| format!("MCP HTTP request failed: {e}"))?;
@@ -260,15 +312,24 @@ impl HttpTransport {
                     .into(),
             );
         }
-        if !response.status().is_success() {
+        let rpc_error_status = self.modern()
+            && matches!(
+                response.status(),
+                StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
+            );
+        if !response.status().is_success() && !rpc_error_status {
             return Err(format!("MCP HTTP server returned {}", response.status()));
         }
-        let session = response
-            .headers()
-            .get("Mcp-Session-Id")
-            .map(|v| v.to_str().map(String::from))
-            .transpose()
-            .map_err(|e| format!("invalid MCP session header: {e}"))?;
+        let session = if self.modern() {
+            None
+        } else {
+            response
+                .headers()
+                .get("Mcp-Session-Id")
+                .map(|v| v.to_str().map(String::from))
+                .transpose()
+                .map_err(|e| format!("invalid MCP session header: {e}"))?
+        };
         if let Some(session) = &session {
             if session.is_empty() || !session.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
                 return Err("invalid MCP session ID".into());
@@ -308,9 +369,12 @@ impl HttpTransport {
             let result: Value = serde_json::from_slice(&bytes)
                 .map_err(|e| format!("decode MCP HTTP response: {e}"))?;
             check_raw_response(&result, id)?;
+            if rpc_error_status && !result["error"].is_object() {
+                return Err("expected MCP error response".into());
+            }
             return Ok((result, session));
         }
-        if content_type != "text/event-stream" {
+        if rpc_error_status || content_type != "text/event-stream" {
             return Err(format!("unsupported MCP HTTP content type: {content_type}"));
         }
         let mut decoder = SseDecoder::default();
@@ -333,6 +397,9 @@ impl HttpTransport {
                         && message["method"] == "notifications/tools/list_changed"
                     {
                         self.catalog_revision.fetch_add(1, Ordering::Release);
+                    }
+                    if self.modern() && message.get("id").is_some() {
+                        return Err("unexpected server request on MCP 2026-07-28 stream".into());
                     }
                     if let Some(reply) = client_reply(&message) {
                         let mut reply_request = self.post(&reply);
@@ -417,6 +484,7 @@ fn check_raw_response(value: &Value, id: &Value) -> Result<(), String> {
 /// Incremental SSE decoder: arbitrary byte boundaries, CR/LF/CRLF and multiline data.
 #[derive(Default)]
 struct SseDecoder {
+    frame_bytes: usize,
     buffer: Vec<u8>,
     data: Vec<String>,
     first: bool,
@@ -426,6 +494,10 @@ impl SseDecoder {
     fn feed(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
         let mut events = Vec::new();
         for &byte in bytes {
+            self.frame_bytes += 1;
+            if self.frame_bytes > MAX_MESSAGE {
+                return Err("MCP SSE event exceeded the 16 MiB limit".into());
+            }
             if self.skip_lf {
                 self.skip_lf = false;
                 if byte == b'\n' {
@@ -441,6 +513,7 @@ impl SseDecoder {
                     line = line.trim_start_matches('\u{feff}').into();
                 }
                 if line.is_empty() {
+                    self.frame_bytes = 0;
                     if !self.data.is_empty() {
                         events.push(self.data.join("\n"));
                         self.data.clear();

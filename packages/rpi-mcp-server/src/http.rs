@@ -4,6 +4,8 @@
 //! Each request carries its own reply channel. The session channel carries
 //! resource updates for standalone GET readers.
 
+mod modern;
+
 use crate::protocol::{serve_frames, Frame, ReplySink, MAX_FRAME};
 use crate::{McpServer, ServerOptions};
 use axum::{
@@ -258,6 +260,7 @@ impl StreamState {
 
 /// One HTTP session: its native server, inbound queue and outbound broadcast.
 struct HttpSession {
+    server: Arc<McpServer>,
     id: String,
     inbound: mpsc::Sender<Frame>,
     updates: broadcast::Sender<Value>,
@@ -302,8 +305,14 @@ impl HttpSession {
             Arc::clone(&notification_log),
             stop.subscribe(),
         );
-        let task = tokio::spawn(serve_frames(server, inbound_rx, stop_rx, notifications));
+        let task = tokio::spawn(serve_frames(
+            server.clone(),
+            inbound_rx,
+            stop_rx,
+            notifications,
+        ));
         Arc::new(Self {
+            server,
             id: uuid::Uuid::new_v4().to_string(),
             inbound,
             updates,
@@ -425,6 +434,8 @@ struct SessionEntry {
 
 #[derive(Clone)]
 pub struct AppState {
+    changes: watch::Sender<u64>,
+    listeners: Arc<tokio::sync::Semaphore>,
     sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
     factory: SessionFactory,
     token: Option<String>,
@@ -498,6 +509,7 @@ impl AppState {
     }
 
     async fn shutdown_all(&self) {
+        self.changes.send_replace(u64::MAX);
         let sessions: Vec<Arc<HttpSession>> = self
             .sessions
             .lock()
@@ -648,6 +660,26 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
     if let Err(error) = state.check_access(&headers) {
         return error.into_response();
     }
+    let parsed = match parse_frames(&body) {
+        Ok(frames) if modern::applies(&headers, &frames) => {
+            let response = if body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+                modern::post(
+                    &state,
+                    &headers,
+                    frames.into_iter().next().unwrap_or_default(),
+                )
+                .await
+            } else {
+                modern::fault(
+                    &Value::Null,
+                    -32600,
+                    "MCP 2026-07-28 requires one request per POST",
+                )
+            };
+            return with_cors(&state, &headers, response);
+        }
+        other => other,
+    };
     if let Some(version) = header(&headers, "mcp-protocol-version") {
         if !crate::protocol::supports_protocol(version) {
             return (
@@ -679,7 +711,7 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         return resume_stream(&session, resume, &state, &headers);
     }
 
-    let frames = match parse_frames(&body) {
+    let frames = match parsed {
         Ok(frames) => frames,
         Err(error) => return error.into_response(),
     };
@@ -1059,7 +1091,7 @@ fn insert_cors(headers: &mut HeaderMap, origin: &str) {
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
         header::HeaderValue::from_static(
-            "content-type, accept, authorization, mcp-session-id, mcp-protocol-version, last-event-id",
+            "content-type, accept, authorization, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
         ),
     );
     headers.insert(
@@ -1288,6 +1320,8 @@ where
 {
     let state = AppState {
         sessions: Arc::new(Mutex::new(HashMap::new())),
+        changes: watch::channel(0).0,
+        listeners: Arc::new(tokio::sync::Semaphore::new(64)),
         factory,
         token: options.token.clone(),
         allow_origins: Arc::new(options.allow_origins.clone()),
@@ -1390,6 +1424,8 @@ mod tests {
     fn state(token: Option<&str>, origins: &[&str]) -> AppState {
         AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            changes: watch::channel(0).0,
+            listeners: Arc::new(tokio::sync::Semaphore::new(64)),
             factory: Arc::new(|| Box::pin(async { Err("unused".to_string()) })),
             token: token.map(str::to_string),
             allow_origins: Arc::new(origins.iter().map(|value| value.to_string()).collect()),

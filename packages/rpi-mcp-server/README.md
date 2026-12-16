@@ -33,12 +33,24 @@ owns the transcript, which this adapter reads through bounded core requests.
 Run `rpi --mcp` by itself. The plugin rejects combinations with `--acp`,
 `--http`, `--server`, `--web`, `--webserver` and `--webui`.
 
+## MCP 2026-07-28
+
+On stdio and HTTP the server recognizes [per-request metadata](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) without `initialize`. Every request requires `params._meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. `server/discover` is optional. Tools, resource listing, template listing and resource reads return `resultType: "complete"`. Cacheable replies are private with `ttlMs: 0`.
+
+Send one JSON-RPC request per HTTP POST, with matching `MCP-Protocol-Version`, `Mcp-Method` and (for a call or read) `Mcp-Name`. Ordinary requests return JSON. Discovery and lists need no native process. Each tool call or resource read owns a short-lived native worker under `--max-sessions`. No MCP session ID is issued. Use legacy mode when subsequent HTTP calls must share conversation state. A pending native dialog can keep the worker alive until the reply or timeout.
+
+`subscriptions/listen` acknowledges supported `resourceSubscriptions` and delivers URI invalidations with the originating subscription ID. HTTP subscriptions use one POST SSE stream per request with no replay IDs. The listener broadcasts URI invalidations for state-changing modern calls, without sending transcript contents. Reads use the requesting worker's native context. Close the SSE response to cancel. On stdio, send `notifications/cancelled` with the listen ID.
+
+For a client declaring `elicitation.form`, answerable native dialogs yield `resultType: "input_required"`. Retry the same `tools/call` with a new ID, matching arguments and client metadata, the returned `requestState` and `inputResponses` keyed by the form ID. The server resumes the original operation exactly once. State is an opaque, random, single-use capability that expires with the native dialog. Keep it private. Clients without form support receive no interactive request and the native dialog is denied.
+
 ## HTTP and WebSocket
 
 ```bash
 rpi-mcp-bridge --http 127.0.0.1:8080 --cwd /path/to/workspace
 rpi-mcp-bridge --http 0.0.0.0:8080 --token "$TOKEN" --allow-origin https://ide.example
 ```
+
+The following session and replay rules apply to legacy clients.
 
 | Endpoint | Behaviour |
 | --- | --- |
@@ -195,7 +207,7 @@ The native host is located with `RPI_BIN`, a sibling `rpi` next to the bridge, o
 child with the native `--session <FILE>` flag, so an MCP client can continue an
 existing transcript.
 
-Native `ui_dialog_request` events (permission gate, `ask_user`) are answered
+In legacy mode, native `ui_dialog_request` events (permission gate, `ask_user`) are answered
 through MCP `elicitation/create` when the client advertised the `elicitation`
 capability during `initialize`:
 
@@ -221,10 +233,10 @@ to use gated tools.
 
 - MCP JSON-RPC 2.0, one frame per line on stdin/stdout; stdout carries protocol
   frames only and all diagnostics go to stderr.
-- Negotiated versions: `2025-06-18`, `2025-03-26`, `2024-11-05`, falling back to
+- Legacy handshake versions: `2025-06-18`, `2025-03-26`, `2024-11-05`, falling back to
   `2025-06-18` for an unknown request. Capabilities: `tools` and
   `resources` (`subscribe: true`).
-- Complete `initialize` before any tool or resource operation. The server also
+- In legacy mode, complete `initialize` before tool or resource operations. The server also
   accepts `notifications/initialized` and `ping`.
 
 ## Limits and lifecycle

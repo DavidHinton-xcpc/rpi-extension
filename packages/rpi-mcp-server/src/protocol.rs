@@ -18,11 +18,14 @@ use tokio::io::AsyncWrite;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
 
+pub(crate) mod modern;
+mod round;
+
 const SUPPORTED_PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Whether a client-requested MCP protocol version is one we negotiate.
 pub fn supports_protocol(version: &str) -> bool {
-    SUPPORTED_PROTOCOLS.contains(&version)
+    version == modern::VERSION || SUPPORTED_PROTOCOLS.contains(&version)
 }
 const SERVER_NAME: &str = "rpi-mcp-server";
 
@@ -105,6 +108,7 @@ pub struct McpServer {
 #[derive(Default)]
 struct ServerState {
     initialized: bool,
+    rounds: HashMap<String, round::Pending>,
     /// Keep the established one-prompt admission rule for MCP.
     prompt_claimed: bool,
     /// Dispatched tools, including requests whose tasks have not run yet.
@@ -129,7 +133,7 @@ impl Drop for PromptClaim<'_> {
 
 struct PendingToolCall {
     server: Arc<McpServer>,
-    id: Value,
+    signal: watch::Sender<bool>,
 }
 
 impl Drop for PendingToolCall {
@@ -139,7 +143,7 @@ impl Drop for PendingToolCall {
             .lock()
             .expect("server state")
             .pending_tools
-            .remove(&self.id);
+            .retain(|_, signal| !signal.same_channel(&self.signal));
     }
 }
 
@@ -238,7 +242,7 @@ impl McpServer {
         deadline: Duration,
         out: &ReplySink,
     ) -> Option<Value> {
-        if !out.supports_messages() {
+        if !out.supports_messages() || matches!(out, ReplySink::Round(_)) {
             return None;
         }
         let id = Value::String(uuid::Uuid::new_v4().to_string());
@@ -303,11 +307,11 @@ impl McpServer {
             return Err(RpcError::invalid_request("duplicate tool request ID"));
         };
         let (signal, cancelled) = watch::channel(false);
-        entry.insert(signal);
+        entry.insert(signal.clone());
         Ok((
             PendingToolCall {
                 server: self.clone(),
-                id: id.clone(),
+                signal,
             },
             cancelled,
         ))
@@ -486,7 +490,10 @@ impl McpServer {
         out: &ReplySink,
         mut cancelled: watch::Receiver<bool>,
     ) {
-        let call = match self.initialized() {
+        let modern = params
+            .as_ref()
+            .is_some_and(|p| modern::is_modern("tools/call", p));
+        let call = match modern || self.initialized() {
             true => parse_tool_call(params),
             false => Err(RpcError::invalid_request("initialize must complete first")),
         };
@@ -525,11 +532,21 @@ impl McpServer {
             };
             self.execute(call, out, &mut cancelled).await
         };
-        let response = match result {
-            Ok(value) => ok_response(id.clone(), tool_result(value, false)),
-            Err(error) => ok_response(id.clone(), tool_result(json!({"error":error}), true)),
+        let result = match result {
+            Ok(value) => tool_result(value, false),
+            Err(error) => tool_result(json!({"error":error}), true),
         };
-        let _ = send(out, response).await;
+        let response = ok_response(
+            id.clone(),
+            if modern {
+                modern::complete(result, false)
+            } else {
+                result
+            },
+        );
+        if !modern || !*cancelled.borrow() {
+            let _ = send(out, response).await;
+        }
     }
 
     async fn execute(
@@ -587,7 +604,9 @@ impl McpServer {
         event: &Value,
         out: &ReplySink,
     ) -> Option<Value> {
-        if !self.state.lock().expect("server state").elicitation {
+        if !matches!(out, ReplySink::Round(_))
+            && !self.state.lock().expect("server state").elicitation
+        {
             return None;
         }
         let ui = event.get("ui")?;
@@ -595,18 +614,19 @@ impl McpServer {
         let message = event["title"]
             .as_str()
             .filter(|title| !title.trim().is_empty())
+            .or_else(|| ui["question"].as_str())
             .unwrap_or("Approval required");
-        let answer = self
-            .client_request(
-                "elicitation/create",
-                json!({"message": message, "requestedSchema": schema}),
-                rpi_extcore::dialogs::timeout(ui),
-                out,
-            )
-            .await?;
-        // A JSON-RPC response wraps the payload in `result`; an error or a
-        // missing result is treated as a cancelled dialog.
-        let payload = answer.get("result").cloned().unwrap_or(Value::Null);
+        let params = json!({"message":message,"requestedSchema":schema});
+        let timeout = rpi_extcore::dialogs::timeout(ui);
+        let payload = if let ReplySink::Round(round) = out {
+            round.ask(self, params, timeout).await?
+        } else {
+            self.client_request("elicitation/create", params, timeout, out)
+                .await?
+                .get("result")
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
         // `dialogs::answer` re-validates the choice against the dialog's own
         // options, so a client cannot invent an answer the agent never offered.
         Some(rpi_extcore::dialogs::answer(
@@ -812,17 +832,28 @@ pub async fn run(
 #[derive(Clone)]
 pub(crate) enum ReplySink {
     Stdio(mpsc::Sender<Value>),
+    Round(Arc<round::Round>),
     Stream(broadcast::Sender<Value>),
     Json(broadcast::Sender<Value>),
 }
 
 impl ReplySink {
     fn supports_messages(&self) -> bool {
-        !matches!(self, Self::Json(_))
+        match self {
+            Self::Round(r) => r.messages(),
+            _ => !matches!(self, Self::Json(_)),
+        }
     }
 
     async fn send(&self, value: Value) -> Result<(), ()> {
+        if let Self::Round(round) = self {
+            return round.send(value).await;
+        }
+        self.send_direct(value).await
+    }
+    async fn send_direct(&self, value: Value) -> Result<(), ()> {
         match self {
+            Self::Round(_) => Err(()),
             Self::Stdio(sender) => sender.send(value).await.map_err(|_| ()),
             Self::Stream(sender) | Self::Json(sender) => {
                 sender.send(value).map(|_| ()).map_err(|_| ())
@@ -970,9 +1001,11 @@ async fn dispatch_input(
     calls: &mut JoinSet<()>,
     input: &mut (impl Stream<Item = std::io::Result<Frame>> + Unpin),
 ) -> InputEnd {
+    let mut listeners = JoinSet::new();
     let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
     loop {
         while calls.try_join_next().is_some() {}
+        while listeners.try_join_next().is_some() {}
         let Frame {
             text: line,
             reply_to,
@@ -1047,6 +1080,45 @@ async fn dispatch_input(
             continue;
         };
 
+        let params = request.params.as_ref().unwrap_or(&Value::Null);
+        let modern = modern::is_modern(&request.method, params);
+        if modern {
+            if let Some(response) = modern::preflight(&id, &request.method, params) {
+                if send(sender, response).await.is_err() {
+                    return InputEnd::Failed;
+                }
+                continue;
+            }
+            if request.method == "subscriptions/listen" {
+                if let Err(e) = server
+                    .listen(id.clone(), params, sender, &mut listeners)
+                    .await
+                {
+                    if send(sender, error_response(id, e)).await.is_err() {
+                        return InputEnd::Failed;
+                    }
+                }
+                continue;
+            }
+            if params.get("requestState").is_some() {
+                if let Err(e) = server.resume(&id, params, sender.clone()) {
+                    if send(sender, error_response(id, e)).await.is_err() {
+                        return InputEnd::Failed;
+                    }
+                }
+                continue;
+            }
+            if request.method == "resources/read" {
+                let response = match server.read_resource(request.params).await {
+                    Ok(result) => ok_response(id, modern::complete(result, true)),
+                    Err(error) => error_response(id, error),
+                };
+                if send(sender, response).await.is_err() {
+                    return InputEnd::Failed;
+                }
+                continue;
+            }
+        }
         if request.method == "tools/call" {
             let permit = match Arc::clone(&permits).try_acquire_owned() {
                 Ok(permit) => permit,
@@ -1068,7 +1140,15 @@ async fn dispatch_input(
                     continue;
                 }
             };
-            let sender = sender.clone();
+            let sender = if modern {
+                ReplySink::Round(Arc::new(round::Round::new(
+                    id.clone(),
+                    params,
+                    sender.clone(),
+                )))
+            } else {
+                sender.clone()
+            };
             calls.spawn(async move {
                 let _permit = permit;
                 registration
@@ -1108,7 +1188,7 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 /// Queue one outbound frame. A lost stdio reader stops the dispatcher.
 async fn send(out: &ReplySink, value: Value) -> Result<(), ()> {
     let result = out.send(value).await;
-    if matches!(out, ReplySink::Stdio(_)) {
+    if matches!(out, ReplySink::Stdio(_) | ReplySink::Round(_)) {
         return result;
     }
     // Other requests can still use the dispatcher after one reader disconnects.
@@ -1262,7 +1342,7 @@ fn format_outcome(outcome: RunOutcome) -> &'static str {
 /// no answerable shape (a plain message, for instance).
 fn elicitation_schema(ui: &Value) -> Option<Value> {
     match ui.get("kind").and_then(Value::as_str)? {
-        "selector" => {
+        "selector" | "confirm" => {
             let titles = rpi_extcore::dialogs::titles(ui)?;
             if titles.is_empty() {
                 return None;

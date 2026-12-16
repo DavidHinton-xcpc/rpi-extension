@@ -1,10 +1,11 @@
 {
   "type": "object",
   "properties": {
-    "url": {"type": "string", "description": "Direct Streamable HTTP MCP endpoint (HTTP(S) with host, not legacy /sse); exclusive with configPath/server. No embedded credentials or configured auth headers. Private/loopback hosts allowed, redirects disabled; trust the endpoint. HTTP subscribe is unsupported; configured HTTP targets have the same limitation."},
+    "protocolVersion": {"type":"string", "enum":["2026-07-28","2025-06-18"], "description":"Direct url only. Use 2026-07-28 for stateless MCP. Configured servers use their own protocolVersion."},
+    "url": {"type": "string", "description": "Direct Streamable HTTP MCP endpoint (HTTP(S) with host, not legacy /sse); exclusive with configPath/server. No embedded credentials or configured auth headers. Private/loopback hosts allowed, redirects disabled; trust the endpoint. HTTP subscribe requires 2026-07-28."},
     "configPath": {"type": "string", "description": "Explicit MCP config path (relative to host workspace or absolute). Optional; defaults to automatic config discovery. Mutually exclusive with url. Use trusted configs."},
-    "server": {"type": "string", "description": "Exact enabled mcpServers key. Required for configured targets. subscribe requires configured stdio."},
-    "action": {"type": "string", "enum": ["list", "read", "subscribe", "unsubscribe"], "default": "list", "description": "Defaults to list (aggregates resources, not resource templates). read/subscribe/unsubscribe require uri. subscribe registers stdio notifications; no initial read, updates arrive at TurnEnd. Repeat subscribe starts a new local lifetime and drops old queued updates. unsubscribe stops local delivery/purges queued content even if remote cleanup fails; returned unsubscribed=true is not a remote acknowledgement."},
+    "server": {"type": "string", "description": "Exact enabled mcpServers key. Required for configured targets. Subscriptions use stdio or modern HTTP."},
+    "action": {"type": "string", "enum": ["list", "read", "subscribe", "unsubscribe"], "default": "list", "description": "Defaults to list (aggregates resources, not resource templates). read/subscribe/unsubscribe require uri. subscribe registers resource notifications; no initial read, updates arrive at TurnEnd. Repeat subscribe starts a new local lifetime and drops old queued updates. unsubscribe stops local delivery/purges queued content even if remote cleanup fails; returned unsubscribed=true is not a remote acknowledgement."},
     "uri": {"type": "string", "description": "Exact server resource URI, required for read/subscribe/unsubscribe; ignored by list. Opaque string forwarded verbatim, not a local filesystem path and not locally URI-validated. Prefer a URI returned by list; the server determines access and existence."},
     "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 300, "description": "Per-request deadline in seconds, 1-300; omission uses configured timeout clamped to 1-300 (configuration default 60), or 60 for direct url. Not the subscription lifetime or a guarantee of update delivery. Each handshake/list/read/registration request has its own deadline."}
   },
@@ -14,6 +15,6 @@
   ],
   "allOf": [
     {"if": {"properties": {"action": {"enum": ["read", "subscribe", "unsubscribe"]}}, "required": ["action"]}, "then": {"required": ["uri"]}},
-    {"if": {"properties": {"action": {"const": "subscribe"}}, "required": ["action"]}, "then": {"required": ["server"], "not": {"required": ["url"]}}}
+    {"if": {"properties": {"action": {"const": "subscribe"}}, "required": ["action"]}, "then": {"anyOf": [{"required":["server"]},{"required":["url","protocolVersion"],"properties":{"protocolVersion":{"const":"2026-07-28"}}}]}}
   ]
 }

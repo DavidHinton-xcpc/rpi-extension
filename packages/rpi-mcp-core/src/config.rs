@@ -148,11 +148,17 @@ impl ToolPolicy {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ServerControls {
+    pub startup: Option<u64>,
+    pub modern: bool,
+}
+
 pub(crate) fn server_controls(
     text: &str,
     server: &str,
     tool: Option<&str>,
-) -> Result<Option<u64>, String> {
+) -> Result<ServerControls, String> {
     let document: Value =
         serde_json::from_str(text).map_err(|e| format!("invalid mcp config: {e}"))?;
     let config = &document["mcpServers"][server];
@@ -173,7 +179,7 @@ pub(crate) fn server_controls(
                 });
         policy.check(server, tool, database)?;
     }
-    config
+    let startup = config
         .get("startupTimeout")
         .map(|value| {
             value
@@ -183,7 +189,11 @@ pub(crate) fn server_controls(
                     format!("MCP startupTimeout for {server:?} must be an integer from 1 to 300")
                 })
         })
-        .transpose()
+        .transpose()?;
+    Ok(ServerControls {
+        startup,
+        modern: crate::modern::selected(config.get("protocolVersion"))?,
+    })
 }
 
 fn validate_name(name: &str) -> Result<(), String> {

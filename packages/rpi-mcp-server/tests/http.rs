@@ -1418,3 +1418,111 @@ mod standalone_stream {
         assert_eq!(malformed.status(), 400);
     }
 }
+
+fn modern_post(
+    base: &str,
+    version: &str,
+    method: &str,
+    mut params: Value,
+) -> reqwest::RequestBuilder {
+    params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":version,"io.modelcontextprotocol/clientCapabilities":{}});
+    client()
+        .post(format!("{base}/mcp"))
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", version)
+        .header("Mcp-Method", method)
+        .json(&json!({"jsonrpc":"2.0","id":"check","method":method,"params":params}))
+}
+
+#[tokio::test]
+async fn modern_http_validates_headers_and_reports_supported_versions() {
+    let base = start(None).await;
+    let v = "2026-07-28";
+    for (req, status, code) in [
+        (
+            modern_post(&base, v, "resources/read", json!({"uri":"mem://x"})),
+            400,
+            -32020,
+        ),
+        (
+            modern_post(&base, v, "tools/call", json!({"name":"rpi_prompt"}))
+                .header("Mcp-Name", "rpi_state"),
+            400,
+            -32020,
+        ),
+        (
+            modern_post(&base, v, "tools/list", json!({})).header("Mcp-Method", "tools/call"),
+            400,
+            -32020,
+        ),
+        (
+            modern_post(&base, v, "resources/read", json!({"uri":"中文"}))
+                .header("Mcp-Name", "=?base64?5Lit5paH?="),
+            200,
+            -32602,
+        ),
+        (modern_post(&base, v, "ping", json!({})), 404, -32601),
+        (
+            modern_post(&base, "2099-01-01", "server/discover", json!({})),
+            400,
+            -32022,
+        ),
+    ] {
+        let response = req.send().await.unwrap();
+        assert_eq!(response.status(), status);
+        assert!(response.headers().get("mcp-session-id").is_none());
+        let reply: Value = response.json().await.unwrap();
+        assert_eq!(reply["id"], "check");
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+        if code == -32022 {
+            assert_eq!(reply["error"]["data"]["supported"][0], v);
+        }
+    }
+}
+
+#[tokio::test]
+async fn modern_http_releases_each_worker_and_never_creates_a_client_session() {
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let mut options = HttpOptions::new(&address);
+    options.max_sessions = 1;
+    tokio::spawn(serve_listener(
+        listener,
+        options,
+        settling_factory_logged(commands.clone()),
+    ));
+    let base = format!("http://{address}");
+    for method in ["server/discover", "tools/list", "tools/call", "tools/call"] {
+        let mut request = modern_post(
+            &base,
+            "2026-07-28",
+            method,
+            if method == "tools/call" {
+                json!({"name":"rpi_prompt","arguments":{"message":"hello"}})
+            } else {
+                json!({})
+            },
+        );
+        if method == "tools/call" {
+            request = request.header("Mcp-Name", "rpi_prompt");
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(!response.headers().contains_key("mcp-session-id"));
+        let reply: Value = response.json().await.unwrap();
+        assert_eq!(reply["result"]["resultType"], "complete", "{reply}");
+        if method == "tools/call" {
+            assert_eq!(reply["result"]["isError"], false);
+        }
+    }
+    assert_eq!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c["type"] == "prompt")
+            .count(),
+        2
+    );
+}

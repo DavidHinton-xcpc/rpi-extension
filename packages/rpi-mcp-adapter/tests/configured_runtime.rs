@@ -302,3 +302,69 @@ fn timed_out_typed_call_does_not_cancel_caller_or_reconnect() {
     assert_eq!(f.records(), before);
     drop(rt);
 }
+
+#[test]
+fn modern_stdio_config_and_typed_target_use_discovery_without_initialize() {
+    let fixture = Fixture::new(&["--modern"], 5);
+    let rt = McpRuntime::new();
+    let target = fixture.target.clone().with_modern_protocol();
+    let control = Control::default();
+    let found = rt.discover_stdio(&target, limits(), &control).unwrap();
+    assert_eq!(found.info.protocol_version, "2026-07-28");
+    let result = rt
+        .call_stdio(&target, "echo", json!({"value":"ok"}), &control)
+        .unwrap();
+    assert_eq!(result["content"][0]["text"], "echo:ok");
+    let config = fixture.dir.join("modern.json");
+    fs::write(&config,json!({"mcpServers":{"fixture":{
+        "command":env!("CARGO_BIN_EXE_fake_mcp_server"),"args":["--modern"],"protocolVersion":"2026-07-28"
+    }}}).to_string()).unwrap();
+    let server = rt
+        .discover_from_config(config.to_str().unwrap(), "fixture")
+        .unwrap();
+    assert_eq!(server.info.protocol_version, "2026-07-28");
+    assert_eq!(fixture.requests("initialize"), 0);
+    assert_eq!(fixture.requests("server/discover"), 1);
+    rt.shutdown_connections();
+}
+
+#[test]
+fn modern_stdio_correlates_listeners_and_keeps_round_state_local() {
+    let fixture = Fixture::new(&[], 5);
+    let path = fixture.dir.join("modern.json");
+    fs::write(&path,json!({"mcpServers":{"test":{
+        "command":env!("CARGO_BIN_EXE_fake_mcp_server"),
+        "args":["--modern","--modern-input",format!("--ownership-log={}",fixture.trace.display())],
+        "protocolVersion":"2026-07-28","timeout":4
+    }}}).to_string()).unwrap();
+    let rt = McpRuntime::new();
+    let ctx = CoreRequestContext::default();
+    let control = Control::default();
+    let mut p = json!({"configPath":path,"server":"test","action":"subscribe","uri":"mem://alpha"});
+    rt.resources(&ctx, &p, &control).unwrap();
+    let deadline = Instant::now() + WINDOW;
+    loop {
+        if let Some(update) = rt.take_resource_updates(None).first() {
+            assert_eq!(update.text, "mem://alpha\nvalue-of-mem://alpha");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    p["action"] = json!("unsubscribe");
+    rt.resources(&ctx, &p, &control).unwrap();
+    let call = json!({"configPath":path,"server":"test","tool":"echo","arguments":{"value":"ok"}});
+    let result = rt
+        .call_with_input(&ctx, &call, &control, |_, _| Ok(()), &mut |params, _| {
+            assert_eq!(params["message"], "Name?");
+            Ok(json!({"action":"decline"}))
+        })
+        .unwrap();
+    assert_eq!(result["content"][0]["text"], "done");
+    assert_eq!(fixture.requests("tools/call"), 3);
+    assert_eq!(fixture.requests("resources/read"), 1);
+    let records = fixture.records();
+    let find = |name: &str| records.iter().find(|r| r["event"] == name).unwrap()["details"].clone();
+    assert_eq!(find("listen"), find("cancelled")["requestId"]);
+    rt.shutdown_connections();
+}

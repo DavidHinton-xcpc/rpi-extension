@@ -1,6 +1,7 @@
 {
   "type": "object",
   "properties": {
+    "protocolVersion": {"type":"string", "enum":["2026-07-28","2025-06-18"], "description":"Direct url only. Use 2026-07-28 for stateless MCP. Configured servers use their own protocolVersion."},
     "url": {"type": "string", "description": "Direct Streamable HTTP MCP endpoint (HTTP(S) with host, not legacy /sse); mutually exclusive with configPath/server. No embedded credentials or configured auth headers. Private/loopback hosts allowed, redirects disabled. Use a trusted endpoint; configPath+server supports configured headers."},
     "configPath": {"type": "string", "description": "Explicit MCP config path (relative to host workspace or absolute). Optional; defaults to automatic config discovery. Mutually exclusive with url. Use trusted configs."},
     "server": {"type": "string", "description": "Exact enabled mcpServers key. Supply it to list tools on one configured server."},

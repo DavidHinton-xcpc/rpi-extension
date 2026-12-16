@@ -66,7 +66,15 @@ Bridge options: `--cwd`, `--model`, `--provider`, `--session-dir`, `--resume`,
 `PATH`.
 
 For a client that speaks HTTP instead of spawning processes, point it at
-`http://127.0.0.1:8080/mcp` and let it run the `initialize` handshake. The server
+`http://127.0.0.1:8080/mcp`. For [MCP 2026-07-28](../packages/rpi-mcp-server/README.md#mcp-2026-07-28), send a single POST with `Content-Type: application/json`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2026-07-28` and `Mcp-Method: server/discover`.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+Modern clients use `subscriptions/listen` with `notifications.resourceSubscriptions` for URI updates. Check the first acknowledgment, correlate the subscription ID and close the HTTP stream to cancel. A `tools/call` response with `resultType: "input_required"` pauses the native operation. Obtain the user's response, preserve the opaque state and retry with a new ID as described in the [bridge protocol guide](../packages/rpi-mcp-server/README.md#mcp-2026-07-28).
+
+Legacy clients start with the `initialize` handshake. The server
 returns `Mcp-Session-Id`, requires it on later requests, and answers `404` once a
 session is gone.
 

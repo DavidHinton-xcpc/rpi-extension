@@ -13,6 +13,7 @@ const SECRET: &str = "HTTP-SECRET-CANARY";
 #[derive(Clone)]
 enum Mode {
     Json,
+    Modern,
     Sse,
     Status(u16),
     Malformed,
@@ -272,6 +273,40 @@ fn serve(
         return;
     }
     let id = request.body["id"].clone();
+    if matches!(mode, Mode::Modern) {
+        let mut result = match method {
+            "server/discover" => {
+                json!({"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},
+                "_meta":{"io.modelcontextprotocol/serverInfo":{"name":"loopback","version":"1"}}})
+            }
+            "tools/list" => json!({"tools":[
+                {"name":"bad","inputSchema":{"type":"object","items":{"type":"string","x-mcp-header":"illegal"}}},
+                {"name":"中文","inputSchema":{"type":"object","properties":{
+                    "tenant":{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"}}},
+                    "debug":{"type":"boolean","x-mcp-header":"Debug"},
+                    "page":{"type":"integer","x-mcp-header":"Page"}
+                }}}
+            ]}),
+            "tools/call" => raw_result(),
+            "resources/read" => {
+                json!({"contents":[{"uri":request.body["params"]["uri"],"text":"ok"}]})
+            }
+            _ => panic!("unexpected modern request"),
+        };
+        result["resultType"] = json!("complete");
+        result["ttlMs"] = json!(0);
+        result["cacheScope"] = json!("private");
+        let body = json!({"jsonrpc":"2.0","id":id,"result":result});
+        reply(
+            &mut stream,
+            200,
+            "text/event-stream",
+            "Mcp-Session-Id: ignored\r\n",
+            format!("data: {body}\r\n\r\n").as_bytes(),
+            true,
+        );
+        return;
+    }
     let result = match method {
         "initialize" => {
             json!({"protocolVersion":if matches!(mode,Mode::BadVersion) { SECRET } else { "2025-03-26" },
@@ -1042,4 +1077,85 @@ fn cancellation_and_timeout_abort_headers_or_stalled_body_and_retire_without_rep
             assert_eq!(fixture.count("initialize"), 1);
         }
     }
+}
+
+#[test]
+fn modern_http_sends_matching_headers_and_isolates_legacy_generations() {
+    let fixture = Fixture::new(Mode::Json);
+    let rt = McpRuntime::new();
+    let legacy = fixture.target();
+    fixture.discover(&rt, &legacy);
+    fixture.set(Mode::Modern);
+    let target = legacy.clone().with_modern_protocol();
+    let found = fixture.discover(&rt, &target);
+    assert_eq!(found.info.name, "loopback");
+    assert_eq!(found.tools.len(), 1);
+    assert_eq!(found.tools[0].name, "中文");
+    assert!(rt
+        .call_http(&legacy, "echo", json!({}), &Control::default())
+        .is_err());
+    let args = json!({"tenant":{"region":"中文"},"debug":false,"page":3});
+    let result = rt
+        .call_http(&target, "中文", args, &Control::default())
+        .unwrap();
+    assert_eq!(result["resultType"], "complete");
+    rt.shutdown_connections();
+    let records = fixture.records();
+    let start = records
+        .iter()
+        .position(|r| r.body["method"] == "server/discover")
+        .unwrap();
+    assert_eq!(records.len() - start, 3);
+    for request in &records[start..] {
+        assert_eq!(request.verb, "POST");
+        assert!(!request.headers.contains_key("mcp-session-id"));
+        assert_eq!(request.body["method"], request.headers["mcp-method"]);
+        assert_eq!(request.headers["mcp-protocol-version"], "2026-07-28");
+        let meta = &request.body["params"]["_meta"];
+        assert_eq!(
+            meta["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+        assert!(meta["io.modelcontextprotocol/clientCapabilities"].is_object());
+    }
+    let call = &records.last().unwrap().headers;
+    assert_eq!(call["mcp-name"], "=?base64?5Lit5paH?=");
+    assert_eq!(call["mcp-param-region"], "=?base64?5Lit5paH?=");
+    assert_eq!(call["mcp-param-debug"], "false");
+    assert_eq!(call["mcp-param-page"], "3");
+}
+
+#[test]
+fn modern_direct_url_resources_use_uri_as_name_and_reject_unknown_versions() {
+    let fixture = Fixture::new(Mode::Modern);
+    let rt = McpRuntime::new();
+    let mut params = json!({"url":fixture.url,"protocolVersion":"unsupported","action":"read","uri":"mem://alpha"});
+    assert!(rt
+        .resources(&context(), &params, &Control::default())
+        .is_err());
+    assert!(fixture.records().is_empty());
+    params["protocolVersion"] = json!("2026-07-28");
+    rt.resources(&context(), &params, &Control::default())
+        .unwrap();
+    let records = fixture.records();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1].headers["mcp-name"], "mem://alpha");
+}
+
+#[test]
+fn modern_http_rejects_filtered_calls_and_reserved_header_overrides_locally() {
+    let fixture = Fixture::new(Mode::Modern);
+    let rt = McpRuntime::new();
+    let control = Control::default();
+    let mut target = fixture.target().with_modern_protocol();
+    target
+        .config
+        .headers
+        .insert("mcp-method".into(), "tools/call".into());
+    assert!(rt.discover_http(&target, limits(), &control).is_err());
+    assert!(fixture.records().is_empty());
+    let target = fixture.target().with_modern_protocol();
+    fixture.discover(&rt, &target);
+    assert!(rt.call_http(&target, "bad", json!({}), &control).is_err());
+    assert_eq!(fixture.count("tools/call"), 0);
 }

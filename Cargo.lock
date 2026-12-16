@@ -3245,8 +3245,10 @@ dependencies = [
 name = "rpi-mcp-core"
 version = "0.1.6"
 dependencies = [
+ "base64 0.22.1",
  "fs2",
  "glob",
+ "jsonschema",
  "nix",
  "reqwest 0.12.28",
  "rpi-plugin-sdk",
@@ -3261,9 +3263,11 @@ name = "rpi-mcp-server"
 version = "0.1.11"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "reqwest 0.12.28",
  "rpi-extcore",
+ "rpi-mcp-core",
  "rpi-plugin-sdk",
  "rpi-stdio",
  "serde",

@@ -19,6 +19,7 @@ pub use crate::http::http_request;
 type WriteJob = (String, SyncSender<Result<(), String>>);
 #[derive(Debug)]
 pub struct StdioTransport {
+    modern: Arc<std::sync::atomic::AtomicBool>,
     child: ProcessTree,
     writer: Option<SyncSender<WriteJob>>,
     stdout: Option<Receiver<Result<String, String>>>,
@@ -123,6 +124,8 @@ impl StdioTransport {
         let replies = writes.clone();
         let catalog_revision = Arc::new(AtomicU64::new(0));
         let reader_revision = catalog_revision.clone();
+        let modern = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_modern = modern.clone();
         let reader = std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -133,7 +136,39 @@ impl StdioTransport {
                         // notification (no id → hand to the dispatcher, which turns
                         // e.g. `resources/updated` into a fresh read).
                         if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                            if reader_modern.load(Ordering::Acquire)
+                                && value.get("id").is_some()
+                                && value["result"]["_meta"][crate::runtime::listen::SUB_ID]
+                                    == value["id"]
+                                && value["result"]["resultType"] == "complete"
+                                && value["jsonrpc"] == "2.0"
+                                && value["id"]
+                                    .as_u64()
+                                    .is_some_and(|id| id >= crate::runtime::listen::FIRST_ID)
+                            {
+                                if let Some(notifications) = &notifications {
+                                    let _ = notifications.try_send(value);
+                                }
+                                continue;
+                            }
                             if value.get("method").is_some() && validate_message(&value).is_ok() {
+                                if reader_modern.load(Ordering::Acquire) {
+                                    if value.get("id").is_some() {
+                                        let _ = sender.send(Err(
+                                            "unexpected server request on MCP 2026-07-28 stream"
+                                                .into(),
+                                        ));
+                                        break;
+                                    }
+                                    if value["method"] == crate::runtime::listen::ACK {
+                                        if sender.send(Ok(line)).is_err() {
+                                            break;
+                                        }
+                                    } else if let Some(notifications) = &notifications {
+                                        let _ = notifications.try_send(value);
+                                    }
+                                    continue;
+                                }
                                 match client_reply(&value) {
                                     Some(reply) => {
                                         let (done, ignored) = mpsc::sync_channel(1);
@@ -189,6 +224,7 @@ impl StdioTransport {
             }
         });
         Ok(Self {
+            modern,
             child,
             writer: Some(writes),
             stdout: Some(receiver),
@@ -237,6 +273,36 @@ impl StdioTransport {
         );
         self.finish(result)
     }
+    pub(crate) fn enable_modern(&self) {
+        self.modern.store(true, Ordering::Release);
+    }
+    pub(crate) fn listen(
+        &mut self,
+        request: &Request,
+        uri: &str,
+        control: &Control,
+    ) -> Result<(), String> {
+        use crate::runtime::listen::{acknowledged, SUB_ID};
+        let deadline = Deadline::new(self.timeout, &request.method, control);
+        self.write(
+            &serde_json::to_value(request).map_err(|e| e.to_string())?,
+            &deadline,
+        )?;
+        loop {
+            let line = receive(
+                self.stdout.as_ref().ok_or("closed MCP connection")?,
+                &deadline,
+            )??;
+            let value: Value =
+                serde_json::from_str(&line).map_err(|_| "malformed MCP acknowledgment")?;
+            if acknowledged(&value, request.id, uri) {
+                return Ok(());
+            }
+            if value["id"] == request.id || value["params"]["_meta"][SUB_ID] == request.id {
+                return Err("server did not acknowledge requested resource subscription".into());
+            }
+        }
+    }
     pub fn request(&mut self, request: &Request) -> Result<Response, String> {
         self.request_control(request, &Control::default())
     }
@@ -262,6 +328,14 @@ impl StdioTransport {
                     .map_err(|e| format!("decode MCP response: {e}"))?;
                 validate_message(&value)?;
                 if value.get("method").is_some() {
+                    if value.get("id").is_some()
+                        && request.params.as_ref().is_some_and(|p| {
+                            p["_meta"]["io.modelcontextprotocol/protocolVersion"]
+                                == crate::MODERN_PROTOCOL_VERSION
+                        })
+                    {
+                        return Err("unexpected MCP 2026-07-28 server request".into());
+                    }
                     if let Some(reply) = client_reply(&value) {
                         self.write(&reply, &deadline)?;
                     }
@@ -273,6 +347,11 @@ impl StdioTransport {
                 return decode_response(value, request.id);
             }
         })();
+        if self.modern.load(Ordering::Acquire) && result.is_err() && deadline.check().is_err() {
+            let mut cleanup = Deadline::new(1, "notifications/cancelled", &Control::default());
+            cleanup.end = Instant::now() + std::time::Duration::from_millis(150);
+            let _=self.write(&json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":request.id}}),&cleanup);
+        }
         self.finish(result)
     }
     fn finish<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
