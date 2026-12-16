@@ -76,7 +76,7 @@ impl ExternalRunTracker {
             "completed" if self.messages.stop_reason.as_deref() == Some("length") => {
                 Ok(RunOutcome::TokenLimit)
             }
-            "completed" => Ok(RunOutcome::Completed),
+            "completed" | "compacted" | "declined" => Ok(RunOutcome::Completed),
             "failed" => Err(event["error"]
                 .as_str()
                 .filter(|error| !error.is_empty())

@@ -81,6 +81,23 @@ fn settle_completes_the_run_and_repairs_the_final_text() {
 }
 
 #[test]
+fn autonomous_compaction_settles_normally_without_emitting_a_reply() {
+    let mut tracker = ExternalRunTracker::default();
+    for outcome in ["compacted", "declined"] {
+        tracker.observe(&external_started("exec-1"));
+        let settled = tracker.observe(&json!({"type":"agent_settled","requestId":null,
+            "executionId":"exec-1","lane":"main","outcome":outcome,"summary":"summary"}));
+        assert_eq!(
+            settled.outcome,
+            Some(Ok(RunOutcome::Completed)),
+            "{outcome}"
+        );
+        assert!(settled.deltas.is_empty());
+        assert!(!tracker.active());
+    }
+}
+
+#[test]
 fn aborted_and_failed_settlements_resolve_the_outcome() {
     let mut tracker = ExternalRunTracker::default();
     tracker.observe(&external_started("exec-1"));
