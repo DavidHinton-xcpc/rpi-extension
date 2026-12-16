@@ -49,26 +49,31 @@ pub fn validate(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn write_paths(list: &Value) -> Result<BTreeSet<String>, String> {
+    if !cfg!(unix) {
+        return Err("scoped writes require a Unix host".into());
+    }
+    let list = list
+        .as_array()
+        .filter(|v| (1..=16).contains(&v.len()))
+        .ok_or("write scope must name 1 to 16 files")?;
+    let mut paths = BTreeSet::new();
+    for value in list {
+        let path = value.as_str().ok_or("write scope must contain strings")?;
+        validate(path)?;
+        if !paths.insert(path.to_owned()) {
+            return Err("duplicate write path".into());
+        }
+    }
+    Ok(paths)
+}
+
 impl Checkout {
     pub fn plan(id: Uuid, args: &Value) -> Result<Option<Self>, String> {
         let Some(list) = args.get("writePaths") else {
             return Ok(None);
         };
-        if !cfg!(unix) {
-            return Err("worktree writes require a Unix host".into());
-        }
-        let list = list
-            .as_array()
-            .filter(|v| (1..=16).contains(&v.len()))
-            .ok_or("writePaths must name 1 to 16 files")?;
-        let mut paths = BTreeSet::new();
-        for value in list {
-            let path = value.as_str().ok_or("writePaths must contain strings")?;
-            validate(path)?;
-            if !paths.insert(path.to_owned()) {
-                return Err("duplicate write path".into());
-            }
-        }
+        let paths = write_paths(list)?;
         Ok(Some(Self {
             root: crate::saved::checkout_path(id)?,
             paths,

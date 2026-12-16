@@ -1,5 +1,10 @@
 """Run intercom in the real RPC host against a loopback model with a private profile."""
 import argparse
+import collaboration
+import coordination
+import live_tools
+import shared
+import herdr_live
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -8,6 +13,7 @@ import queue
 import subprocess
 import sys
 import tempfile
+import teams
 import threading
 import time
 
@@ -592,7 +598,7 @@ def stress(command, env, root, release, rounds):
     print(f"PASS six concurrent workers, {6 * rounds} tasks, capacity, wake accounting and cleanup")
 
 
-def smoke(rpi, extension, mess, rounds=0):
+def smoke(rpi, extension, mess, rounds=0, herdr=None):
     requests = []
     writer_results = []
     workers = []
@@ -603,6 +609,8 @@ def smoke(rpi, extension, mess, rounds=0):
     busy = threading.Event()
     resume = threading.Event()
     provider_errors = []
+    collab = collaboration.CollaborationModel()
+    live = live_tools.Model()
 
     class Model(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -618,7 +626,10 @@ def smoke(rpi, extension, mess, rounds=0):
                     content = "".join(part.get("text", "") for part in content)
                 is_call = last["role"] == "user" and content.startswith("fixture:")
                 writer = {tool["function"]["name"] for tool in body.get("tools", [])} == {"read", "edit", "write"}
-                if writer and last["role"] == "user" and "writer-fixture:" in content:
+                response = live.response(body, content)
+                if response is not None:
+                    delta, is_call = response
+                elif writer and last["role"] == "user" and "writer-fixture:" in content:
                     assert release.wait(timeout=10)
                     request = json.loads(content.split("writer-fixture:", 1)[1])
                     is_call = True
@@ -643,6 +654,8 @@ def smoke(rpi, extension, mess, rounds=0):
                     reports.append(content)
                     received.set()
                     delta = {"content": "Report received."}
+                elif content.startswith("You are the matrix-"):
+                    delta = {"content": collab.answer(content, body)}
                 elif content.startswith("You are the stress-"):
                     assert release.wait(timeout=15)
                     delta = {"content": content.split("\n\n")[-1]}
@@ -667,7 +680,10 @@ def smoke(rpi, extension, mess, rounds=0):
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     # A stopped client can abort the response on Windows (WSAECONNABORTED).
                     interrupted = {"wait", "stop during execution", "interrupted work", "crash fixture"}
-                    if content.rsplit("\n\n", 1)[-1] not in interrupted:
+                    task = content.rsplit("\n\n", 1)[-1]
+                    cancelled_close = (content.startswith("You are the matrix-") and len(collab.closes) >= 3
+                                       and task.startswith("Stop doing project work."))
+                    if task not in interrupted and not cancelled_close:
                         raise
             except BaseException as error:
                 provider_errors.append(repr(error))
@@ -683,14 +699,15 @@ def smoke(rpi, extension, mess, rounds=0):
             agent.mkdir()
             (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
                 "api": "openai-completions", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
-                "apiKey": "fixture-only", "models": [{"id": "fixture", "name": "fixture",
-                    "reasoning": False, "input": ["text"], "contextWindow": 32768, "maxTokens": 1024}]
+                "apiKey": "fixture-only", "models": [{"id": name, "name": name,
+                    "reasoning": False, "input": ["text"], "contextWindow": 32768, "maxTokens": 1024}
+                    for name in ("fixture", "fixture-team", "fixture-role")]
             }}}), encoding="utf-8")
             (agent / "settings.json").write_text(json.dumps({"defaultProvider": "fixture",
                 "defaultModel": "fixture", "defaultThinkingLevel": "off"}), encoding="utf-8")
             env = {key: value for key, value in os.environ.items()
                    if not key.endswith(("_API_KEY", "_AUTH_TOKEN")) and key not in
-                   ("RPI_SESSION_ID", "RPI_EXTENSIONS_DIR", "RPI_PROVIDER", "RPI_MODEL", "RPI_INTERCOM_CHECKS")}
+                   ("RPI_SESSION_ID", "RPI_EXTENSIONS_DIR", "RPI_PROVIDER", "RPI_MODEL", "RPI_INTERCOM_CHECKS", "RPI_INTERCOM_WORKER_EXTENSION", "RPI_INTERCOM_WORKER_BRIDGE")}
             env.update(RPI_CODING_AGENT_DIR=str(agent), RPI_OFFLINE="1", TMPDIR=str(root), TEMP=str(root), TMP=str(root))
             command = [str(rpi), "--mode", "rpc", "--offline", "--local-only", "--extension", str(extension),
                        "--session-dir", str(root / "sessions"), "--no-builtin-tools", "--no-skills",
@@ -780,8 +797,15 @@ def smoke(rpi, extension, mess, rounds=0):
                 rpc.close()
             assert not list(root.glob("rpi-intercom-*")), list(root.iterdir())
             recovery_smoke(command, env, root, workers, received, release, started)
+            collaboration.exercise(Rpc, command, env, root, collab, received, reports)
+            teams.exercise(Rpc, command, env, root, workers, received, release)
+            coordination.exercise(Rpc, command, env, root, workers)
+            live_tools.exercise(Rpc, command, env, root, live, received, extension)
             if os.name == "posix":
                 worktree_smoke(command, env, root, received, release, writer_results)
+                shared.exercise(Rpc, command, env, root, received, release, writer_results)
+            if herdr:
+                herdr_live.exercise(Rpc, command, env, root, herdr)
             if mess:
                 peer_smoke(mess, command, env, root, received, reports)
             if rounds > 0:
@@ -799,5 +823,6 @@ if __name__ == "__main__":
     parser.add_argument("--rpi", type=Path, required=True)
     parser.add_argument("--extension", type=Path, required=True)
     parser.add_argument("--mess", type=Path, help="also test two native sessions using this rpi-mess binary")
+    parser.add_argument("--herdr", type=Path, help="run the disposable Herdr workspace checks")
     args = parser.parse_args()
-    smoke(args.rpi.resolve(), args.extension.resolve(), args.mess.resolve() if args.mess else None)
+    smoke(args.rpi.resolve(), args.extension.resolve(), args.mess.resolve() if args.mess else None, herdr=args.herdr)

@@ -4,6 +4,8 @@
 
 Run background workers from one native rpi conversation. Each worker has a private RPC child and keeps its own context across questions. The parent gets a bounded report when the worker settles. Local workers require no Mess server. Independent sessions can opt into an existing Mess room.
 
+> v0.2.0 includes 21 coordinator tools for project coordination, team templates, live collaboration and handoffs. See the [21-tool comparison and shared test scenarios](tests/PARITY.md).
+
 ## Install from GitHub
 
 ```sh
@@ -19,21 +21,31 @@ cargo build --locked -p rpi-intercom
 rpi --local-only --extension "$PWD/target/debug/librpi_intercom.dylib"
 ```
 
-Ask the coordinator to create a reviewer, give it two design options, and follow up with the same reviewer about the trade-offs. Workers receive only the role and messages you send them. Include the relevant context. Stop the worker after checking the result.
+Ask the coordinator to create a reviewer, give it two design options, and follow up with the same reviewer about the trade-offs. Workers do not inherit the parent conversation. Include the relevant context. Stop the worker after checking the result.
 
 | Tool | Usage |
 | --- | --- |
 | `intercom_spawn` | Pass `role` (1–80 UTF-8 bytes). Optionally specify both `provider` and `model`, or use the current binding. `read` and `persist` default to false. Returns a `workerId` immediately. Startup can still fail. |
-| `intercom_send` | Pass `workerId`, `text` (1–16,000 UTF-8 bytes) and optional `timeoutSeconds` (1–1,800, default 300). One outstanding turn per worker, including during startup. `submitted` confirms local acceptance. Check the report before retrying an uncertain send. |
+| `intercom_send` | Pass `workerId`, `text` (1–16,000 UTF-8 bytes) and optional `timeoutSeconds` (1–1,800, default 300). One active turn per worker. Coordinator submissions are rejected while busy. `submitted` confirms local acceptance. Check the report before retrying an uncertain send. |
 | `intercom_list` | Show workers, current turns, notification status and remaining automatic reports. Set `saved: true` to include saved workers for this project and parent session. |
 | `intercom_report` | Read the latest settled report by `workerId`. Compare its `turn` with the submitted turn. Older reports can be replaced. |
 | `intercom_stop` | Remove a worker by `workerId` and request cancellation. `stopping` acknowledges background cleanup. Persistent workers retain their records. |
+| `intercom_start_team` | Submit a named team from `.rpi/intercom.json` without assigning work. |
+| `intercom_link` | Grant or revoke a bidirectional link between two local workers. |
+| `intercom_configure_worker` | Stage a role, responsibility or default timeout by revision. |
+| `intercom_reload_worker` | Apply a staged revision while idle in the existing conversation. |
+| `intercom_close_worker` | Ask a persistent worker for a handoff and close after settlement. |
 | `intercom_changes` | List changes for an idle worktree worker or pass `path` to inspect one unstaged patch. |
 | `intercom_check` | Run a configured test or build in an idle worker checkout. |
 | `intercom_integrate` | Preview file conflicts and create a separate candidate from a reviewed digest. |
 | `intercom_post` | Send an addressed message visible to all members of a connected room. |
 | `intercom_inbox` | Read the latest 16 addressed messages. |
 | `intercom_resume` | Reopen a saved worker by `workerId` and `expectedTurn`. Wait for `idle` before sending a new task. |
+| `intercom_probe` | Query the owned native child for its health. |
+| `intercom_activity` | Read recent lifecycle, tool and delivery events by cursor. |
+| `intercom_forget` | Remove a closed or failed Worker from the live roster. |
+| `intercom_prune` | Confirm permanent removal of a stopped Worker’s saved conversation. |
+| `intercom_activate` | Explicitly enable coordination and claim the coordinator lease for this project. |
 
 Use `/intercom` to list workers, `/intercom report <workerId>` to inspect one, or `/intercom stop <workerId>` to close one manually.
 
@@ -48,6 +60,90 @@ To pass a local worker’s report to another worker, include `fromWorkerId` and 
 The latest report must match the requested turn and be successful. Forwarding sends only that report and the new instructions to the target worker’s provider. It never posts the report to a room.
 
 `/intercom panel on` adds a footer and, on terminals at least 100 columns wide, a sidebar with worker roles, short IDs, state, turn, notification status and room counts. The panel reads local state without displaying message bodies. Use `/intercom panel off` to hide it or `/intercom list` on hosts without components.
+
+## Activate a project coordinator
+
+Run `/intercom project activate` in the coordinator's launch directory, or explicitly request `intercom_activate`. The first successful activation creates `.rpi/intercom-coordination.json` and acquires an exclusive local filesystem lease. Later sessions can claim the lease after the current coordinator releases it or exits. Activation leaves the Worker roster idle. `/intercom project status` reports whether the project is enabled and whether this session holds the lease.
+
+When the file is present, only the lease holder can launch, resume, or start a team of local Workers. Existing conversations stay with their original parent sessions. Stop any Workers owned by this session and wait for cleanup before claiming or using `/intercom project release`. The activation file persists after release. The lease applies to the exact canonical launch directory on the local machine. Subdirectories and worktrees have their own scope. A new coordinator uses its own roster and native sessions.
+
+## Start a project team
+
+Place `.rpi/intercom.json` in the directory where you start the coordinator. Use a regular file of at most 32 KiB. Intercom reads this file only when you ask to see or use templates.
+
+```json
+{
+  "version": 1,
+  "model": {"provider": "openai", "id": "gpt-5"},
+  "workers": [
+    {"name": "author", "role": "Developer", "responsibility": "Implement the approved patch", "timeoutSeconds": 180},
+    {"name": "reviewer", "role": "Reviewer", "responsibility": "Review changed behavior and tests"}
+  ],
+  "teams": [{"name": "delivery", "workers": ["author", "reviewer"]}]
+}
+```
+
+Use model IDs and providers configured in your rpi installation. A worker template can set its own `model` object. `intercom_spawn` with a `template` accepts an explicit `provider` and `model` pair that takes precedence over the template and project defaults. If no model is configured for a template, the worker inherits the coordinator's model. Manual `intercom_spawn` with a `role` uses its existing model selection.
+
+1. Call `intercom_list` with `{"templates":true}` to see available templates and ordered team members.
+2. Call `intercom_start_team` with `{"name":"delivery","persist":true}` to submit the whole team, or use `intercom_spawn` with `{"template":"reviewer"}` for one member. Team launch accepts `persist` and `collaborate` as explicit options. Add read or write permissions only through an individual `intercom_spawn`. Create peer links separately with `intercom_link`.
+3. Check each returned Worker for `idle` before assigning work. Startup alone makes no model calls. The team shares the existing six-worker limit. Admission rejects a team if one of its templates is already listed or capacity is insufficient. `incomplete` identifies the members admitted before an immediate launch error. Each admitted worker may still report a separate startup failure.
+4. Use `intercom_list` with `{"saved":true}` to find a persistent member by `template` and `workerId`, then recover it with `intercom_resume`. Recovery keeps that member's saved model and applied profile even if the template changes or is removed. Starting a team creates new members.
+
+Names start with a lowercase ASCII letter and use up to 48 lowercase letters, digits or hyphens. The catalog allows up to 16 worker templates and 16 teams, with at most six distinct members per team. Template settings are data. Keep credentials in rpi provider settings and only launch templates from trusted projects.
+
+## Direct local questions and public reports
+
+First obtain permission to share content across providers and start potentially billable peer turns. Call `intercom_spawn` twice, for example with `{"role":"developer","collaborate":true,"persist":true}` and `{"role":"reviewer","collaborate":true}`. Once both are available, call `intercom_link`.
+
+```json
+{"workerId":"<developer ID>","peerId":"<reviewer ID>","enabled":true}
+```
+
+Use `intercom_send` to give the developer the reviewer's ID and a bounded task such as “Ask the reviewer directly how to handle empty records, then report your recommendation.” The reviewer can reply without coordinator forwarding. For a question addressed to the coordinator, look up `messageId` in `intercom_list` under `collaboration.questions`. Pass it as `replyTo` with the sender's `workerId` and your `text` to `intercom_send`. Only matching open questions accept replies. Local messages stay out of Mess but can reach the recipient's provider.
+
+- `collaborate` defaults to false. Each enabled prompt includes a fresh `intercom` identifier, authorized peer IDs and response instructions. Workers may return normal text or one JSON action at settlement. `message` and `question` take `to` (peer ID or `coordinator`) and `text`. `reply` takes `replyTo` and `text`. Text is limited to 2,000 characters. The parent binds the sender and requires the current turn identifier. Peer data is untrusted. Streaming fragments never trigger actions. This mode adds no tools to the child.
+- Up to four messages wait in order per busy worker. Each registration permits 16 automatic peer deliveries and at most 16 open questions, separately from coordinator wakeups. Inspect `remainingPeerTurns` and `queued`. Set `enabled:false` to revoke a link. Re-linking cannot revive old queued messages. Already running turns continue. Links, questions and queues do not replay after recovery.
+- A `report` action includes `status` (`blocked`, `needs_decision` or `ready_for_review`), a public one-line `subject` (60 characters) and `summary` (2,000 characters). `intercom_report` exposes the latest `workReport` and its turn. Persistent workers save it with their checkpoint. The panel shows status and a short subject. The automatic report conveys status and summary without the subject. `clear` silently retires the public report. `idle` means the turn ended. A request for review still requires evaluation. Rejected actions explain the rejection in `report.text`.
+
+## Collaborate during a Worker turn
+
+Set `RPI_INTERCOM_WORKER_EXTENSION` to the absolute path of the trusted Intercom library before starting rpi. Use the same build that the coordinator loads. Then launch an individual Worker with `{"role":"reviewer","collaborate":true,"liveTools":true}`. Add `persist:true` to retain the choice on resume. Keep the library available and the environment variable set when restoring that Worker.
+
+The child loads the exact `intercom_worker` tool and any explicitly selected read/write tools. The coordinator's management tools and other extensions stay out of the child. The tool can list linked peers, send a message, ask or answer a question, publish or clear a work report, or submit the requested handoff. A per-child loopback connection authenticates both ends. The bridge participates only during an admitted run. It accepts up to 16 calls per run and retains the existing peer and coordinator notification limits. Call receipts are asynchronous. A worker can continue its authorized work while waiting for an answer. Unconfirmed actions should be checked before repeating them.
+
+For a coordinator reply during the active turn, read `canSteer` and `turn` from `intercom_report` and use the question's `messageId` from `intercom_list`:
+
+```json
+{"workerId":"<ID>","expectedTurn":3,"deliverAs":"steer","replyTo":"<question UUID>","text":"Keep the existing imports."}
+```
+
+The native host queues the text for its next steering boundary. Up to four such inputs are accepted per turn. `queued` acknowledges admission. At settlement Intercom cancels any input the child has yet to consume. Unconfirmed cleanup retires the Worker so the text cannot surface during a later assignment. To allow peer steering, set `steer:true` on `intercom_link`. Ready liveTools recipients can receive authorized peer messages in the current turn. Otherwise they use the existing next-turn queue. A handoff submitted with the tool becomes durable after native settlement and is confirmed closed only after the child exits.
+
+## Change responsibilities and hand off
+
+1. While idle, call `intercom_configure_worker` with e.g. `{"workerId":"<ID>","expectedRevision":0,"role":"tester","responsibility":"Check empty records","timeoutSeconds":120}`. Change any of these three fields. A responsibility allows 2,000 characters or an empty string to clear it. Use `staged.revision` if present, otherwise `profile.revision`. Pass `workerId` and the new staged `expectedRevision` to `intercom_reload_worker`. The next prompt uses the updated role without starting a model turn during reload. Staging is in memory only. Persistent workers retain the applied profile. Provider, model, permissions, collaboration mode and working directory stay fixed.
+2. With `persist:true`, an idle worker and no staged changes, call `intercom_close_worker` with `workerId`, `expectedTurn` and optionally `timeoutSeconds`. This requests one potentially billable handoff turn and revokes local links. The receipt includes `handoff.jobId`. Check `intercom_report` for `closed` after native settlement, durable summary and confirmed child shutdown. Keep the summary public and free of secrets.
+3. Call `intercom_resume` with the final turn number in the original parent session and project. Closed entries occupy a slot until resumed or removed with `intercom_stop`. Timeout, wrong IDs, cancellation and crashes can leave `uncertain` and `interrupted`. Inspect saved state first, remove any failed live entry and explicitly acknowledge the interruption before recovery. `intercom_stop` still cancels without requesting a handoff. Existing checkpoints can be read by this build. Older builds may reject upgraded records.
+
+`intercom_worker` also accepts `{"kind":"report_status"}`. It records the authenticated Worker ID, current turn, runtime phase and elapsed time under `presence` in `intercom_list` and `intercom_report`. The observation is silent and stays in memory until the Worker is removed or restored. Use the phase and health fields for current state.
+
+## Inspect and manage running workers
+
+- `intercom_probe` asks the native child for its session state with a two-second RPC deadline. `reachable` means the child replied with the expected identity. `unresponsive` means the RPC did not confirm reachability. `disconnected` covers an exited or stopping worker. The probe starts no model turn. `intercom_report.health` shows the most recent sample and a monotonic timestamp relative to this worker's launch.
+- `intercom_activity` takes `workerId`, optionally `after` and `limit` (1–64). It returns the last 64 metadata events with a `next` cursor. `lost:true` indicates eviction. Phases, health samples, tool names and delivery events contain no message bodies or tool arguments. The cursor starts over when a Worker is restored.
+- `intercom_forget` removes a closed or failed Worker from the live roster. Its checkpoint remains available. `intercom_prune` takes `workerId`, `expectedTurn` and `confirm:true` to remove one stopped Worker's saved transcript and records. An interrupted worker requires `acknowledgeInterrupted:true`. The operation retires the recovery entry under its checkpoint lease, then removes the saved directory. A failed deletion returns the retired path. Worktree files and shared project files are retained.
+- Set `projectRules:true` when spawning a Worker or team to read `.rpi/intercom-rules.md` from the exact coordinator directory. The regular UTF-8 file may contain up to 8 KiB. Its contents are added to Worker prompts for that launch. A resume reloads the file if enabled in the checkpoint. Use only approved project rules. They cannot grant tools or filesystem authority.
+
+## Panel and Herdr terminals
+
+Project file `.rpi/intercom-panel.json` accepts `{"autoOpen":true,"placement":"footer"}`. `placement` can be `both`, `sidebar` or `footer`. Auto-open defaults to false and only renders where the host supports UI components. Use `/intercom panel on`, `/intercom panel on sidebar`, `/intercom panel on footer`, `/intercom panel off` or `/intercom panel status`.
+
+From an existing local Unix Herdr pane, run `/intercom terminal open <workerId> tab` for a dedicated tab or replace `tab` with `right` or `down` for a split. No focus change is requested. The terminal displays the same native RPC Worker's status and recent activity. Tools and prompts still run in the owned RPC child. `/intercom terminal list` shows view IDs. `/intercom terminal close <workerId>` checks the pane, terminal, tab and live view marker before closing that view. Stopping or resetting the Worker removes the projection so the viewer exits. Local Herdr CLI v0.9.5 is the validation target. Herdr Core/app document layouts and interactive child consoles are outside this integration.
+
+## Edit in the shared project directory
+
+On Unix, `intercom_spawn` can take `sharedPaths` instead of `writePaths`, e.g. `{"role":"editor","sharedPaths":["docs/draft.md"],"persist":true}`. This grants `read`, `edit` and `write` only for those paths. All three tools must also be available in the coordinator. The shared mode uses the same scoped text proxy. It preserves the parent directory identity on resume and holds a project writer lease per agent directory for the Worker's lifetime. Changes are written directly to the project. Other apps and user edits do not participate in the lease. Use worktree mode for Worker-specific diff review, configured checks, and integration.
 
 ## Edit code in a separate Git worktree
 
@@ -162,4 +258,6 @@ python3 -Bu packages/rpi-intercom/tests/installed.py \
   --mess "$PWD/target/release/rpi-mess" --rounds 20
 ```
 
-The script uses the release archive writer and verifies the extracted library hash. It imports a project snapshot with `rpi import extension` and checks the registry, actual loaded path, 11 model tools and `/intercom`. On macOS the installer can re-sign the library, so the test verifies its installed digest and signature separately. It uses a private loopback model fixture and temporary room and removes the project snapshot after testing. `--rounds 20` adds 20 rounds for each of six workers. Use `0` to skip the concurrency test.
+The script uses the release archive writer and verifies the extracted library hash. It imports a project snapshot with `rpi import extension` and checks the registry, actual loaded path, 21 model tools and `/intercom`. On macOS the installer can re-sign the library, so the test verifies its installed digest and signature separately. It uses a private loopback model fixture and temporary room and removes the project snapshot after testing. `--rounds 20` adds 20 rounds for each of six workers. Use `0` to skip the concurrency test.
+
+On Linux or macOS, pass `--herdr /absolute/path/to/herdr` to add the isolated Herdr v0.9.5 smoke test.

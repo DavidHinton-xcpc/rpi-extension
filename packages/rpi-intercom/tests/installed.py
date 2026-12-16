@@ -22,7 +22,7 @@ PACKAGE = Path(__file__).resolve().parents[1]
 NAME = "rpi-intercom"
 VERSION = tomllib.loads((PACKAGE / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 TOOLS = {"intercom_" + name for name in (
-    "spawn", "send", "list", "report", "stop", "post", "inbox", "resume", "changes", "check", "integrate")}
+    "activate", "forget", "prune", "probe", "activity", "start_team", "configure_worker", "reload_worker", "close_worker", "link", "spawn", "send", "list", "report", "stop", "post", "inbox", "resume", "changes", "check", "integrate")}
 
 
 def digest(path):
@@ -54,7 +54,7 @@ def round_trip(library, root):
     return extracted
 
 
-def installed(rpi, library, mess, rounds):
+def installed(rpi, library, mess, rounds, herdr=None):
     with tempfile.TemporaryDirectory(prefix="intercom-package-") as scratch:
         # The resource manager rejects symlinked parents (including macOS /var).
         root = Path(scratch).resolve()
@@ -107,8 +107,8 @@ def installed(rpi, library, mess, rounds):
                 assert "0 workers" in rpc.call("execute_command", command="/intercom")["text"]
             finally:
                 rpc.close()
-            print("PASS installed library, exact resource selection, 11 tools and /intercom", flush=True)
-            smoke(rpi, path, mess, rounds)
+            print(f"PASS installed library, exact resource selection, {len(TOOLS)} tools and /intercom", flush=True)
+            smoke(rpi, path, mess, rounds, herdr)
         finally:
             manage("extension", "remove", NAME)
         assert not path.exists() and not manage("extension", "list")["resources"]
@@ -121,6 +121,7 @@ if __name__ == "__main__":
     parser.add_argument("--extension", type=Path, required=True)
     parser.add_argument("--mess", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=4, help="extra six-worker rounds, 0 disables")
+    parser.add_argument("--herdr", type=Path, help="run the disposable Herdr workspace checks")
     args = parser.parse_args()
     installed(args.rpi.resolve(strict=True), args.extension.resolve(strict=True),
-              args.mess.resolve(strict=True), args.rounds)
+              args.mess.resolve(strict=True), args.rounds, args.herdr)

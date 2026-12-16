@@ -28,6 +28,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: extension
+      - uses: actions/checkout@v4
+        with:
+          repository: mbundgaard/pi-intercom
+          ref: d918e95053e49fefb0e928cacd7dd07849db28f5 # 0.15.2
+          persist-credentials: false
+          path: reference
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Compile pinned reference without package lifecycle scripts
+        working-directory: reference
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/tsc
+      - name: Check shared scenarios against the reference runtime
+        run: node extension/packages/rpi-intercom/tests/reference.mjs reference
+
   install:
     strategy:
       fail-fast: false
@@ -77,19 +102,27 @@ jobs:
       - name: Build release library and room host
         working-directory: extension
         run: cargo build --release --locked -p rpi-intercom -p rpi-mess --target-dir target
+      - name: Download the pinned Herdr smoke fixture
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          curl -fLsS --retry 2 --max-time 150 https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64 -o "$RUNNER_TEMP/herdr"
+          printf '%s  %s\n' '14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d' "$RUNNER_TEMP/herdr" | sha256sum -c -
+          chmod u+x "$RUNNER_TEMP/herdr"
       - name: Verify archive, project install, native tools and removal
         shell: python
         run: |
-          import pathlib, subprocess, sys
+          import os, pathlib, subprocess, sys
           root = pathlib.Path.cwd()
           extension = root / 'extension'
           release = extension / 'target/release'
           exe = '.exe' if sys.platform == 'win32' else ''
           library = {'darwin': 'librpi_intercom.dylib', 'win32': 'rpi_intercom.dll'}.get(sys.platform, 'librpi_intercom.so')
+          herdr = ['--herdr', pathlib.Path(os.environ['RUNNER_TEMP']) / 'herdr'] if sys.platform == 'linux' else []
           subprocess.run([
               sys.executable, '-Bu', extension / 'packages/rpi-intercom/tests/installed.py',
               '--rpi', root / 'native/target/debug' / ('rpi' + exe),
               '--extension', release / library,
               '--mess', release / ('rpi-mess' + exe),
-              '--rounds', '4',
+              '--rounds', '4', *herdr,
           ], cwd=extension, check=True, timeout=600)

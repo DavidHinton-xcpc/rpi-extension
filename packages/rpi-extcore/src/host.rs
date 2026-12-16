@@ -1192,6 +1192,26 @@ impl HostSession {
         .await
     }
 
+    /// Launch an owned RPC child with caller-supplied, process-local environment.
+    /// These values are never stored in session options or written to the transcript.
+    pub async fn spawn_options_with_env(
+        options: SessionOptions,
+        environment: &[(&str, &str)],
+    ) -> Result<Arc<Self>, String> {
+        let reopening = options.saved_session.is_some();
+        Self::spawn_transport(
+            options,
+            &NativeStartupOptions::default(),
+            &NativeLaunch::default(),
+            None,
+            None,
+            reopening,
+            environment,
+        )
+        .await
+        .map_err(Into::into)
+    }
+
     /// Launch an owned RPC child with explicit native CLI settings.
     pub async fn spawn_options_with_startup(
         options: SessionOptions,
@@ -1218,7 +1238,7 @@ impl HostSession {
     ) -> Result<Arc<Self>, String> {
         startup.validate_resources(options.resources.as_ref())?;
         startup.apply(&mut options);
-        Self::spawn_transport(options, startup, launch, fork_cut, None, reopening)
+        Self::spawn_transport(options, startup, launch, fork_cut, None, reopening, &[])
             .await
             .map_err(Into::into)
     }
@@ -1269,6 +1289,7 @@ impl HostSession {
             None,
             Some((area, "--native-host")),
             false,
+            &[],
         )
         .await
         {
@@ -1279,6 +1300,7 @@ impl HostSession {
                 None,
                 Some((area, "--host")),
                 false,
+                &[],
             )
             .await
             .map_err(Into::into),
@@ -1293,6 +1315,7 @@ impl HostSession {
         fork_cut: Option<(&str, ForkPosition)>,
         area: Option<(&str, &str)>,
         reopening: bool,
+        environment: &[(&str, &str)],
     ) -> Result<Arc<Self>, TransportStartError> {
         let launch_guard = if area.is_none() {
             Some(startup::LaunchGuard::acquire(&options)?)
@@ -1301,6 +1324,7 @@ impl HostSession {
         };
         let resource_file = resources::StartupFile::prepare(&options).await?;
         let mut command = crate::process::background_command(&options.executable);
+        command.envs(environment.iter().copied());
         if let Some((name, flag)) = area {
             if name.is_empty() {
                 command.arg(flag);

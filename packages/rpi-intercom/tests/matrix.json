@@ -1,0 +1,26 @@
+{
+  "reference": "d918e95053e49fefb0e928cacd7dd07849db28f5",
+  "question": "Which format?",
+  "answer": "Use TSV",
+  "subject": "Public status only",
+  "summary": "Review parser edge cases",
+  "responsibility": "Check empty records",
+  "handoff": "Parser reviewed. Pending final acceptance.",
+  "statuses": ["blocked", "needs_decision", "ready_for_review"],
+  "observations": {
+    "unconfiguredPeerRejected": true,
+    "busyRecipientGotQuestion": true,
+    "answerReturned": true,
+    "coordinatorGotQuestion": true,
+    "reportedStatuses": ["blocked", "needs_decision", "ready_for_review"],
+    "subjectInNotification": false,
+    "clearNotified": false,
+    "stagedBeforeReload": true,
+    "passiveReload": true,
+    "busyReloadRejected": true,
+    "prematureClose": false,
+    "duplicateClosedTwice": false,
+    "handoffRetained": true,
+    "sameWorkerResumed": true
+  }
+}

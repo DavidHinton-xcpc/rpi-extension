@@ -22,6 +22,7 @@ pub struct Files {
     root: PathBuf,
     directory: File,
     allowed: BTreeSet<String>,
+    restrict_reads: bool,
 }
 const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -69,14 +70,24 @@ impl Checkout {
 
 impl Files {
     pub fn open(checkout: &Checkout) -> Result<Self, String> {
-        let directory = open(&checkout.root, DIR, Mode::empty())
+        Self::open_root(&checkout.root, &checkout.paths)
+    }
+
+    fn open_root(root: &Path, paths: &BTreeSet<String>) -> Result<Self, String> {
+        let directory = open(root, DIR, Mode::empty())
             .map_err(|_| "cannot open worker directory")?
             .into();
         Ok(Self {
-            root: checkout.root.clone(),
+            root: root.to_owned(),
             directory,
-            allowed: checkout.paths.clone(),
+            allowed: paths.clone(),
+            restrict_reads: false,
         })
+    }
+    pub fn shared(root: &Path, paths: &BTreeSet<String>) -> Result<Self, String> {
+        let mut files = Self::open_root(root, paths)?;
+        files.restrict_reads = true;
+        Ok(files)
     }
     fn resolve<'a>(
         &self,
@@ -89,7 +100,7 @@ impl Files {
             .and_then(Path::to_str)
             .ok_or_else(denied)?;
         validate(relative).map_err(|_| denied())?;
-        if writing && !self.allowed.contains(relative) {
+        if (writing || self.restrict_reads) && !self.allowed.contains(relative) {
             return Err(denied());
         }
         let mut parts = relative.split('/');
