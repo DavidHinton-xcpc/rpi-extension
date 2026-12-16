@@ -77,6 +77,7 @@ rpi
 | [rpi-mcp-adapter](packages/rpi-mcp-adapter/README.md) | Discover/call tools and manage resources with `mcp_list`, `mcp_call`, `mcp_resource`; raw diagnostics with `mcp_request` |
 | [rpi-mcp-server](packages/rpi-mcp-server/README.md) | Publish the agent as an MCP server with `--mcp`, or run the standalone `rpi-mcp-bridge` |
 | [rpi-subagents](packages/rpi-subagents/README.md) | Delegate work with `delegate_task` |
+| [rpi-intercom](packages/rpi-intercom/README.md) | Edit, check and combine worker changes in separate Git worktrees, resume workers and connect Mess peers |
 | [rpi-host](packages/rpi-host/README.md) | Optional source-only `host` tool for an explicitly configured shared Host: queries, submit/receipts and guarded lifecycle control; no subprocess fallback |
 | [rpi-codemode](packages/rpi-codemode/README.md) | Compose native tools with bounded JavaScript, lossless business JSON and explicit exact native-result selection within inline limits; published/prebuilt extension, requires the companion ToolProgram v1 capabilities |
 | [rpi-workflow](packages/rpi-workflow/README.md) | Create, revise, check, and run versioned project workflows over rpi tools |

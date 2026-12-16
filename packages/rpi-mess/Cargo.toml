@@ -23,14 +23,13 @@ supported-targets = [
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+rpi-mess-client = { path = "../rpi-mess-client", version = "0.1.0" }
 async-stream = "0.3"
 async-trait.workspace = true
 axum = "0.8.9"
 clap = { version = "4", features = ["derive"] }
-eventsource-stream = "0.2"
 fs2 = "0.4"
 futures-util = "0.3"
-reqwest = { workspace = true, features = ["stream"] }
 rpi-a2a-core = { path = "../rpi-a2a-core", version = "0.1.0" }
 rpi-extcore = { path = "../rpi-extcore", version = "0.2.26" }
 rpi-node-core = { path = "../rpi-node-core", version = "0.1.2" }

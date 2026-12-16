@@ -63,6 +63,7 @@ rpi
 | [rpi-mcp-adapter](packages/rpi-mcp-adapter/README.md) | 通过 `mcp_list`、`mcp_call`、`mcp_resource` 发现/调用工具并管理资源；`mcp_request` 提供原始诊断 |
 | [rpi-mcp-server](packages/rpi-mcp-server/README.md) | 用 `--mcp` 将代理发布为 MCP 服务器，或运行独立的 `rpi-mcp-bridge` |
 | [rpi-subagents](packages/rpi-subagents/README.md) | 用 `delegate_task` 委派任务 |
+| [rpi-intercom](packages/rpi-intercom/README.zh-CN.md) | 常驻本机 Worker，支持独立工作树编辑、受控验证、试合并、重启恢复和 Mess 互通 |
 | [rpi-host](packages/rpi-host/README.md) | 可选、尚未发布的 `host` 管理工具：显式连接共享 Host，查询、提交/收据及受控生命周期操作，不回退子进程 |
 | [rpi-codemode](packages/rpi-codemode/README.md) | 用受限 JavaScript 组合原生工具，支持无损业务 JSON 和显式精确原生结果选择（内联限额内）；已发布/预编译扩展，需要配套的 ToolProgram v1 能力 |
 | [rpi-workflow](packages/rpi-workflow/README.md) | 创建、修改、检查和运行带版本的项目流程，复用当前会话中的 rpi 工具 |

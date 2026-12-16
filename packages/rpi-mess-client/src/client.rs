@@ -23,7 +23,7 @@ const DEADLINE: Duration = Duration::from_secs(8);
 
 pub struct Client(reqwest::Client);
 
-pub(crate) enum WatchError {
+pub enum WatchError {
     Revoked,
     Diverged,
     Retry(String),
@@ -433,7 +433,7 @@ impl Client {
         }
     }
 
-    pub(crate) async fn watch_once(
+    pub async fn watch_once(
         &self,
         member: &Membership,
         mut after: i64,

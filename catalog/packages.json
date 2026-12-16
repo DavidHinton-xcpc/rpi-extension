@@ -64,6 +64,22 @@
     "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-subagents-v0.1.21/rpi-extension.json"
   },
   {
+    "name": "rpi-intercom",
+    "nameZh": "rpi-intercom",
+    "nameEn": "rpi-intercom",
+    "descriptionZh": "管理常驻 Worker，在独立 Git 工作树中审查和验证改动，通过 Mess 跨会话协作。",
+    "descriptionEn": "Run persistent workers, review changes in separate Git worktrees and exchange messages across rpi sessions through Mess.",
+    "description": "Run persistent workers, review changes in separate Git worktrees and exchange messages across rpi sessions through Mess.",
+    "version": "0.1.0",
+    "type": "extension",
+    "tool": "/intercom + intercom_spawn + intercom_send + intercom_report",
+    "inspiredBy": "pi-intercom",
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-intercom --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-intercom-v0.1.0/rpi-extension.json"
+  },
+  {
     "name": "rpi-codemode",
     "nameZh": "rpi-codemode",
     "nameEn": "rpi-codemode",

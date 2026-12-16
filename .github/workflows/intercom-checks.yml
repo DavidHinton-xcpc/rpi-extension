@@ -1,0 +1,95 @@
+name: Intercom installation and native checks
+
+on:
+  pull_request:
+    paths: &intercom_paths
+      - 'packages/rpi-intercom/**'
+      - 'packages/rpi-mess-client/**'
+      - 'packages/rpi-mess/**'
+      - 'packages/rpi-extcore/**'
+      - 'packages/rpi-mcp-core/**'
+      - 'packages/rpi-node-core/**'
+      - 'packages/rpi-node-discovery/**'
+      - '.github/scripts/prebuilt-assets.py'
+      - '.github/workflows/intercom-checks.yml'
+      - '.cargo/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  push:
+    branches: [main]
+    paths: *intercom_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: extension
+      - uses: actions/checkout@v4
+        with:
+          repository: bigfish1913/pi-rust
+          ref: b0e5465ad913f7cde3f30119c6e19777001b301e # v1.1.1
+          persist-credentials: false
+          path: native
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            extension -> target
+            native -> target
+      - name: Check formatting
+        working-directory: extension
+        run: cargo fmt --check -p rpi-intercom -p rpi-mess-client -p rpi-mess
+      - name: Test affected packages
+        working-directory: extension
+        run: cargo test --locked -p rpi-intercom -p rpi-mess-client -p rpi-mess
+      - name: Lint affected packages
+        working-directory: extension
+        run: cargo clippy --locked -p rpi-intercom -p rpi-mess-client -p rpi-mess --all-targets --no-deps -- -D warnings
+      - name: Build pinned RPC host
+        working-directory: native
+        run: cargo build --locked -p rpi-cli --bin rpi --target-dir target
+      - name: Build release library and room host
+        working-directory: extension
+        run: cargo build --release --locked -p rpi-intercom -p rpi-mess --target-dir target
+      - name: Verify archive, project install, native tools and removal
+        shell: python
+        run: |
+          import pathlib, subprocess, sys
+          root = pathlib.Path.cwd()
+          extension = root / 'extension'
+          release = extension / 'target/release'
+          exe = '.exe' if sys.platform == 'win32' else ''
+          library = {'darwin': 'librpi_intercom.dylib', 'win32': 'rpi_intercom.dll'}.get(sys.platform, 'librpi_intercom.so')
+          subprocess.run([
+              sys.executable, '-Bu', extension / 'packages/rpi-intercom/tests/installed.py',
+              '--rpi', root / 'native/target/debug' / ('rpi' + exe),
+              '--extension', release / library,
+              '--mess', release / ('rpi-mess' + exe),
+              '--rounds', '4',
+          ], cwd=extension, check=True, timeout=600)

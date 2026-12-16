@@ -101,6 +101,10 @@ class PrebuiltAssetsTests(unittest.TestCase):
                 if package["name"] == "rpi-tui":
                     self.assertEqual(by_name[package["name"]], assets.GNU_TARGETS)
                     self.assertEqual(assets.package_targets_by_name(metadata, "rpi-tui"), assets.GNU_TARGETS)
+                elif package["name"] == "rpi-intercom":
+                    self.assertEqual(package.get("publish"), [])
+                    self.assertEqual(by_name[package["name"]], assets.TARGETS)
+                    self.assertEqual(assets.package_targets_by_name(metadata, "rpi-intercom"), assets.TARGETS)
                 elif package.get("publish") == []:
                     # Source-only experimental DLLs must opt out of every
                     # automatic prebuilt target, not invent musl support.
