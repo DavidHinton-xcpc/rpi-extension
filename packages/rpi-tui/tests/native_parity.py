@@ -116,6 +116,16 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             ready = (ready and "↑10 ↓5" in lines[-1]
                      and not any("Usage: /import" in row or "Unknown export format" in row
                                  for row in lines))
+        if name in ("--mini close", "--no-session close", "--mini close settings", "--no-session close settings"):
+            # The startup list stays visible behind both pickers. Wait for the
+            # empty editor to return before comparing the restored dock.
+            ready = (ready and lines[-5] == "─" * size[1] and lines[-4] == ""
+                     and not any("Resume session" in row or "Cycle scope" in row for row in lines))
+        if name in ("shell recorded", "shell cancelled"):
+            # Both outcomes can paint the journal entry alongside the live
+            # command card until user_shell_finished retires it and its notices.
+            ready = (ready and not any(row.lstrip().startswith("$ ") or "before forking a session" in row
+                                       for row in lines))
         # Notices can paint before the corresponding dock update.
         if name == "--mini refuse switch":
             ready = ready and "Resume session" not in lines
@@ -176,6 +186,12 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
         if name in ("selector select nested", "selector reselect current"):
             # The model label can update while the old picker still occupies the dock.
             ready = ready and marker in lines[-1] and "Select model" not in lines
+        if name in ("selector scope toggle", "selector scope restore"):
+            # Filtering, toggling the checkbox and posting the notice can
+            # paint separately. Require all three in the one-result picker.
+            checkbox = "[x]" if name == "selector scope toggle" else "[ ]"
+            ready = (ready and lines[-5] == "> par"
+                     and lines[-3].startswith(f"→ {checkbox} parity-model "))
         if name == "selector navigate":
             # The query stays visible during navigation. Wait for the
             # destination row, not just the unchanged search text.
@@ -200,6 +216,20 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             # Restored messages can paint before the new session's footer.
             # The resume picker can even show the same message as a preview.
             ready = ready and "(fixture) parity-model" in lines[-1]
+        if name == "completed skill":
+            # The final answer can paint before the native history page replaces
+            # the activation and busy notices with the committed skill input.
+            ready = (ready and any("Private skill marker SNAPSHOT" in row for row in lines)
+                     and not any("Activating context-check" in row or "A run is already in progress" in row
+                                 for row in lines))
+        if name == "regular follow-up":
+            # Token totals can update before the previous /usage notice retires.
+            ready = (ready and not any("cache hit ratio" in line for line in lines)
+                     and sum("Native branch response tree fixture second" in line for line in lines) == 1)
+        if name == "cancel removal":
+            # The saved-key notice is already visible behind the logout picker.
+            ready = ready and not any("Log out provider" in row or "Enter removes" in row
+                                      for row in lines)
         if name == "regular recall":
             ready = ready and sum("tree fixture second" in line for line in lines) >= 3
         if name == "resume clear filter":
@@ -210,8 +240,15 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
         if name == "filtered login":
             # The selection already matches while the query is still a prefix.
             ready = ready and f"> {keys.decode()}" in lines
-        if name == "dismiss context":
-            # The underlying /skills notice is visible even with the panel open.
+        if name in ("filter later skill", "filter later template"):
+            # /skills already lists the target behind the picker. Match the
+            # selected result only after the full filter has been entered.
+            query = keys.removeprefix(b"\x15").decode()
+            ready = (f"> {query}" in lines
+                     and any(row.startswith("→ ") and marker in row for row in lines))
+        if name in ("dismiss context", "trusted skills close", "untrusted skills close",
+                    "trusted skills close after failure", "close large context"):
+            # The previous /skills or /reload notice remains visible behind /context.
             ready = ready and "Context — loaded resources" not in lines
         if name == "settled question":
             ready = ready and "↑20 ↓10" in lines[-1] and any('✓ ask_user "' in line for line in lines)
@@ -623,7 +660,14 @@ def compare_session_filter(host, frontend, server, *, matching_host=False):
                     terminal.send(b"/new\r")
                     terminal.wait_screen("Started new session")
                 offset = len(terminal.output)
-                terminal.send((text + "\r").encode())
+                # Keep the seed together, then verify the exact input reached
+                # the tree fixture before waiting on its completion marker.
+                count = len(server.prompts)
+                terminal.send(b"\x1b[200~" + text.encode() + b"\x1b[201~\r")
+                deadline = time.monotonic() + 20
+                while len(server.prompts) == count and time.monotonic() < deadline:
+                    terminal.receive(.05)
+                assert server.prompts[count:] == [text], (index, text, server.prompts[count:])
                 terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
             terminal.quit()
 
@@ -1494,7 +1538,7 @@ def compare_selectors(host, frontend, server, *, matching_host=False):
                 check("scope focus", b"/scoped-models\r", "Cycle scope")
                 # Updating a checkbox must preserve both the row and the
                 # insertion point. Toggle back to keep the saved scope intact.
-                check("scope toggle", b"par\x1b[D\r", "[x] parity-model")
+                check("scope toggle", b"par\x1b[D\r", "fixture/parity-model added")
                 check("scope insert", b"i", "> pair")
                 check("scope restore", b"\x7f\r", "fixture/parity-model removed")
                 check("scope cancel", b"\x1b", "Ctrl+P cycle scope: fixture/missing-model")
@@ -1730,7 +1774,8 @@ def compare_shell(host, frontend, port):
                 terminal.wait_screen("(fixture) parity-model")
 
                 def check(name, keys, marker):
-                    check_frame(reference, label, terminal, f"shell {name}", keys, marker, live=True)
+                    check_frame(reference, label, terminal, f"shell {name}", keys, marker,
+                                live=name not in ("recorded", "cancelled"))
 
                 # A burst of unbracketed input should reach the same command as
                 # a pasted line. Hold it open until both card views are captured.
