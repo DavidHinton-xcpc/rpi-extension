@@ -8,6 +8,7 @@ async fn compact_reuses_dialog_and_tool_updates_then_settles() {
     );
     let session = Arc::new(Session {
         rpc,
+        commands: Default::default(),
         context_presentation: tokio::sync::Mutex::default(),
         file_io: tokio::sync::OnceCell::new(),
         configuration: tokio::sync::OnceCell::new(),
@@ -73,6 +74,7 @@ async fn compact_stream_lag_and_host_closure_are_errors() {
         );
         let session = Arc::new(Session {
             rpc,
+            commands: Default::default(),
             context_presentation: tokio::sync::Mutex::default(),
             file_io: tokio::sync::OnceCell::new(),
             configuration: tokio::sync::OnceCell::new(),

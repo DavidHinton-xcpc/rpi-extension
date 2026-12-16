@@ -34,6 +34,9 @@ rpi-acp-bridge --setup
 ## 对话和会话恢复
 
 - 客户端可接收文本、思考内容、工具进度、文件差异和计划更新。模型、思考级别和 `/compact` 取决于原生宿主能力。兼容宿主支持有大小限制的 PNG/JPEG 提示输入。
+- `session/new`、`session/load` 和 `session/resume` 成功后，客户端通过 `available_commands_update` 获取当前会话可用的命令。技能列表沿用宿主的补全设置，`/skill:<名称> [指令]` 交给宿主展开。旧宿主按实际能力显示命令。
+- 对于 `/goal show` 等扩展命令，只有纯文本提示中完整匹配已公布的名称才会执行。宿主须支持 `get_commands` 和 `execute_command`。需要终端选择器或编辑器的命令会提示错误。取消已发出的命令无法撤销其副作用，适配器最多等待 30 秒，不会自动重试。
+- 支持 `reload_resources` 的宿主可用 `/reload` 重新加载资源并刷新菜单。已配置外部工具时宿主可能拒绝重载。技能和扩展命令分别最多列出 1,024 项，每项来源的发现时间上限为 2 秒。
 - 权限请求由客户端展示。普通提问需要客户端支持 ACP 表单式 Elicitation 或兼容的私有提问扩展。两者均缺失时会取消提问。
 - 默认会话目录为 `~/.rpi/agent/acp/sessions`。用 `RPI_ACP_SESSION_DIR` 指定其他绝对路径。备份时保留原生 JSONL 文件和同目录、同原始文件名的 `.progress.jsonl` 配套文件。
 - `session/list` 每页最多返回 50 条会话摘要。只要返回 `nextCursor` 就继续请求，即使该页为空。游标限当前连接使用，继续请求时保持 `cwd` 筛选条件一致。

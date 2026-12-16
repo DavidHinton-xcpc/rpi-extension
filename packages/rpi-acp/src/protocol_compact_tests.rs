@@ -4,8 +4,15 @@ async fn compact_announcement_follows_session_response_and_is_capability_gated()
         let (output, peer) = tokio::io::duplex(8192);
         let writer = Writer::with_output(output);
         let mut lines = BufReader::new(peer).lines();
+        let supported = if available { vec!["compact"] } else { vec![] };
+        let (host, _events) = rpi_extcore::host::HostSession::test_connection_with_ready(
+            tokio::io::sink(),
+            64,
+            json!({"supportedCommands":supported}),
+        );
+        let session = Session::attach_for_test(host).await.unwrap();
         writer
-            .respond_session(&json!(42), json!({"sessionId":"s"}), "s", available)
+            .respond_session(&json!(42), json!({"sessionId":"s"}), "s", &session)
             .await;
         let response: Value =
             serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();

@@ -909,14 +909,30 @@ Registry's handshake (and its pass/fail rule) locally.
   compatibility fallback. Clients that advertise neither capability cancel
   questions. Closure, timeout, prompt cancellation and disconnect retire pending
   requests, including when the client never answers.
-* After a successful new/load/resume response, hosts advertising native
-  `compact` receive a standard `available_commands_update` listing only
-  `/compact`. A pure-text prompt beginning with the exact `/compact` token
+* After a successful `session/new`, `session/load` or `session/resume`,
+  `available_commands_update` lists the commands available in that session.
+  Each source is capability-gated independently. Older hosts can still list
+  just `/compact` or omit the update when no commands are available.
+  - `/skill:<name> [instructions]` comes from the host's loaded skill inventory
+    with completion enabled. The host expands the original prompt. ACP reads
+    up to 32 pages at one revision and shares only names and descriptions.
+  - An extension command such as `/goal show` requires both `get_commands`
+    and `execute_command`. Only an exact advertised name in a text-only prompt
+    runs the handler. The adapter sends its arguments as text and returns the
+    reply as an ACP message. Terminal-only selectors and editors report an error.
+    A dispatched callback may finish after cancellation. The adapter waits up
+    to 30 seconds and never retries a failed callback as a model prompt.
+  - `/reload` asks a supporting host to reload resources and refreshes the menu.
+    The host can refuse a reload, for example while external tools are configured.
+    After extension commands and turns on reload-capable hosts, changed menus
+    are announced again. Discovery is limited to two seconds per source and
+    1,024 names each for skills and extensions.
+* A pure-text prompt beginning with the exact `/compact` token
   (followed by whitespace or end of input) invokes native compaction; the
   optional remainder is passed as full multiline custom instructions, with
   surrounding whitespace trimmed. Mixed resource/media blocks and
   `/compactness` remain ordinary prompts. Unsupported explicit `/compact`
-  requests return an error; no command is advertised for those hosts.
+  requests return an error. Hosts without compaction omit `/compact`.
   Compaction uses the ordinary run lease, streaming/dialog loop and cancellation
   path. Acceptance and intermediate events do not finish it: `agent_settled`
   supplies the optional summary once, with compacted/declined ending normally,
@@ -927,7 +943,7 @@ Registry's handshake (and its pass/fail rule) locally.
   failure handling. A declined result without a summary displays
   `Nothing to compact yet.` Existing global run timeout and shutdown behavior
   is unchanged; this adds no new deadline.
-  Prompt templates and other slash commands are not advertised or expanded.
+  Unrecognized slash lines and template invocations follow the ordinary native prompt path.
 * Authentication is signalled out of band through the terminal method above, so
   `authenticate` is a tolerant no-op rather than a real handler; rpi never asks
   the client to collect a secret.

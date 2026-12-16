@@ -35,6 +35,9 @@ use tokio::task::{AbortHandle, JoinSet};
 
 use crate::protocol::{ContentBlock, Writer};
 
+#[path = "commands.rs"]
+mod commands;
+
 static PERMISSION_BYPASS: AtomicBool = AtomicBool::new(false);
 
 /// Set the process-wide policy before starting the ACP server. Existing child
@@ -93,6 +96,7 @@ enum FirstPromptTitle {
 pub struct Session {
     rpc: Arc<HostSession>,
     file_io: tokio::sync::OnceCell<Arc<crate::file_io::ClientFileIO>>,
+    commands: tokio::sync::Mutex<commands::Catalog>,
     context_presentation: tokio::sync::Mutex<crate::protocol::context_usage::Presentation>,
     configuration:
         tokio::sync::OnceCell<Option<Arc<rpi_extcore::configuration::ConfigurationRuntime>>>,
@@ -148,6 +152,7 @@ impl Session {
             pump: crate::external_run_pump::PumpSlot::subscribe(&rpc),
             rpc,
             file_io: tokio::sync::OnceCell::new(),
+            commands: Default::default(),
             context_presentation: tokio::sync::Mutex::default(),
             configuration: tokio::sync::OnceCell::new(),
             first_prompt_title: Mutex::default(),
@@ -397,6 +402,12 @@ impl Session {
         if cancellation.as_ref().is_some_and(|cancel| *cancel.borrow()) {
             return Ok(("cancelled", None));
         }
+        if let Some(reason) = self
+            .slash_command(writer, acp_session_id, blocks, cancellation.as_ref())
+            .await?
+        {
+            return Ok((reason, None));
+        }
         let mut order = self.pump.prompt_order().await;
         let compact = compact_instructions(blocks);
         let title_source = compact.is_none().then_some(blocks);
@@ -437,6 +448,10 @@ impl Session {
         dialogs.cancel_all(writer, acp_session_id).await;
         if settled {
             self.refresh_context_usage(writer, acp_session_id).await;
+            // Native plugins may request an implicit reload as a turn settles.
+            if self.rpc.supports_command("reload_resources") {
+                self.announce_commands(writer, acp_session_id, false).await;
+            }
         }
         stop_reason.map(|reason| (reason, title))
     }
@@ -1361,6 +1376,7 @@ mod tests {
         let session = Arc::new(Session {
             rpc: rpc.clone(),
             file_io: tokio::sync::OnceCell::new(),
+            commands: Default::default(),
             context_presentation: tokio::sync::Mutex::default(),
             configuration: tokio::sync::OnceCell::new(),
             pump: Default::default(),

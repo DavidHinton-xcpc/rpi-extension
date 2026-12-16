@@ -256,22 +256,10 @@ impl Writer {
         id: &Value,
         result: Value,
         session_id: &str,
-        compact_available: bool,
+        session: &Session,
     ) {
         self.respond(id, result).await;
-        if compact_available {
-            self.notify(
-                "session/update",
-                json!({
-                    "sessionId": session_id,
-                    "update": {"sessionUpdate":"available_commands_update", "availableCommands":[{
-                        "name":"compact", "description":"Compact the conversation context",
-                        "input":{"hint":"Optional instructions"}
-                    }]}
-                }),
-            )
-            .await;
-        }
+        session.announce_commands(self, session_id, true).await;
     }
 
     /// Answer a JSON-RPC request with an error.
@@ -1329,7 +1317,6 @@ where
                                 "[rpi-acp] session {session_id}: config options unavailable: {error}"
                             ),
                         }
-                        let compact_available = session.compact_available();
                         sessions
                             .lock()
                             .await
@@ -1338,7 +1325,7 @@ where
                             result["configOptions"] = config["configOptions"].clone();
                         }
                         writer
-                            .respond_session(&id, result, &session_id, compact_available)
+                            .respond_session(&id, result, &session_id, &session)
                             .await;
                         session
                             .initial_context_usage(&writer, &session_id, &state)
@@ -1592,7 +1579,6 @@ where
                                         "[rpi-acp] session {session_id}: config options unavailable: {error}"
                                     ),
                                 }
-                                let compact_available = session.compact_available();
                                 session.preserve_transcript();
                                 sessions
                                     .lock()
@@ -1602,7 +1588,7 @@ where
                                     result["configOptions"] = config["configOptions"].clone();
                                 }
                                 writer
-                                    .respond_session(&id, result, session_id, compact_available)
+                                    .respond_session(&id, result, session_id, &session)
                                     .await;
                                 session
                                     .initial_context_usage(&writer, session_id, &state)

@@ -95,6 +95,7 @@ async fn compact_shares_prompt_stream_and_holds_lease_through_cancel() {
     );
     let session = Arc::new(Session {
         rpc,
+        commands: Default::default(),
         context_presentation: tokio::sync::Mutex::default(),
         file_io: tokio::sync::OnceCell::new(),
         configuration: tokio::sync::OnceCell::new(),
