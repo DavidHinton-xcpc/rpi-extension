@@ -426,6 +426,11 @@ pub struct NativeStartupOptions {
     pub extension_dirs: Vec<PathBuf>,
     pub skills: Vec<PathBuf>,
     pub prompt_templates: Vec<PathBuf>,
+    /// Do not forward the RPC child's raw stderr to this process's stderr.
+    /// A terminal frontend (the TUI) owns the terminal while the child runs;
+    /// forwarding child diagnostics would paint over the alt-screen frame and
+    /// over any open dialog. Diagnostics still collect in the bounded tail.
+    pub suppress_child_stderr: bool,
 }
 
 /// Options for an owned interactive launch. Request timeouts apply to each
@@ -1436,7 +1441,11 @@ impl HostSession {
         )
         .map_err(|e| e.to_string())?;
         let child_owner = child::NativeChild::start(child, launch_guard);
-        let diagnostics = startup::StderrCapture::start(stderr, child_owner.exit_signal());
+        let diagnostics = startup::StderrCapture::start(
+            stderr,
+            child_owner.exit_signal(),
+            !startup.suppress_child_stderr,
+        );
         let mut reader = BufReader::new(stdout);
         // A saved journal may need a full replay to initialize its indexes.
         // Keep new-child startup bounded separately from saved restore and area creation.

@@ -83,6 +83,7 @@ impl StderrCapture {
     pub(super) fn start(
         mut stderr: impl tokio::io::AsyncRead + Unpin + Send + 'static,
         mut exit: tokio::sync::watch::Receiver<Option<bool>>,
+        forward: bool,
     ) -> Self {
         let tail = Arc::new(StdMutex::new(VecDeque::with_capacity(STDERR_LIMIT)));
         let output = tail.clone();
@@ -103,14 +104,16 @@ impl StderrCapture {
                         tail.drain(..excess);
                         tail.extend(&chunk[..count]);
                     }
-                    // Preserve forwarding without blocking current-thread ACP
-                    // executors. Only the bounded chunk, never the child pipe,
-                    // is owned by the blocking diagnostic-sink write.
-                    let bytes = chunk[..count].to_vec();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let _ = std::io::stderr().lock().write_all(&bytes);
-                    })
-                    .await;
+                    if forward {
+                        // Preserve forwarding without blocking current-thread ACP
+                        // executors. Only the bounded chunk, never the child pipe,
+                        // is owned by the blocking diagnostic-sink write.
+                        let bytes = chunk[..count].to_vec();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = std::io::stderr().lock().write_all(&bytes);
+                        })
+                        .await;
+                    }
                 }
             };
             tokio::pin!(drain);

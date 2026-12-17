@@ -24,7 +24,7 @@ async fn empty_ready_is_eof_not_a_json_parse_error() {
 async fn confirmed_exit_retires_a_reader_without_pipe_eof() {
     let (_writer, reader) = tokio::io::duplex(64);
     let (exited, exit) = tokio::sync::watch::channel(None);
-    let capture = StderrCapture::start(reader, exit);
+    let capture = StderrCapture::start(reader, exit, true);
     exited.send_replace(Some(true));
     tokio::time::timeout(Duration::from_secs(2), capture.worker)
         .await
@@ -37,7 +37,7 @@ async fn confirmed_exit_retires_a_reader_without_pipe_eof() {
 async fn unconfirmed_exit_keeps_collecting_until_confirmation() {
     let (mut writer, reader) = tokio::io::duplex(64);
     let (exited, exit) = tokio::sync::watch::channel(Some(false));
-    let mut capture = StderrCapture::start(reader, exit);
+    let mut capture = StderrCapture::start(reader, exit, true);
     assert!(
         tokio::time::timeout(Duration::from_millis(20), &mut capture.worker)
             .await
@@ -62,11 +62,43 @@ async fn unconfirmed_exit_keeps_collecting_until_confirmation() {
 }
 
 #[tokio::test]
+async fn suppressed_stderr_still_collects_without_forwarding() {
+    // A terminal frontend owns stderr; the child's raw diagnostics must not
+    // reach it, but they still belong in the bounded startup tail.
+    let (mut writer, reader) = tokio::io::duplex(64);
+    let (_exited, exit) = tokio::sync::watch::channel(Some(false));
+    let capture = StderrCapture::start(reader, exit, false);
+    writer
+        .write_all(b"suppressed child diagnostic\n")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while capture.tail.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        &capture
+            .tail
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        b"suppressed child diagnostic\n"
+    );
+    drop(writer);
+    let _ = tokio::time::timeout(Duration::from_secs(2), capture.worker).await;
+}
+
+#[tokio::test]
 async fn stderr_eof_does_not_publish_child_exit() {
     let (writer, reader) = tokio::io::duplex(64);
     let (_exited, exit) = tokio::sync::watch::channel(None);
     let observer = exit.clone();
-    let capture = StderrCapture::start(reader, exit);
+    let capture = StderrCapture::start(reader, exit, true);
     drop(writer);
     tokio::time::timeout(Duration::from_secs(2), capture.worker)
         .await
@@ -79,7 +111,7 @@ async fn stderr_eof_does_not_publish_child_exit() {
 async fn cancelling_a_pending_read_closes_the_pipe() {
     let (mut writer, reader) = tokio::io::duplex(64);
     let (_exited, exit) = tokio::sync::watch::channel(None);
-    let capture = StderrCapture::start(reader, exit);
+    let capture = StderrCapture::start(reader, exit, true);
     tokio::task::yield_now().await;
     capture.worker.abort();
     assert!(capture.worker.await.unwrap_err().is_cancelled());
@@ -99,7 +131,7 @@ fn windows_pending_pipe_read_does_not_retain_runtime() {
         let (writer, _exited, _capture) = runtime.block_on(async {
             let (writer, reader) = windows_stderr_pipe().await.unwrap();
             let (exited, exit) = tokio::sync::watch::channel(None);
-            let capture = StderrCapture::start(reader, exit);
+            let capture = StderrCapture::start(reader, exit, true);
             // Start an actual Windows pipe read, not a duplex mock. The writer
             // and exit sender remain live while runtime cancellation runs.
             tokio::task::yield_now().await;

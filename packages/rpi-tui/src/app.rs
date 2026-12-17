@@ -119,9 +119,16 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
     let service = match options.host_socket {
         Some(socket) => Service::with_local_host_socket(config, socket).await,
         None => {
+            let attached = matches!(options.open, Open::Area(_) | Open::SelectedArea { .. });
             let mut startup = options.launch.native;
-            startup.local_user_shell =
-                !matches!(options.open, Open::Area(_) | Open::SelectedArea { .. });
+            startup.local_user_shell = !attached;
+            // The TUI owns the terminal while this process's RPC child runs.
+            // Forwarding the child's raw stderr would paint over the
+            // alt-screen frame and over any open dialog. A shared Host socket
+            // or area owns its own child and requires default startup options.
+            if options.host_socket.is_none() && !attached {
+                startup.suppress_child_stderr = true;
+            }
             Service::with_native_launch(config, startup, options.launch.child)
         }
     }
