@@ -222,6 +222,11 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             ready = (ready and any("Private skill marker SNAPSHOT" in row for row in lines)
                      and not any("Activating context-check" in row or "A run is already in progress" in row
                                  for row in lines))
+        if name in ("completed skill", "live skill"):
+            # The settled footer totals can update a frame after the reply
+            # paints. Compare the dock only once the run totals settled.
+            settled = "↑20 ↓10" if name == "completed skill" else "↑30 ↓15"
+            ready = ready and settled in lines[-1]
         if name == "regular follow-up":
             # Token totals can update before the previous /usage notice retires.
             ready = (ready and not any("cache hit ratio" in line for line in lines)

@@ -172,6 +172,7 @@ pub struct Screen {
     login_args: Mutex<Option<Editor>>,
     submissions: mpsc::Receiver<String>,
     input: Option<TerminalInput>,
+    input_wake: Arc<tokio::sync::Notify>,
     header: Arc<Container>,
     setup: Arc<Container>,
     rows: Arc<Container>,
@@ -587,6 +588,7 @@ impl Screen {
         terminal.set_layout_root(Some(side.workspace.clone()));
         terminal.set_focus(Some(editor.clone()));
         editor.set_focused(true);
+        let input_wake = Arc::new(tokio::sync::Notify::new());
         let mut screen = Self {
             fullscreen,
             show_images: AtomicBool::new(true),
@@ -609,6 +611,7 @@ impl Screen {
             login_args: Mutex::default(),
             submissions,
             input: None,
+            input_wake: input_wake.clone(),
             header,
             setup,
             rows,
@@ -645,8 +648,12 @@ impl Screen {
         screen.terminal.start_render_scheduler();
         screen.terminal.start_readerless();
         screen.input = Some(
-            TerminalInput::start(screen.terminal.clone(), terminal_progress)
-                .map_err(|error| error.to_string())?,
+            TerminalInput::start(
+                screen.terminal.clone(),
+                terminal_progress,
+                screen.input_wake.clone(),
+            )
+            .map_err(|error| error.to_string())?,
         );
         match preferences {
             Ok(preferences) => {
@@ -925,8 +932,12 @@ impl Screen {
     fn resume_terminal_input(&mut self) -> Result<(), String> {
         self.terminal.resume();
         self.input = Some(
-            TerminalInput::start(self.terminal.clone(), self.terminal_progress)
-                .map_err(|error| format!("Could not restart terminal input: {error}"))?,
+            TerminalInput::start(
+                self.terminal.clone(),
+                self.terminal_progress,
+                self.input_wake.clone(),
+            )
+            .map_err(|error| format!("Could not restart terminal input: {error}"))?,
         );
         Ok(())
     }
@@ -1930,6 +1941,13 @@ impl Screen {
         accepted
     }
 
+    /// Wakeup handle the input reader notifies after queueing an event.
+    /// A permit raised between waits is retained, so a keystroke that lands
+    /// before the host loop registers the waiter cannot be lost.
+    pub(crate) fn input_wake(&self) -> Arc<tokio::sync::Notify> {
+        self.input_wake.clone()
+    }
+
     pub(crate) fn clear_completion(&self) {
         if self.completion.clear() {
             self.terminal.request_render(false);
@@ -2403,7 +2421,11 @@ struct TerminalInput {
 }
 
 impl TerminalInput {
-    fn start(terminal: Arc<TuiAltScreen>, progress: bool) -> io::Result<Self> {
+    fn start(
+        terminal: Arc<TuiAltScreen>,
+        progress: bool,
+        waking: Arc<tokio::sync::Notify>,
+    ) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let (sender, events) = mpsc::sync_channel(64);
@@ -2423,7 +2445,7 @@ impl TerminalInput {
                 }
                 #[cfg(windows)]
                 if let Err(error) =
-                    windows_paste::read_loop(&terminal, &mut filter, &stopping, &sender)
+                    windows_paste::read_loop(&terminal, &mut filter, &stopping, &sender, &waking)
                 {
                     let _ = sender.send(Err(error));
                 }
@@ -2435,6 +2457,7 @@ impl TerminalInput {
                             if sender.send(Ok(event)).is_err() {
                                 return;
                             }
+                            waking.notify_one();
                         }
                         Err(error) => {
                             let _ = sender.send(Err(error));

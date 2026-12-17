@@ -1177,7 +1177,19 @@ def verify_loaded_resources(host, tui, root, env, server, version):
         terminal.send(b"\x15")
         complete_at = len(terminal.output)
         terminal.send(b"/ctchk")
-        terminal.wait_for(b"/skill:context-check", offset=complete_at, timeout=25)
+        # The popup may already show the same row from the earlier draft, and
+        # the diff renderer then only patches the editor cells. Assert the
+        # completion on screen instead of requiring the whole row in bytes.
+        from tui_screen import screen
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            lines, _ = screen(terminal.output, *terminal.size)
+            if (any("→ /skill:context-check" in line for line in lines)
+                    and any(line.strip() == "/ctchk" for line in lines)):
+                break
+            terminal.receive(0.1)
+        else:
+            raise AssertionError(f"missing /skill:context-check completion: {lines!r}")
         submit(b"\t second instructions\r")
         complete_at = len(terminal.output)
         terminal.send("/greet-fix尾\x1b[D\t".encode())

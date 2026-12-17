@@ -170,8 +170,18 @@ pub(super) fn read_loop(
     filter: &mut super::ReplyFilter,
     stopping: &super::AtomicBool,
     sender: &super::mpsc::SyncSender<std::io::Result<Event>>,
+    wake: &tokio::sync::Notify,
 ) -> std::io::Result<()> {
     use crossterm::event::MouseEventKind;
+    // Queue an event and wake the host loop so the editor repaints at once
+    // instead of waiting for the next periodic tick.
+    let send = |event: std::io::Result<Event>| -> bool {
+        if sender.send(event).is_err() {
+            return false;
+        }
+        wake.notify_one();
+        true
+    };
 
     let mut run = WindowsPasteRun::default();
     let mut pending = None;
@@ -187,7 +197,7 @@ pub(super) fn read_loop(
         let timeout = run.remaining(now).unwrap_or(Duration::from_millis(50));
         if timeout.is_zero() {
             if let Some(chunk) = run.flush(now) {
-                if sender.send(Ok(chunk)).is_err() {
+                if !send(Ok(chunk)) {
                     break;
                 }
             }
@@ -203,7 +213,7 @@ pub(super) fn read_loop(
         let mut output = event;
         match output {
             Event::Key(key) if key.kind == KeyEventKind::Release => {
-                if sender.send(Ok(Event::Key(key))).is_err() {
+                if !send(Ok(Event::Key(key))) {
                     break;
                 }
                 continue;
@@ -264,19 +274,19 @@ pub(super) fn read_loop(
             Event::Paste(_) => {}
             Event::Mouse(mouse) if mouse.kind != MouseEventKind::Moved => {}
             _ => {
-                if sender.send(Ok(output)).is_err() {
+                if !send(Ok(output)) {
                     break;
                 }
                 continue;
             }
         }
         if let Some(chunk) = run.flush(Instant::now()) {
-            if sender.send(Ok(chunk)).is_err() {
+            if !send(Ok(chunk)) {
                 break;
             }
         }
         run.tail = None;
-        if sender.send(Ok(output)).is_err() {
+        if !send(Ok(output)) {
             break;
         }
     }

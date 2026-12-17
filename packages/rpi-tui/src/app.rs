@@ -487,6 +487,10 @@ async fn run_session(
     }
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // The input reader wakes this loop as soon as it queues a key, so the
+    // editor and the host completion lookup react without waiting for the
+    // 16 ms repaint tick (the native TUI's key thread runs synchronously).
+    let input_wake = screen.input_wake();
     let mut editor_tick = tokio::time::interval(Duration::from_millis(100));
     editor_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut theme_tick = tokio::time::interval(Duration::from_secs(1));
@@ -534,7 +538,7 @@ async fn run_session(
                 let branch=tokio::task::spawn_blocking(move ||crate::footer::git_branch(&cwd)).await.unwrap_or_default();
                 if state.git_branch!=branch {state.git_branch=branch;state.render_status(screen);}
             }
-            _ = tick.tick() => {
+            _ = async { tokio::select! { _ = tick.tick() => {}, _ = input_wake.notified() => {} } } => {
                 let input = if let Some(menu) = state.sessions.as_mut().filter(|_| state.dialogs.is_empty()) {
                     screen.poll_picker(menu)?
                 } else {
@@ -590,10 +594,15 @@ async fn run_session(
                         Err(error) => screen.notice(&error),
                     }
                 }
+                // Publish the editor and refresh its menu right after the key
+                // that changed it. `publish_editor` skips unchanged drafts, so
+                // the idle 16 ms ticks cost only a comparison.
+                if state.share_editor {
+                    state.publish_editor(session, screen).await;
+                }
             }
             _ = editor_tick.tick() => {
                 screen.tick_working();
-                if state.share_editor {state.publish_editor(session, screen).await;}
             }
             output = commands.join_next(), if !commands.is_empty() => {
                 match output {
