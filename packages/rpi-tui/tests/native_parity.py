@@ -227,6 +227,10 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             # paints. Compare the dock only once the run totals settled.
             settled = "↑20 ↓10" if name == "completed skill" else "↑30 ↓15"
             ready = ready and settled in lines[-1]
+        if name == "regular reply":
+            # The transient "Started new session" note retires with the
+            # native history reload, a frame after the reply and totals.
+            ready = ready and not any("Started new session" in line for line in lines)
         if name == "regular follow-up":
             # Token totals can update before the previous /usage notice retires.
             ready = (ready and not any("cache hit ratio" in line for line in lines)

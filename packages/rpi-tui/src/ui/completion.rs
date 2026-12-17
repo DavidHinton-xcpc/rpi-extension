@@ -230,7 +230,10 @@ impl Completion {
         if editor_draft(editor) != menu.draft || (!key.modifiers.is_empty() && direction.is_none())
         {
             *slot = None;
-            self.slot.clear();
+            // Keep the painted rows until the matching completion frame
+            // arrives: this branch also fires when the previous frame is
+            // still in flight (a fast typist sends the next key first),
+            // and blanking here reintroduces the per-key flicker.
             return false;
         }
         let before = &menu.draft.0[..menu.start];
@@ -343,14 +346,11 @@ impl Completion {
                 !(enter && slash)
             }
             KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete => {
-                *slot = None;
-                // Keep the previous height until the next completion frame.
-                let height = self.slot.get_children().len();
-                self.slot.replace_children(
-                    (0..height)
-                        .map(|_| Arc::new(PopupRow(String::new())) as Arc<dyn Component>)
-                        .collect(),
-                );
+                // Keep the painted popup until the matching completion frame
+                // arrives: blanking and repainting every row on each edit is
+                // the flicker the native panel holds steady against. The next
+                // `show`/`prepare` either re-labels these rows in place or
+                // clears the slot when the menu really closes.
                 false
             }
             _ => {
@@ -384,7 +384,9 @@ mod tests {
                 popup.needs_lookup(&next, &editor),
                 text != "ordinary prompt"
             );
-            assert!(!popup.needs_lookup(&KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT), &editor));
+            assert!(
+                !popup.needs_lookup(&KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT), &editor)
+            );
         }
         let draft = editor_draft(&editor);
         popup.prepare(
@@ -453,6 +455,66 @@ mod tests {
             assert!(menu.key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &editor));
             assert_eq!(editor_draft(&editor), (expected.to_string(), cursor.len()));
         }
+    }
+
+    #[test]
+    fn typing_in_a_slash_draft_keeps_the_painted_menu_until_the_next_frame() {
+        let editor = Editor::simple();
+        let completion = Completion::new(5);
+        editor.set_text("/");
+        editor.set_cursor(0, 1);
+        completion.show(
+            editor_draft(&editor),
+            &json!({"start":0,"end":1,"items":[{"text":"/model"},{"text":"/theme"}]}),
+        );
+        assert_eq!(completion.slot.render(40).len(), 2);
+        // The editor has not consumed the key yet; the popup must keep its
+        // rows for this frame instead of blanking them out before redraw.
+        assert!(!completion.key(
+            &KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+            &editor
+        ));
+        let lines = completion.slot.render(40);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines.iter().any(|line| line.contains("/model")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("/theme")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_key_that_arrives_before_the_previous_frame_keeps_the_painted_menu() {
+        // A fast typist sends the next key before the completion frame for
+        // the previous one arrives: the editor already holds the new draft
+        // while the painted menu still shows the previous candidates.
+        let mut editor = Editor::simple();
+        let completion = Completion::new(5);
+        editor.set_text("/");
+        editor.set_cursor(0, 1);
+        completion.show(
+            editor_draft(&editor),
+            &json!({"start":0,"end":1,"items":[{"text":"/model"},{"text":"/theme"}]}),
+        );
+        assert!(!completion.key(
+            &KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+            &editor
+        ));
+        editor.set_text("/m");
+        editor.set_cursor(0, 2);
+        assert!(!completion.key(
+            &KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE),
+            &editor
+        ));
+        let lines = completion.slot.render(40);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines.iter().any(|line| line.contains("/model")),
+            "painted rows were blanked: {lines:?}"
+        );
     }
 
     #[test]
