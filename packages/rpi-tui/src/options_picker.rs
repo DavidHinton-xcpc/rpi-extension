@@ -499,7 +499,9 @@ pub(crate) fn settings_menu(
     use crate::appearance::DoubleEscape;
     let mut items = Vec::new();
     let mut row = |name: &str, value: &str, description: &str, pick: Pick| {
-        let mut item = SettingItem::new("", name, value).with_description(description);
+        let value = clean(value);
+        let description = clean(description);
+        let mut item = SettingItem::new("", name, &value).with_description(description.as_str());
         if matches!(pick, Pick::Settings(_)) {
             item = item.with_submenu();
         }
@@ -755,5 +757,24 @@ mod tests {
     #[test]
     fn untrusted_labels_cannot_inject_terminal_commands_or_rows() {
         assert_eq!(clean("\x1b[31mread\x1b[0m\r\n\tme"), "readme");
+    }
+
+    #[test]
+    fn settings_values_strip_terminal_controls() {
+        let preferences = crate::appearance::Preferences::default();
+        let picker = settings_menu(
+            &preferences,
+            false,
+            false,
+            Some(("bad\x1b[2Jmodel".into(), "hi\x1b]0;title\x07gh".into())),
+            None,
+            0,
+        );
+        let rows = picker.view.component().render(120).join("\n");
+        assert!(!rows.contains("\x1b[2J"), "raw CSI: {rows:?}");
+        assert!(!rows.contains("\x1b]0;"), "raw OSC: {rows:?}");
+        let plain = rpi_tui::strip_ansi(&rows);
+        assert!(plain.contains("badmodel"), "value lost: {plain:?}");
+        assert!(plain.contains("high"), "value lost: {plain:?}");
     }
 }

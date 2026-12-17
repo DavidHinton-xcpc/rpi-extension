@@ -161,7 +161,7 @@ fn items(rows: &[LocalSessionSummary], all: bool, startup: bool) -> Vec<SelectIt
                     .or(row.first_prompt.as_deref())
                     .unwrap_or("(no messages)"),
             );
-            let id = &row.session.id;
+            let id = clean(&row.session.id);
             let short = id.chars().take(8).collect::<String>();
             let mut description = format!("{} · {short}", format_bytes(row.bytes));
             if startup {
@@ -208,4 +208,39 @@ fn selector(startup: bool, initial_empty: bool) -> Arc<PickerView> {
     };
     let view = SearchableSelectList::new(Some("Resume session"), Some(hint), Arc::new(list));
     Arc::new(PickerView::Search(Arc::new(view)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rpi_extcore::session_catalog::SessionSummary;
+
+    fn summary(id: &str) -> LocalSessionSummary {
+        LocalSessionSummary {
+            session: SessionSummary {
+                id: id.to_owned(),
+                cwd: PathBuf::from("/work/project"),
+                created_at_ms: 0,
+                modified_at_ms: Some(0),
+                title: Some("first".into()),
+            },
+            path: PathBuf::from("/work/sessions/first.jsonl"),
+            file_stem: "first".into(),
+            directory: "/work/project".into(),
+            bytes: 2048,
+            first_prompt: None,
+            header_only: false,
+        }
+    }
+
+    #[test]
+    fn session_rows_strip_terminal_controls_from_host_strings() {
+        let rows = items(&[summary("bad\x1b[2Jid\x1b]0;title\x07")], true, true);
+        let description = rows[0].description.clone().unwrap_or_default();
+        assert!(
+            !description.contains('\x1b'),
+            "raw control: {description:?}"
+        );
+        assert!(description.contains("badid"), "id lost: {description:?}");
+    }
 }

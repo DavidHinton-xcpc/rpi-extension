@@ -72,17 +72,15 @@ impl Item {
         } else {
             ""
         };
-        let description = self
-            .description
-            .as_deref()
-            .unwrap_or("(no description)")
+        let name = clean(&self.name);
+        let description = clean(self.description.as_deref().unwrap_or("(no description)"))
             .chars()
             .take(72)
             .collect::<String>();
         match group {
-            Group::Files => self.name.clone(),
-            Group::Skills => format!("{}{hidden} — {description}", self.name),
-            Group::Templates => format!("/{} — {description}", self.name),
+            Group::Files => name,
+            Group::Skills => format!("{name}{hidden} — {description}"),
+            Group::Templates => format!("/{name} — {description}"),
         }
     }
 }
@@ -483,6 +481,24 @@ mod tests {
         items.items[0].disable_model_invocation = Some(false);
         visibility.apply(&mut items);
         assert_eq!(items.items[0].disable_model_invocation, Some(false));
+    }
+
+    #[test]
+    fn summaries_strip_terminal_controls_from_names_and_descriptions() {
+        let page: Page = serde_json::from_value(json!({
+            "revision":"current", "total":1, "nextOffset":null,
+            "items":[{
+                "name":"sk\u{1b}]0;title\u{7}ill",
+                "description":"Use\u{1b}[2J it"
+            }]
+        }))
+        .unwrap();
+        let summary = page.items[0].summary(Group::Skills);
+        assert!(!summary.contains('\x1b'), "raw control: {summary:?}");
+        assert!(
+            summary.contains("skill") && summary.contains("Use it"),
+            "readable text lost: {summary:?}"
+        );
     }
 
     #[test]
