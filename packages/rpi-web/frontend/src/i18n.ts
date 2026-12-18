@@ -162,6 +162,7 @@ const messages = {
     toolGroupMessaging: "Messaging ×{count}",
     toolGroupDiagnostics: "Diagnostics ×{count}",
     footerMetrics: "Footer readouts",
+    restoreFooterDefaults: "Restore default footer readouts",
     footerMetricsHint:
       "Choose which readouts the composer footer shows. The details jump always stays.",
     inputTokens: "Input tokens",
@@ -676,6 +677,7 @@ const messages = {
     toolGroupMessaging: "消息操作 {count} 次",
     toolGroupDiagnostics: "诊断 {count} 次",
     footerMetrics: "底部指标显示",
+    restoreFooterDefaults: "恢复默认底部指标",
     footerMetricsHint: "选择输入框底部显示哪些指标。明细入口始终保留。",
     inputTokens: "输入 Token",
     outputTokens: "输出 Token",

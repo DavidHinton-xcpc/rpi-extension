@@ -21127,6 +21127,28 @@ test("settings hide a footer readout without touching the values or the details 
   ).toHaveCount(0);
 });
 
+test("keeps a hidden work readout until the user restores footer defaults", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (localStorage.getItem("rpi-web-footer-metrics") === null) {
+      localStorage.setItem("rpi-web-footer-metrics", "[]");
+    }
+  });
+  await mockHost(page);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Mock session" })).toBeVisible();
+  const metrics = page.locator(".slim-metrics .composer-metric");
+  await expect(metrics).toHaveCount(0);
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog");
+  await settings.locator(".footer-metric-summary").click();
+  await settings.getByRole("button", { name: "Restore default footer readouts" }).click();
+  await expect(settings.locator("#settings-footer-work")).toBeChecked();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("rpi-web-footer-metrics")))
+    .toBe('["cache","context","work"]');
+  await page.reload();
+  await expect(metrics).toHaveCount(3);
+});
+
 test("optional footer readouts use existing session data and fit on mobile", async ({
   page,
 }) => {

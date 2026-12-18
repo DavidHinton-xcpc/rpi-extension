@@ -101,6 +101,7 @@ import {
 } from "./sessionRuntimePreference";
 import { rememberConnectionError } from "./connectionErrors";
 import {
+  DEFAULT_FOOTER_METRICS,
   FOOTER_METRICS,
   FOOTER_METRIC_LABELS,
   normalizeFooterMetrics,
@@ -7494,6 +7495,14 @@ export default function App() {
                     </span>
                   </div>
                 ))}
+                <div className="settings-row">
+                  <button
+                    type="button"
+                    onClick={() => setFooterMetrics([...DEFAULT_FOOTER_METRICS])}
+                  >
+                    {t("restoreFooterDefaults")}
+                  </button>
+                </div>
               </details>
             </div>
             {capabilities?.autoName !== undefined && (

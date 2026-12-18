@@ -34,7 +34,7 @@ const STORAGE_KEY = "rpi-web-footer-metrics";
 // the readout the footer shipped with and users read as "how long did this
 // session take": keep it in the default row, but let a stored preference hide
 // it or any other readout.
-const DEFAULT_PREFERENCE: FooterMetricPreference = ["cache", "context", "work"];
+export const DEFAULT_FOOTER_METRICS = ["cache", "context", "work"] as const;
 export const FOOTER_METRICS_STORAGE_KEY = STORAGE_KEY;
 
 let fallback: FooterMetricPreference | null = null;
@@ -54,22 +54,22 @@ function isMetric(value: unknown): value is FooterMetric {
  * its details jump, so this never hides the only way into the runtime panel.
  */
 export function normalizeFooterMetrics(value: unknown): FooterMetricPreference {
-  if (!Array.isArray(value)) return [...DEFAULT_PREFERENCE];
+  if (!Array.isArray(value)) return [...DEFAULT_FOOTER_METRICS];
   const wanted = new Set(value.filter(isMetric));
   return FOOTER_METRICS.filter((metric) => wanted.has(metric));
 }
 
 export function readFooterMetricPreference(): FooterMetricPreference {
-  if (unpersisted) return fallback ?? [...DEFAULT_PREFERENCE];
+  if (unpersisted) return fallback ?? [...DEFAULT_FOOTER_METRICS];
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw === null) return [...DEFAULT_PREFERENCE];
+    if (raw === null) return [...DEFAULT_FOOTER_METRICS];
     const parsed: unknown = JSON.parse(raw);
     const metrics = normalizeFooterMetrics(parsed);
     fallback = metrics;
     return metrics;
   } catch {
-    return fallback ?? [...DEFAULT_PREFERENCE];
+    return fallback ?? [...DEFAULT_FOOTER_METRICS];
   }
 }
 

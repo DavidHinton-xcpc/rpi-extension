@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- *(web)* restore the default composer footer readouts from Settings while preserving explicitly saved selections on upgrade
+
 ### Fixed
 
 - *(web)* use direct attachment URLs for downloads so file downloads work inside the Android WebView
