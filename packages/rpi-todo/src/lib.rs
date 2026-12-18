@@ -399,24 +399,28 @@ fn candidate(params: &Value, guard: &mut TodoState) -> Result<String, String> {
             item.in_progress = status == "in_progress";
             Ok(result(action, guard, render(guard, true), None))
         }
+        "prune" => {
+            guard.todos.retain(|todo| !todo.done);
+            Ok(result(action, guard, render(guard, true), None))
+        }
         "clear" => {
             guard.todos.clear();
             guard.next_id = 0;
             Ok(result(action, guard, render(guard, true), None))
         }
-        _ => Err("action must be one of: list, add, update, toggle, clear".into()),
+        _ => Err("action must be one of: list, add, update, toggle, prune, clear".into()),
     }
 }
 
 fn tool_schema() -> StableToolSchema {
     StableToolSchema {
         name: StbString::from_string(TOOL.into()),
-        description: StbString::from_string("Track actionable tasks on the current session branch, not a project backlog or execution DAG. List first (includeDone=true to see completed tasks), then use returned IDs, not array positions. Add concrete tasks with acceptance checks; mark completed only after those checks pass. Prefer update for explicit status; toggle flips completion and clears in_progress. clear removes every task and resets IDs to 0. Use plan_mode_start/complete for read-only design and review, not todo bookkeeping. Omitting action lists unfinished tasks.".into()),
+        description: StbString::from_string("Track actionable tasks on the current session branch, not a project backlog or execution DAG. List first (includeDone=true to see completed tasks), then use returned IDs, not array positions. Add concrete tasks with acceptance checks; mark completed only after those checks pass. Prefer update for explicit status; toggle flips completion and clears in_progress. prune removes completed tasks while keeping the remaining IDs and the next ID; clear removes every task and resets IDs to 0. Use plan_mode_start/complete for read-only design and review, not todo bookkeeping. Omitting action lists unfinished tasks.".into()),
         parameters: StbString::from_string(json!({
             "type": "object",
             "additionalProperties": true,
             "properties": {
-                "action": {"type": "string", "enum": ["list", "add", "update", "toggle", "clear"], "default": "list", "description": "Operation. clear deletes all tasks, including completed ones, and resets the next ID."},
+                "action": {"type": "string", "enum": ["list", "add", "update", "toggle", "prune", "clear"], "default": "list", "description": "Operation. prune deletes completed tasks and keeps the IDs of the remaining tasks; clear deletes all tasks, including completed ones, and resets the next ID."},
                 "text": {"type": "string", "pattern": "\\S", "description": "Required for add: concrete task and acceptance check. Trimmed before storage; whitespace-only text is rejected. Ignored by other actions."},
                 "id": {"type": "integer", "minimum": 0, "maximum": u32::MAX, "description": "Required for update/toggle: exact ID returned by list/add. IDs start at 0; clear resets them. Not an array index."},
                 "status": {"type": "string", "enum": ["pending", "in_progress", "completed"], "description": "Required for update. completed means the task's acceptance checks have passed. Ignored by other actions."},
@@ -589,6 +593,10 @@ mod tests {
         let props = &schema["properties"];
         assert_eq!(props["action"]["default"], "list");
         assert_eq!(props["includeDone"]["default"], false);
+        assert_eq!(
+            props["action"]["enum"],
+            json!(["list", "add", "update", "toggle", "prune", "clear"])
+        );
         assert_eq!(props["text"]["pattern"], "\\S");
         assert_eq!(props["id"]["minimum"], 0);
         assert_eq!(props["id"]["maximum"], json!(u32::MAX));
@@ -689,6 +697,41 @@ mod tests {
     #[test]
     fn rejects_unknown_action() {
         assert!(candidate(&json!({"action":"remove"}), &mut TodoState::default()).is_err());
+    }
+
+    #[test]
+    fn prune_removes_completed_tasks_and_keeps_ids() {
+        let mut state = parse_todos(&json!({"todos":[
+            {"id":0,"text":"done","done":true},
+            {"id":1,"text":"open","done":false},
+            {"id":2,"text":"working","status":"in_progress"},
+            {"id":3,"text":"also done","done":true}
+        ],"nextId":4}))
+        .unwrap();
+        let pruned: Value =
+            serde_json::from_str(&candidate(&json!({"action":"prune"}), &mut state).unwrap())
+                .unwrap();
+        assert_eq!(
+            state.todos.iter().map(|todo| todo.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(state.next_id, 4);
+        assert_eq!(pruned["details"]["action"], "prune");
+        assert_eq!(pruned["details"]["nextId"], 4);
+        let text = pruned["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("0/2 completed"));
+        assert!(text.contains("[ ] #1: open"));
+        assert!(text.contains("[•] #2: working"));
+
+        let unchanged = state.clone();
+        assert!(candidate(&json!({"action":"prune"}), &mut state).is_ok());
+        assert_eq!(state, unchanged);
+
+        candidate(&json!({"action":"add","text":"new"}), &mut state).unwrap();
+        assert_eq!(state.todos.last().unwrap().id, 4);
+
+        candidate(&json!({"action":"clear"}), &mut state).unwrap();
+        assert_eq!(state, TodoState::default());
     }
     #[test]
     fn renders_and_restores_all_task_states() {

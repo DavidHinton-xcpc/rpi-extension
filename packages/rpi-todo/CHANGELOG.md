@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `prune` action removes only completed tasks while keeping the IDs of the remaining tasks and the next ID ([#536](https://github.com/pi-rust/rpi-extension/issues/536)).
+
 ## [0.3.7](https://github.com/pi-rust/rpi-extension/compare/rpi-todo-v0.3.6...rpi-todo-v0.3.7) - 2026-12-04
 
 ### Other

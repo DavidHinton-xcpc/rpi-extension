@@ -13,7 +13,7 @@ necessarily the array position after tasks are removed or a session is
 restored.
 
 ```text
-todo: list | add | update | toggle | clear
+todo: list | add | update | toggle | prune | clear
 ```
 
 Successful mutations append a `todo-state` custom entry before publishing the
@@ -55,7 +55,7 @@ DAG, or design approval. Write tasks with concrete acceptance checks and mark
 
 | Parameter | Runtime contract |
 | --- | --- |
-| `action` | Optional; defaults to `list`. One of `list`, `add`, `update`, `toggle`, `clear`. |
+| `action` | Optional; defaults to `list`. One of `list`, `add`, `update`, `toggle`, `prune`, `clear`. |
 | `text` | Required for `add`; trimmed before storage and must not be blank. Ignored by other actions. |
 | `id` | Required for `update` / `toggle`; unsigned 64-bit integer, using an ID returned by `list` / `add`. |
 | `status` | Required for `update`: `pending`, `in_progress`, or `completed`. Ignored by other actions. |
@@ -63,10 +63,12 @@ DAG, or design approval. Write tasks with concrete acceptance checks and mark
 
 The registered JSON Schema encodes conditional requirements without requiring
 `action` for the default listing. Prefer `update` when the desired status is
-known: `toggle` flips completion and clears `in_progress`. `clear` removes
-**all** tasks, including completed tasks, and resets the next ID to zero.
-List first, using `includeDone: true` if you need completed IDs; do not reuse
-stale IDs across a clear or branch switch. Missing/blank add text returns an
+known: `toggle` flips completion and clears `in_progress`. `prune` removes
+only completed tasks and keeps the IDs of the remaining tasks and the next ID,
+so a new task never reuses a pruned ID. `clear` removes **all** tasks,
+including completed tasks, and resets the next ID to zero. List first, using
+`includeDone: true` if you need completed IDs; do not reuse stale IDs across a
+clear or branch switch. Missing/blank add text returns an
 error in result details; missing/invalid update or toggle parameters can fail
 the tool call. The schema describes well-typed model input; runtime also has
 legacy fallbacks (non-string action becomes `list`, non-boolean `includeDone`
@@ -78,6 +80,7 @@ becomes `false`) that should not be relied on.
 {"action":"update","id":0,"status":"in_progress"}
 {"action":"update","id":0,"status":"completed"}
 {"action":"toggle","id":0}
+{"action":"prune"}
 {"action":"clear"}
 ```
 

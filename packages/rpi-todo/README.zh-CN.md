@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-通过 `todo` 维护当前会话分支的待办。`/todos` 会在交互会话显示同一状态。工具支持 `list`、`add`、`update`、`toggle` 和 `clear`。
+通过 `todo` 维护当前会话分支的待办。`/todos` 会在交互会话显示同一状态。工具支持 `list`、`add`、`update`、`toggle`、`prune` 和 `clear`。`prune` 只移除已完成条目，保留其余条目的 ID 和下一个可用 ID；`clear` 移除全部条目并把下一个 ID 重置为 0。
 
 ## 查找和更新一项
 
