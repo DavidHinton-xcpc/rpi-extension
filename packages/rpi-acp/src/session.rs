@@ -1024,6 +1024,21 @@ pub fn translate_event(event: &Value) -> Option<Value> {
                 "content": {"type": "text", "text": delta},
             }))
         }
+        "retry_scheduled" => {
+            let attempt = event["attempt"].as_u64()?;
+            let max_retries = event["maxRetries"].as_u64()?;
+            let delay_secs = event["delayMs"].as_u64()?.div_ceil(1000);
+            let error = event["error"].as_str()?;
+            let mut excerpt: String = error.chars().take(200).collect();
+            if excerpt.len() < error.len() {
+                excerpt.push('…');
+            }
+            // This is a status notice, not part of the native assistant
+            // message. Keep it outside the tracker's message projection.
+            Some(text_update(json!({"kind":"text", "text":format!(
+                "\nProvider error, retrying in {delay_secs} s (attempt {attempt}/{max_retries}): {excerpt}\n"
+            )})))
+        }
         "tool_execution_start" => {
             let name = event.get("toolName").and_then(Value::as_str);
             let tool = name.unwrap_or("tool");
@@ -1914,6 +1929,38 @@ mod tests {
         assert_eq!(text, "Hello world! Saved.");
         assert_eq!(thinking, "初想🌊好了");
         assert!(stream.complete(&text).unwrap().is_none());
+    }
+
+    #[test]
+    fn retry_notice_is_visible_without_polluting_message_projection() {
+        let mut stream = StreamText::default();
+        let partial = json!({"type":"message_update","eventType":"text_delta","delta":"Hello"});
+        assert_eq!(
+            stream.event(&partial).unwrap()[0]["content"]["text"],
+            "Hello"
+        );
+        let error = "🌊".repeat(201);
+        let updates = stream
+            .event(&json!({
+                "type":"retry_scheduled","attempt":5,"maxRetries":10,"delayMs":32000,"error":error
+            }))
+            .unwrap();
+        assert_eq!(
+            updates,
+            vec![json!({
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":format!("\nProvider error, retrying in 32 s (attempt 5/10): {}…\n", "🌊".repeat(200))}
+            })]
+        );
+        assert_eq!(stream.text, "Hello");
+        stream
+            .event(&json!({"type":"message_start","message":{"role":"assistant"}}))
+            .unwrap();
+        assert_eq!(
+            stream.event(&partial).unwrap()[0]["content"]["text"],
+            "Hello"
+        );
+        assert!(stream.complete("Hello").unwrap().is_none());
     }
 
     #[test]
