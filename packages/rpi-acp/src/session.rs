@@ -850,6 +850,17 @@ fn permission_answer(
     json!({"type":"ui_dialog_response", "requestId":request_id, "cancelled":true})
 }
 
+/// How long a question card stays open. A card the agent gave no deadline waits for the person
+/// (ask_user promises "no deadline" when timeout is omitted), capped at the shared 24-hour limit;
+/// an explicit timeout keeps rpi-extcore's handling.
+fn dialog_deadline(ui: &Value) -> std::time::Duration {
+    if ui.get("timeout").and_then(Value::as_u64).is_some() {
+        crate::questions::timeout(ui)
+    } else {
+        std::time::Duration::from_secs(86_400)
+    }
+}
+
 async fn handle_ui_dialog(
     session: &Session,
     writer: &Arc<Writer>,
@@ -857,10 +868,11 @@ async fn handle_ui_dialog(
     event: &Value,
 ) {
     let request_id = event.get("requestId").and_then(Value::as_str).unwrap_or("");
-    let timeout = crate::questions::timeout(&event["ui"]);
+    // Permission prompts keep rpi-extcore's deadline; only questions wait for the person.
+    let timeout = dialog_deadline(&event["ui"]);
     let response = if let Some((params, options)) = permission_request(event, session_id) {
         let result = tokio::time::timeout(
-            timeout,
+            crate::questions::timeout(&event["ui"]),
             writer.request("session/request_permission", params),
         )
         .await
@@ -1856,6 +1868,26 @@ mod tests {
             Some("Fix the parser")
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn question_without_timeout_waits_for_the_person() {
+        assert_eq!(super::dialog_deadline(&json!({})).as_secs(), 86_400);
+        // ask_user sends an explicit null when the agent gave no timeout.
+        assert_eq!(
+            super::dialog_deadline(&json!({"timeout": null})).as_secs(),
+            86_400
+        );
+        assert_eq!(
+            super::dialog_deadline(&json!({"timeout": 30})).as_secs(),
+            30
+        );
+        assert_eq!(
+            super::dialog_deadline(&json!({"timeout": 999_999})).as_secs(),
+            86_400
+        );
+        // Permission prompts are unchanged: no timeout still means rpi-extcore's 300 s.
+        assert_eq!(crate::questions::timeout(&json!({})).as_secs(), 300);
     }
 
     #[test]
