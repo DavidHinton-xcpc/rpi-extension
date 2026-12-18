@@ -233,7 +233,7 @@ pub(crate) fn live_user_updates(message: Value) -> Vec<Value> {
 fn message_updates(message: &Value) -> Vec<Value> {
     let role = message["role"].as_str().unwrap_or("");
     if role == "toolResult" {
-        return translate_event(
+        let mut updates: Vec<Value> = translate_event(
             &json!({"type":"tool_execution_end", "toolCallId":message["toolCallId"],
             "isError":message["isError"], "result":message}),
         )
@@ -247,6 +247,12 @@ fn message_updates(message: &Value) -> Vec<Value> {
         })
         .into_iter()
         .collect();
+        // Live todo tool results emit a complete ACP plan. Replay the same
+        // snapshots, in active-branch order, including history before compaction.
+        updates.extend(crate::session::translate_todo_event(&json!({
+            "type": "tool_execution_end", "toolName": message["toolName"], "result": message,
+        })));
+        return updates;
     }
     let kind = match role {
         "user" => "user_message_chunk",
@@ -321,6 +327,38 @@ mod tests {
             &json!({"role":"user","content":[{"type":"image","data":"bad","mimeType":"image/png"}]})
         )
         .is_err());
+    }
+
+    #[test]
+    fn replay_todo_snapshots_use_live_plan_format() {
+        let message = json!({"role":"toolResult", "toolName":"todo", "toolCallId":"todo1",
+        "details":{"todos":[
+            {"id":0,"text":"Q1: Which layout?","status":"pending"},
+            {"id":1,"text":"Build layout","status":"in_progress"},
+            {"id":2,"text":"Verify layout","status":"completed"}
+        ]}});
+        let updates = message_updates(&message);
+        let plan = updates.last().unwrap();
+        assert_eq!(
+            plan,
+            &json!({"sessionUpdate":"plan", "entries":[
+                {"content":"Q1: Which layout?","priority":"medium","status":"pending"},
+                {"content":"Build layout","priority":"medium","status":"in_progress"},
+                {"content":"Verify layout","priority":"medium","status":"completed"}
+            ]})
+        );
+        assert_eq!(
+            message_updates(&json!({"role":"toolResult", "toolName":"todo",
+            "details":{"todos":[]}}))
+            .last()
+            .unwrap()["entries"],
+            json!([])
+        );
+        let mut other = message;
+        other["toolName"] = json!("other");
+        assert!(!message_updates(&other)
+            .iter()
+            .any(|u| u["sessionUpdate"] == "plan"));
     }
 
     #[test]

@@ -1163,7 +1163,7 @@ pub fn translate_plan_event(event: &Value) -> Option<Value> {
     Some(json!({"sessionUpdate": "plan", "entries": entries}))
 }
 
-fn translate_todo_event(event: &Value) -> Option<Value> {
+pub(crate) fn translate_todo_event(event: &Value) -> Option<Value> {
     if event.get("type").and_then(Value::as_str) != Some("tool_execution_end")
         || event.get("toolName").and_then(Value::as_str) != Some("todo")
     {

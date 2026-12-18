@@ -20,7 +20,12 @@ fn replay_tool_names_preserve_strings_and_omit_other_types() {
         let starts = message_updates(&json!({"role":"assistant","content":[block]}));
         let ends = message_updates(&message);
         assert_eq!(starts.len(), 1);
-        assert_eq!(ends.len(), 1);
+        if name.as_ref().and_then(Value::as_str) == Some("todo") {
+            assert_eq!(ends.len(), 2);
+            assert_eq!(ends[1], json!({"sessionUpdate":"plan","entries":[]}));
+        } else {
+            assert_eq!(ends.len(), 1);
+        }
         for update in [&starts[0], &ends[0]] {
             assert_eq!(
                 update.get("name").and_then(Value::as_str),
