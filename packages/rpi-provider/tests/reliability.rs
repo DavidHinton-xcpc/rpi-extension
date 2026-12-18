@@ -42,13 +42,13 @@ fn providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
         &session,
         tokio::runtime::Handle::current(),
     );
-    assert_eq!(providers.len(), 8);
+    assert_eq!(providers.len(), 9);
     (session, providers)
 }
 
 /// These chat-completions fixtures cannot serve Gemini or Codex Responses SSE.
-/// Their lifecycle, streaming and cancellation coverage lives in antigravity.rs
-/// and codex.rs respectively. Copilot uses a fixed GitHub endpoint for its OAuth token.
+/// Their lifecycle, streaming and cancellation coverage lives in antigravity.rs,
+/// google.rs, and codex.rs respectively. Copilot uses a fixed GitHub endpoint for its OAuth token.
 fn chat_providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
     let (session, providers) = providers();
     let chat = providers
@@ -56,6 +56,7 @@ fn chat_providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>
         .filter(|provider| {
             provider.id() != rpi_provider::antigravity::PROVIDER_ID
                 && provider.id() != rpi_provider::codex::PROVIDER_ID
+                && provider.id() != rpi_provider::google::PROVIDER_ID
                 && provider.id() != "github-copilot"
         })
         .collect();

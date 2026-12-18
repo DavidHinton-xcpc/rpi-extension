@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-One native extension registers eight inference providers and adds browser
+One native extension registers nine inference providers and adds browser
 sign-in for the host's OpenAI Responses provider. Models and credentials retain
 their own provider IDs in `models.json` and `auth.json`.
 
@@ -10,6 +10,7 @@ their own provider IDs in `models.json` and `auth.json`.
 | --- | --- | --- |
 | `github-copilot` | `gpt-5-mini` | GitHub.com device authorization |
 | `deepseek` | `deepseek-v4-pro`, `deepseek-flash` | `DEEPSEEK_API_KEY` or host-supplied credential |
+| `google` | Six Gemini models and latest aliases | `GEMINI_API_KEY` or host-supplied credential |
 | `openrouter` | `openrouter/auto` | Browser authorization or `OPENROUTER_API_KEY` |
 | `opencode-go` | 33 models, starting with `kimi-k3` | OpenCode Console authorization or `OPENCODE_API_KEY` |
 | `llama-cpp` | `local` | Anonymous or `LLAMA_CPP_API_KEY` |

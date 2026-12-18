@@ -4,7 +4,7 @@
 
 如果已有提供商配置，可直接查看 [安装和迁移](#安装升级与迁移)。排查凭据时先运行 `rpi auth check --provider <id> --json`，再选择对应提供商下的模型。英文版提供简明安装步骤，以下保留完整的提供商参考。
 
-一个可安装的原生扩展包，统一维护 DeepSeek、OpenRouter、OpenCode Go、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。
+一个可安装的原生扩展包，统一维护 DeepSeek、Google Gemini、OpenRouter、OpenCode Go、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。
 只有一个 Cargo package、一个动态库和一个插件入口；供应商实现分别放在模块中。
 核心继续保留 OpenAI / Anthropic 通用协议，CLI 不依赖供应商包。
 
@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | `github-copilot` | `gpt-5-mini` | GitHub.com 设备码授权 |
 | `deepseek` | `deepseek-v4-pro`、`deepseek-flash` | 必须认证，`DEEPSEEK_API_KEY` |
+| `google` | 6 个 Gemini 目录模型及 latest 别名 | 必须认证，`GEMINI_API_KEY` |
 | `openrouter` | `openrouter/auto` | 浏览器授权或 `OPENROUTER_API_KEY` |
 | `opencode-go` | `kimi-k3` 等 33 个目录模型 | OpenCode Console 浏览器授权或 `OPENCODE_API_KEY` |
 | `llama-cpp` | `local` | 可匿名，可选 `LLAMA_CPP_API_KEY` |
@@ -19,7 +20,7 @@
 | `antigravity` | `antigravity-gemini-3.8-flash` 等 6 个目录模型 | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 | `openai-codex` | `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-5.6-luna` | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 
-包名 `rpi-provider` 与 provider ID 不同。一次安装注册八份目录，认证仍按 provider ID
+包名 `rpi-provider` 与 provider ID 不同。一次安装注册九份目录，认证仍按 provider ID
 隔离，不能借用 `OPENAI_API_KEY` 或其他供应商的 key。已有 models.json、auth.json 的
 provider ID 不变，无需合并凭据。匿名目录就绪不代表本地服务已经启动，使用时指定 provider。
 

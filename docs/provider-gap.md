@@ -23,12 +23,14 @@ PY
 
 ## What the extension ships today
 
-One dynamic library (`rpi-provider`, SDK pinned to `=0.31.0`), seven providers,
-47 catalog entries:
+One dynamic library (`rpi-provider`, SDK pinned to `=0.31.0`), nine provider ids
+and 53 catalog entries. `github-copilot` only adds browser sign-in for the host's
+`openai` provider, so it ships no catalog of its own:
 
 | provider | models | wire API | auth | implementation |
 | --- | --- | --- | --- | --- |
 | `deepseek` | 2 | `openai-completions` | `DEEPSEEK_API_KEY` | SDK protocol + DeepSeek compat defaults |
+| `google` | 6 | `google-generative-ai` (Developer API) | `GEMINI_API_KEY` | own conversion, SSE and retry; seed catalog without prices |
 | `openrouter` | 1 (`openrouter/auto`) | `openai-completions` | `OPENROUTER_API_KEY` or browser authorization | SDK protocol + referer/title headers |
 | `opencode-go` | 33 chat models | `openai-completions` | `OPENCODE_API_KEY` or browser authorization | SDK protocol + session routing header |
 | `llama-cpp` | 1 (`local`) | `openai-completions` | optional | local server + `/v1/models` management |
@@ -127,7 +129,7 @@ Three import constraints apply to this bucket:
 | protocol | upstream providers | entries | notes |
 | --- | --- | --- | --- |
 | `bedrock-converse-stream` | `amazon-bedrock` | 208 | AWS SigV4 + credential chain; largest single port |
-| `google-generative-ai` | `google` (26), `opencode` (9) | 35 | Antigravity's Gemini conversion uses the Cloud Code Assist envelope |
+| `google-generative-ai` | `google` (26), `opencode` (9) | 35 | `rpi-provider` ships the standard endpoint for `google` (6 seed models); Antigravity uses the Cloud Code Assist envelope, and 20 `google` plus 9 `opencode` entries remain |
 | `google-vertex` | `google-vertex` | 17 | GCP credentials on top of a Vertex request shape |
 | `azure-openai-responses` | `azure` | 47 | deployment names, endpoint config, one `openai-completions` entry |
 | `mistral-conversations` | `mistral` | 34 | native chat protocol, 9-char tool-call ids |
@@ -198,6 +200,9 @@ providers without them means inventing per-API provider ids.
   The README already states `compat`/`inputLimits` were not ported.
 - `deepseek`: 2 of 2 entries; only the base URL differs (`api.deepseek.com` vs
   `api.deepseek.com/v1`).
+- `google`: 6 of 26 entries, seed prices left at zero (override in `models.json`).
+  Standard Developer API only; `google-vertex` and the Ultra OAuth path are not
+  ported.
 - `antigravity`: no longer present upstream in 1.6.0; it is extension-only and
   should stay.
 - `opencode-go` routes all 33 pinned chat models through Console's shared
@@ -216,9 +221,11 @@ providers without them means inventing per-API provider ids.
 2. **P1 — auth (Gap C).** `xai`, `meta`, and `kimi-coding` device-code login.
    Check login, refresh and logout with local fixtures. Check that error messages
    exclude tokens and each provider uses its own credential.
-3. **P2 — protocols (Gap B, cheap half).** `google-generative-ai` (standard
-   endpoint, sharing Antigravity's event mapping but not its envelope),
-   `mistral-conversations`, `azure-openai-responses`.
+3. **P2 — protocols (Gap B, cheap half).** `google-generative-ai` standard
+   endpoint landed as the `google` provider (own conversion and event mapping,
+   not shared with Antigravity's envelope; 6 of 26 catalog entries). Remaining:
+   `mistral-conversations`, `azure-openai-responses`, and the rest of the
+   `google` catalog.
 4. **P3 — protocols + cloud credentials.** `bedrock-converse-stream`,
    `google-vertex`. Largest surface, no shortcut around credential plumbing.
 5. **Deferred until Gap D-1..D-3 land:** `radius`/`pi-messages`,
