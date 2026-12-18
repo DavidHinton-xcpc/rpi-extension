@@ -146,6 +146,10 @@ pub struct MessageProjection {
     pub message_id: Option<String>,
     /// Configure before observing a stream; legacy hosts leave this false.
     pub message_ids_required: bool,
+    /// The latest assistant message's `message_end` text when it rewrites the streamed text and
+    /// the message called no tools: the turn's final reply if settlement brings no `finalText`
+    /// (floorit#41). Cleared by a later message_start or assistant message_end.
+    pub pending_final: Option<String>,
 }
 
 impl MessageProjection {
@@ -197,6 +201,10 @@ impl MessageProjection {
     pub fn event(&mut self, event: &Value) -> Result<Vec<Value>, String> {
         let kind = event["type"].as_str().unwrap_or("");
         let message = &event["message"];
+        if kind == "tool_execution_start" {
+            // Without finalText, a subsequent tool round invalidates the fallback.
+            self.pending_final = None;
+        }
         if matches!(kind, "message_start" | "message_update" | "message_end")
             && (message["role"] == "assistant" || kind == "message_update")
         {
@@ -207,6 +215,9 @@ impl MessageProjection {
             && message["role"] == "assistant"
         {
             if kind == "message_end" {
+                // Each assistant message_end replaces the pending reply (a message_start also
+                // clears it); a delayed update of the same message leaves it alone.
+                self.pending_final = None;
                 self.stop_reason = message["stopReason"].as_str().map(str::to_owned);
                 self.error = message["errorMessage"]
                     .as_str()
@@ -225,7 +236,16 @@ impl MessageProjection {
                         .filter_map(|b| b[field].as_str())
                         .collect();
                     if !parts.is_empty() {
-                        if let Some(update) = append_snapshot(sent, &parts.concat(), variant)? {
+                        let snapshot = parts.concat();
+                        if kind == "message_end"
+                            && variant == "text"
+                            && !calls_tools(message)
+                            && !snapshot.is_empty()
+                            && !snapshot.starts_with(sent.as_str())
+                        {
+                            self.pending_final = Some(snapshot.clone());
+                        }
+                        if let Some(update) = append_snapshot(sent, &snapshot, variant, false) {
                             if kind == "message_end" {
                                 self.repaired += update["text"].as_str().unwrap_or("").len();
                             }
@@ -285,12 +305,49 @@ impl MessageProjection {
         if self.message_ids_required && !final_text.is_empty() && self.message_id.is_none() {
             return Err("rpi finalText has no validated assistant messageId".into());
         }
-        let update = append_snapshot(&mut self.text, final_text, "text")?;
+        self.pending_final = None;
+        let update = append_snapshot(&mut self.text, final_text, "text", true);
         if let Some(update) = &update {
             self.repaired += update["text"].as_str().unwrap_or("").len();
         }
         Ok(update.map(|update| self.with_identity(update)))
     }
+
+    /// The turn's final reply at `agent_settled`: its `finalText` if present, else (only when
+    /// the turn completed) the pending rewritten `message_end` of its last assistant message.
+    /// Prompt and autonomous runs both settle through here (floorit#41).
+    pub fn settle(
+        &mut self,
+        final_text: Option<&str>,
+        completed: bool,
+    ) -> Result<Option<Value>, String> {
+        let fallback = self.pending_final.take();
+        match final_text {
+            Some(text) => self.complete(text),
+            None => match fallback.filter(|_| completed) {
+                Some(text) => self.complete(&text),
+                None => Ok(None),
+            },
+        }
+    }
+}
+
+/// Whether an assistant message hands over to tools, so its text is a preamble, never the
+/// final reply. Native rpi serializes `StopReason::ToolUse` as "tooluse" while its `as_str`
+/// and older senders say "toolUse", so compare case-insensitively; a `toolCall` block counts
+/// on its own, since a "length" or other stop can still carry one (floorit#41).
+fn calls_tools(message: &Value) -> bool {
+    let tool_block = message["content"].as_array().is_some_and(|blocks| {
+        blocks.iter().any(|b| {
+            b["type"]
+                .as_str()
+                .is_some_and(|t| t.eq_ignore_ascii_case("toolCall"))
+        })
+    });
+    let tool_stop = message["stopReason"]
+        .as_str()
+        .is_some_and(|r| r.eq_ignore_ascii_case("toolUse"));
+    tool_block || tool_stop
 }
 
 fn validated_message_id(value: &Value) -> Result<&str, String> {
@@ -307,6 +364,7 @@ fn validated_message_id(value: &Value) -> Result<&str, String> {
 mod identity_tests {
     use super::*;
     include!("message_identity_tests.rs");
+    include!("message_final_correction_tests.rs");
 }
 
 #[cfg(test)]
@@ -362,7 +420,10 @@ mod tests {
         assert_eq!(compact.thinking, "初想🌊好了");
         assert_eq!(compact.stop_reason.as_deref(), Some("stop"));
         assert!(compact.complete("Hello world! Saved.").unwrap().is_none());
-        assert!(compact.complete("different final text").is_err());
+        assert_eq!(
+            compact.complete("different final text").unwrap().unwrap(),
+            json!({"kind":"text","text":"different final text","replaceText":true})
+        );
     }
 
     #[test]
@@ -441,22 +502,29 @@ mod tests {
     }
 }
 
+/// `authoritative` is true only for the turn's final reply (see `settle`). A message snapshot,
+/// even a `message_end`, is provisional: rpi emits it before running that message's tools.
 fn append_snapshot(
     sent: &mut String,
     complete: &str,
     variant: &str,
-) -> Result<Option<Value>, String> {
+    authoritative: bool,
+) -> Option<Value> {
     if let Some(suffix) = complete.strip_prefix(sent.as_str()) {
         if suffix.is_empty() {
-            return Ok(None);
+            return None;
         }
         let update = json!({"kind":variant,"text":suffix});
         *sent = complete.to_owned();
-        return Ok(Some(update));
+        return Some(update);
     }
-    // A delayed partial snapshot must not replace or duplicate newer text.
-    if sent.starts_with(complete) {
-        return Ok(None);
+    // A delayed partial snapshot must not replace or duplicate newer text, and a
+    // provisional rewrite waits for the turn's final text.
+    if !authoritative || complete.is_empty() {
+        return None;
     }
-    Err("rpi final message differs from the streamed text; reload this session to recover the saved reply".into())
+    // The saved final reply does not continue what was streamed (a Responses item can
+    // finish with different or shorter text than its deltas).
+    *sent = complete.to_owned();
+    Some(json!({"kind":variant,"text":complete,"replaceText":true}))
 }

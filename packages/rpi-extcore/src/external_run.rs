@@ -68,9 +68,11 @@ impl ExternalRunTracker {
         if let Some(error) = self.stream_error.take() {
             return Err(error);
         }
-        if let Some(text) = event["finalText"].as_str() {
-            progress.deltas.extend(self.messages.complete(text)?);
-        }
+        let completed = event["outcome"] == "completed";
+        let final_text = event["finalText"].as_str();
+        progress
+            .deltas
+            .extend(self.messages.settle(final_text, completed)?);
         match event["outcome"].as_str().unwrap_or("unknown") {
             "aborted" => Ok(RunOutcome::Cancelled),
             "completed" if self.messages.stop_reason.as_deref() == Some("length") => {

@@ -765,6 +765,13 @@ impl McpServer {
                 let Some(chunk) = delta["text"].as_str() else {
                     continue;
                 };
+                // MCP progress reports counts only. The result can return the
+                // authoritative reply without carrying a superseded draft.
+                if delta["replaceText"] == true {
+                    text = ToolText::default();
+                    text.push(chunk);
+                    continue;
+                }
                 text.push(chunk);
                 if let Some(token) = &progress_token {
                     progress_chars += chunk.chars().count();

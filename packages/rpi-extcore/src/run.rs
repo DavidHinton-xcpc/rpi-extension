@@ -199,13 +199,12 @@ impl RunTracker {
                 progress.outcome = Some(Err(error));
                 return (progress, is_run_event);
             }
-            if let Some(text) = event["finalText"].as_str() {
-                match self.messages.complete(text) {
-                    Ok(delta) => progress.deltas.extend(delta),
-                    Err(error) => {
-                        progress.outcome = Some(Err(error));
-                        return (progress, is_run_event);
-                    }
+            let completed = event["outcome"] == "completed";
+            match self.messages.settle(event["finalText"].as_str(), completed) {
+                Ok(delta) => progress.deltas.extend(delta),
+                Err(error) => {
+                    progress.outcome = Some(Err(error));
+                    return (progress, is_run_event);
                 }
             }
             progress.outcome = Some(match event["outcome"].as_str().unwrap_or("unknown") {
@@ -299,7 +298,8 @@ mod tests {
     }
 
     #[test]
-    fn incompatible_snapshots_drain_to_settlement_before_failure() {
+    fn rewritten_final_snapshot_is_sent_as_a_correction_and_the_run_completes() {
+        // floorit#41: this used to fail the run and lose the saved reply.
         let mut run = RunTracker::new(json!(1));
         run.observe(
             &json!({"type":"response","id":1,"success":true,"data":{"accepted":true}}),
@@ -311,13 +311,16 @@ mod tests {
         );
         let update=run.observe(&json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"different"}]}}),false);
         assert!(update.outcome.is_none());
-        assert!(run
-            .observe(
-                &json!({"type":"agent_settled","outcome":"completed"}),
-                false
-            )
-            .outcome
-            .unwrap()
-            .is_err());
+        // message_end is provisional (tools may still run); only finalText corrects.
+        assert!(update.deltas.is_empty());
+        let settled = run.observe(
+            &json!({"type":"agent_settled","outcome":"completed","finalText":"different"}),
+            false,
+        );
+        assert_eq!(
+            settled.deltas[0],
+            json!({"kind":"text","text":"different","replaceText":true})
+        );
+        assert_eq!(settled.outcome, Some(Ok(RunOutcome::Completed)));
     }
 }

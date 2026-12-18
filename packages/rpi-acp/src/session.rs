@@ -725,13 +725,26 @@ impl StreamText {
         Ok(self.0.complete(text)?.map(text_update))
     }
 }
-pub(crate) fn text_update(delta: Value) -> Value {
+// ACP chunks append. Put the new text below a visible marker when the
+// authoritative text rewrites the streamed draft.
+const FINAL_CORRECTION_MARKER: &str =
+    "\n\n---\nFinal reply (replaces the streamed text above):\n\n";
+
+pub(crate) fn text_update(mut delta: Value) -> Value {
     let kind = if delta["kind"] == "thinking" {
         "agent_thought_chunk"
     } else {
         "agent_message_chunk"
     };
-    let mut update = json!({"sessionUpdate":kind,"content":{"type":"text","text":delta["text"]}});
+    let text = if delta["replaceText"] == true {
+        json!(format!(
+            "{FINAL_CORRECTION_MARKER}{}",
+            delta["text"].as_str().unwrap_or_default()
+        ))
+    } else {
+        delta["text"].take()
+    };
+    let mut update = json!({"sessionUpdate":kind,"content":{"type":"text","text":text}});
     if let Some(id) = delta.get("messageId").and_then(Value::as_str) {
         update["messageId"] = json!(id);
     }
@@ -1885,6 +1898,83 @@ mod tests {
         assert_eq!(text, "前半段🌊，后半段。");
     }
 
+    /// Runs one prompt that streams `draft`, then sends `end`, then settles completed without
+    /// finalText; returns the ACP text chunks and the prompt's stop reason.
+    async fn prompt_without_final_text(
+        draft: &str,
+        end: Value,
+        after: Option<Value>,
+    ) -> (String, Value) {
+        let (session, commands) = test_session();
+        let mut commands = BufReader::new(commands).lines();
+        let (output, peer) = tokio::io::duplex(8192);
+        let writer = Arc::new(Writer::with_output(output));
+        let mut replies = BufReader::new(peer).lines();
+        let prompt = tokio::spawn({
+            let writer = writer.clone();
+            let session = session.clone();
+            async move {
+                let stop = session.prompt(&writer, "s", &[]).await.unwrap();
+                writer.respond(&json!(99), json!({"stopReason":stop})).await;
+            }
+        });
+        let command = read_json(&mut commands).await;
+        let events = session.events.as_ref().unwrap();
+        events
+            .send(json!({"type":"message_update","eventType":"text_delta","delta":draft}))
+            .unwrap();
+        events.send(end).unwrap();
+        if let Some(after) = after {
+            events.send(after).unwrap();
+        }
+        settle_prompt(&session, &command, json!({"outcome":"completed"}));
+        let mut text = String::new();
+        let response = loop {
+            let message = read_json(&mut replies).await;
+            if message["id"] == 99 {
+                break message;
+            }
+            if let Some(chunk) = message
+                .pointer("/params/update/content/text")
+                .and_then(Value::as_str)
+            {
+                text.push_str(chunk);
+            }
+        };
+        prompt.await.unwrap();
+        (text, response["result"]["stopReason"].clone())
+    }
+
+    #[tokio::test]
+    async fn prompt_delivers_a_rewritten_message_end_when_settlement_has_no_final_text() {
+        // floorit#41: the only final reply is a rewritten non-tool message_end.
+        let end = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+            "content":[{"type":"text","text":"Saved verdict"}]}});
+        let (text, stop) = prompt_without_final_text("前半段🌊", end, None).await;
+        assert_eq!(stop, "end_turn");
+        let marker = super::FINAL_CORRECTION_MARKER;
+        assert_eq!(text, format!("前半段🌊{marker}Saved verdict"));
+        // A delayed update of the same message does not drop it.
+        let end = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+            "content":[{"type":"text","text":"Saved verdict"}]}});
+        let stale = json!({"type":"message_update","eventType":"text_delta",
+            "message":{"role":"assistant","content":[{"type":"text","text":"前半"}]}});
+        let (text, _) = prompt_without_final_text("前半段🌊", end, Some(stale)).await;
+        assert_eq!(text, format!("前半段🌊{marker}Saved verdict"));
+    }
+
+    #[tokio::test]
+    async fn prompt_never_marks_a_rewritten_tool_call_message_end_as_the_final_reply() {
+        // Native rpi spells StopReason::ToolUse "tooluse"; a "length" stop can carry a call too.
+        for stop in ["tooluse", "length"] {
+            let end = json!({"type":"message_end","message":{"role":"assistant","stopReason":stop,
+                "content":[{"type":"text","text":"Checking the diff."},
+                    {"type":"toolCall","id":"c","name":"bash","arguments":{}}]}});
+            let (text, _) = prompt_without_final_text("Checking the diff first", end, None).await;
+            assert_eq!(text, "Checking the diff first", "{stop}");
+        }
+    }
+
     #[tokio::test]
     async fn blank_prompt_leaves_anchor_open_and_reloaded_title_is_preserved() {
         let root = std::env::temp_dir().join(format!("acp-title-anchor-{}", uuid::Uuid::new_v4()));
@@ -2040,7 +2130,11 @@ mod tests {
             "最终答案"
         );
         assert!(stream.complete("最终答案").unwrap().is_none());
-        assert!(stream.complete("不同的答案").is_err());
+        // A rewritten final reply is sent whole, marked, not failed (floorit#41).
+        assert_eq!(
+            stream.complete("不同的答案").unwrap().unwrap()["content"]["text"],
+            format!("{}不同的答案", super::FINAL_CORRECTION_MARKER)
+        );
     }
 
     #[tokio::test]
