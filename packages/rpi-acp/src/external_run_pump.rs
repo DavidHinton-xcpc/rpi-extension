@@ -3,6 +3,7 @@ use crate::{diagln, protocol::Writer};
 use rpi_extcore::{
     external_run::{initial_user_messages, ExternalRunTracker},
     host::HostSession,
+    run::RunOutcome,
 };
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -182,11 +183,49 @@ impl Drop for ExternalRunPump {
 async fn run_pump(
     session_id: String,
     writer: Arc<Writer>,
+    events: broadcast::Receiver<Value>,
+    host: Arc<HostSession>,
+    gate: Arc<Mutex<()>>,
+    cancelled: watch::Receiver<bool>,
+    turns: watch::Sender<Option<Arc<OwnedTurn>>>,
+) {
+    // The run announced as started, until its end is announced.
+    let mut announced_run: Option<String> = None;
+    pump_events(
+        &session_id,
+        &writer,
+        events,
+        host,
+        gate,
+        cancelled,
+        turns,
+        &mut announced_run,
+    )
+    .await;
+    // Whatever ended the pump (host closed, lagged stream, writer failure or a restart on
+    // load), do not leave the client waiting for an end that will never be seen. Best effort.
+    if let Some(run) = announced_run {
+        let _ = writer
+            .notify_external_run_state(
+                &session_id,
+                &run,
+                "cancelled",
+                Some("rpi-acp stopped following the run"),
+            )
+            .await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pump_events(
+    session_id: &str,
+    writer: &Arc<Writer>,
     mut events: broadcast::Receiver<Value>,
     host: Arc<HostSession>,
     gate: Arc<Mutex<()>>,
     mut cancelled: watch::Receiver<bool>,
     turns: watch::Sender<Option<Arc<OwnedTurn>>>,
+    announced_run: &mut Option<String>,
 ) {
     let mut tracker = ExternalRunTracker::new(host.supports_message_ids());
     let mut looked_up_initial_prompt = false;
@@ -240,6 +279,21 @@ async fn run_pump(
         let pinned = tracker.follows(&event);
         let progress = tracker.observe(&event);
         let mut updates = Vec::new();
+        if pinned && event["type"] == "agent_start" && announced_run.is_none() {
+            let run = event["runId"]
+                .as_str()
+                .or_else(|| event["executionId"].as_str())
+                .unwrap_or("run")
+                .to_owned();
+            if writer
+                .notify_external_run_state(&session_id, &run, "started", None)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            *announced_run = Some(run);
+        }
         if pinned && event["type"] == "agent_start" && !looked_up_initial_prompt {
             looked_up_initial_prompt = true;
             if let Some(run_id) = event["runId"].as_str() {
@@ -276,10 +330,26 @@ async fn run_pump(
                 return;
             }
         }
-        if progress.outcome.is_some() {
+        if let Some(outcome) = progress.outcome {
             looked_up_initial_prompt = false;
-            if let Some(Err(error)) = progress.outcome {
+            let state = match &outcome {
+                Ok(RunOutcome::Cancelled) => "cancelled",
+                Ok(_) => "completed",
+                Err(_) => "failed",
+            };
+            let mut reason = None;
+            if let Err(error) = outcome {
                 diagln!("[rpi-acp] session {session_id}: external run did not complete: {error}");
+                reason = Some(error);
+            }
+            if let Some(run) = announced_run.take() {
+                if writer
+                    .notify_external_run_state(&session_id, &run, state, reason.as_deref())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
             }
         }
     }

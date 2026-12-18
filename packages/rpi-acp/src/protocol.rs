@@ -227,6 +227,25 @@ impl Writer {
         .await
     }
 
+    /// Tell the client that an autonomous run started or ended, on the same
+    /// ordered path as the run's output (`_rpi/external_run`).
+    pub(crate) async fn notify_external_run_state(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        state: &str,
+        error: Option<&str>,
+    ) -> std::io::Result<()> {
+        let mut params = json!({"sessionId":session_id,"runId":run_id,"state":state});
+        if let Some(error) = error {
+            params["error"] = json!(error.chars().take(500).collect::<String>());
+        }
+        self.write_configuration(
+            &json!({"jsonrpc":"2.0","method":"_rpi/external_run","params":params}),
+        )
+        .await
+    }
+
     /// Usage frames alone share the configuration transport's fail-closed deadline.
     async fn write_context_usage(&self, value: &Value) -> std::io::Result<()> {
         // Keep ownership outside select: timeout closes the connection before
