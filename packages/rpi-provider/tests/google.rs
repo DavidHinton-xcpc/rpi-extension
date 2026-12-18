@@ -425,6 +425,56 @@ async fn http_errors_become_one_terminal_with_the_google_message() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_after_above_the_cap_stops_retries() {
+    let (_session, providers) = load();
+    let retry_date =
+        httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(60));
+    for retry_after in ["60", retry_date.as_str()] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1beta", listener.local_addr().unwrap());
+        let response = format!(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {retry_after}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            socket.write_all(response.as_bytes()).await.unwrap();
+            drop(socket);
+            let (mut retry, _) = listener.accept().await.unwrap();
+            read_request(&mut retry).await;
+            respond_json(
+                &mut retry,
+                429,
+                r#"{"error":{"message":"retried too early"}}"#,
+            )
+            .await;
+        });
+
+        let options = SimpleStreamOptions {
+            max_retries: Some(1),
+            max_retry_delay: Some(Duration::from_secs(5)),
+            ..options()
+        };
+        let mut stream = google(&providers)
+            .stream_simple(&model(&base), &context(), &options)
+            .await;
+        let result = tokio::time::timeout(Duration::from_secs(5), drain(&mut stream, |_| {})).await;
+        server.abort();
+        let _ = server.await;
+        let (events, terminals) = result.expect("retry delay above the cap must fail promptly");
+        assert_eq!(terminals, 1);
+        let AssistantMessageEvent::Error { error, .. } = events.last().unwrap() else {
+            panic!("expected an error terminal: {events:?}");
+        };
+        let message = error.error_message.as_deref().unwrap();
+        assert!(
+            message.contains("Server requested") && message.contains("max: 5s"),
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retryable_status_is_retried_then_succeeds() {
     let (_session, providers) = load();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

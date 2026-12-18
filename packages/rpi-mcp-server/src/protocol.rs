@@ -793,8 +793,15 @@ impl McpServer {
             return match outcome {
                 Ok(RunOutcome::Cancelled) => Err("prompt cancelled".into()),
                 Ok(outcome) => {
+                    // The aggregate can still contain earlier messages when the last
+                    // assistant message had no draft to replace.
+                    let text = if event["outcome"] == "completed" && event["finalText"] == "" {
+                        String::new()
+                    } else {
+                        text.finish()
+                    };
                     let mut result = json!({
-                        "text": text.finish(),
+                        "text": text,
                         "outcome": format_outcome(outcome),
                     });
                     if !denied.is_empty() {

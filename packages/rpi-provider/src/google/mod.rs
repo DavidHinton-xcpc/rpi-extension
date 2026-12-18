@@ -17,13 +17,20 @@ use rpi_ai::{
     },
     http::ensure_user_agent,
     provider::set_http_header,
-    providers::anthropic::{retry::retry_provider_request, sse::SseEventStream},
+    providers::anthropic::{
+        retry::{retry_delay, ProviderRequestError},
+        sse::SseEventStream,
+    },
     types::{ErrorReason, InputModality},
     Api, Context, Model, Provider, SimpleStreamOptions,
 };
 use rpi_plugin_sdk::provider::ProviderContext;
 use serde_json::json;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 use stream::StreamState;
 
 pub const PROVIDER_ID: &str = "google";
@@ -172,7 +179,7 @@ async fn run_stream(
         convert::supports_strict_mode(model),
     )
     .map_err(|error| fail(ErrorReason::Error, error))?;
-    let body_bytes = serde_json::to_vec(&body).map(Arc::new).map_err(|error| {
+    let body_bytes = serde_json::to_vec(&body).map_err(|error| {
         fail(
             ErrorReason::Error,
             format!("could not encode Google request: {error}"),
@@ -195,29 +202,15 @@ async fn run_stream(
         model.base_url.trim_end_matches('/'),
         model.id
     );
-    let response = retry_provider_request(
-        || {
-            send_once(
-                client,
-                &url,
-                &headers,
-                &body_bytes,
-                options.request_timeout(),
-            )
-        },
-        options.max_retries,
-        options.max_retry_delay,
-        &options.signal,
-    )
-    .await
-    .map_err(|error| {
-        let reason = if error.is_abort() {
-            ErrorReason::Aborted
-        } else {
-            ErrorReason::Error
-        };
-        fail(reason, error.to_string())
-    })?;
+    let response = tokio::select! {
+        biased;
+        _ = options.signal.cancelled() => {
+            return Err(fail(ErrorReason::Aborted, "Request aborted".into()));
+        }
+        result = send_with_retries(client, &url, &headers, &body_bytes, options) => {
+            result.map_err(|error| fail(ErrorReason::Error, error.to_string()))?
+        }
+    };
     if !producer.push(state.start_event()).await {
         return Ok(());
     }
@@ -276,32 +269,81 @@ async fn run_stream(
     })
 }
 
+async fn send_with_retries(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    body: &[u8],
+    options: &SimpleStreamOptions,
+) -> Result<reqwest::Response, AiError> {
+    let max_retries = options.max_retries.unwrap_or_default();
+    let mut attempt = 0;
+    loop {
+        match send_once(client, url, headers, body, options.request_timeout()).await {
+            Ok(response) => return Ok(response),
+            Err(error) if attempt < max_retries && error.is_retryable() => {
+                tokio::time::sleep(retry_delay(&error, attempt, options.max_retry_delay)?).await;
+                attempt += 1;
+            }
+            Err(error) => {
+                return Err(AiError::Http {
+                    status: error.status,
+                    message: error.message,
+                });
+            }
+        }
+    }
+}
+
 async fn send_once(
     client: &reqwest::Client,
     url: &str,
     headers: &BTreeMap<String, String>,
-    body: &Arc<Vec<u8>>,
+    body: &[u8],
     timeout: Duration,
-) -> Result<reqwest::Response, AiError> {
+) -> Result<reqwest::Response, ProviderRequestError> {
     let mut builder = client.post(url).timeout(timeout);
     for (name, value) in headers {
         builder = builder.header(name, value);
     }
-    let response = builder
-        .body(body.as_ref().clone())
-        .send()
-        .await
-        .map_err(|error| AiError::Http {
-            status: None,
-            message: error.without_url().to_string(),
-        })?;
+    let response =
+        builder
+            .body(body.to_vec())
+            .send()
+            .await
+            .map_err(|error| ProviderRequestError {
+                status: None,
+                message: error.without_url().to_string(),
+                retry_after: None,
+                retry_after_ms: None,
+                x_should_retry: None,
+            })?;
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
+    let header = |name| {
+        response
+            .headers()
+            .get(name)?
+            .to_str()
+            .ok()
+            .map(str::to_owned)
+    };
+    let retry_after = header("retry-after").map(|value| {
+        // The SDK delay calculation accepts seconds. Convert HTTP dates at receipt.
+        httpdate::parse_http_date(value.trim()).map_or(value, |date| {
+            date.duration_since(SystemTime::now())
+                .unwrap_or_default()
+                .as_secs_f64()
+                .to_string()
+        })
+    });
+    let retry_after_ms = header("retry-after-ms");
+    let x_should_retry = header("x-should-retry");
     let body = response.text().await.unwrap_or_default();
     let detail = error_detail(&body);
-    Err(AiError::Http {
+    Err(ProviderRequestError {
         status: Some(status.as_u16()),
         message: if detail.is_empty() {
             status
@@ -311,6 +353,9 @@ async fn send_once(
         } else {
             detail
         },
+        retry_after,
+        retry_after_ms,
+        x_should_retry,
     })
 }
 

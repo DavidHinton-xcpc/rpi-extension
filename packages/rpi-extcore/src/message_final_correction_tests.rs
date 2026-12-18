@@ -196,6 +196,46 @@ fn prompt_and_autonomous_runs_deliver_the_pending_rewrite_once() {
     assert_eq!(settled.outcome, Some(Ok(RunOutcome::Completed)));
 }
 
+#[test]
+fn autonomous_tool_start_clears_the_fallback_only_for_its_execution() {
+    let mut tracker = crate::external_run::ExternalRunTracker::default();
+    let scope = |mut event: Value| {
+        event["requestId"] = Value::Null;
+        event["executionId"] = json!("exec-1");
+        event["lane"] = json!("main");
+        event
+    };
+    tracker.observe(&scope(json!({"type":"execution_started","runId":null})));
+    tracker.observe(&scope(
+        json!({"type":"message_update","eventType":"text_delta","delta":"前半段🌊"}),
+    ));
+    assert!(tracker.observe(&scope(end_frame("Saved verdict"))).deltas.is_empty());
+    tracker.observe(&json!({"type":"tool_execution_start","requestId":null,
+        "executionId":"other","lane":"main"}));
+    let settled = tracker.observe(&scope(json!({"type":"agent_settled","outcome":"completed"})));
+    assert_eq!(settled.deltas[0]["text"], "Saved verdict");
+
+    tracker.observe(&scope(json!({"type":"execution_started","runId":null})));
+    tracker.observe(&scope(
+        json!({"type":"message_update","eventType":"text_delta","delta":"Draft commentary"}),
+    ));
+    tracker.observe(&scope(end_frame("Saved commentary")));
+    tracker.observe(&scope(json!({"type":"tool_execution_start","toolCallId":"call-1"})));
+    let settled = tracker.observe(&scope(json!({"type":"agent_settled","outcome":"completed"})));
+    assert!(settled.deltas.is_empty(), "{:?}", settled.deltas);
+    assert_eq!(settled.outcome, Some(Ok(crate::run::RunOutcome::Completed)));
+}
+
+#[test]
+fn only_successful_empty_settlement_replaces_streamed_text() {
+    for completed in [false, true] {
+        let mut projection = MessageProjection::default();
+        stream(&mut projection, "Draft");
+        let delta = projection.settle(Some(""), completed).unwrap();
+        assert_eq!(delta, completed.then(|| json!({"kind":"text","text":"","replaceText":true})));
+    }
+}
+
 // Finality never hangs on one stop-reason spelling.
 
 fn native_end(stop: &str, text: &str, tool: bool) -> Value {

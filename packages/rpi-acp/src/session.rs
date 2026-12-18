@@ -737,10 +737,11 @@ pub(crate) fn text_update(mut delta: Value) -> Value {
         "agent_message_chunk"
     };
     let text = if delta["replaceText"] == true {
-        json!(format!(
-            "{FINAL_CORRECTION_MARKER}{}",
-            delta["text"].as_str().unwrap_or_default()
-        ))
+        let text = match delta["text"].as_str().unwrap_or_default() {
+            "" => "(empty)",
+            text => text,
+        };
+        json!(format!("{FINAL_CORRECTION_MARKER}{text}"))
     } else {
         delta["text"].take()
     };
@@ -1943,6 +1944,17 @@ mod tests {
         };
         prompt.await.unwrap();
         (text, response["result"]["stopReason"].clone())
+    }
+
+    #[test]
+    fn empty_final_correction_is_visible_in_an_append_only_client() {
+        let update =
+            text_update(json!({"kind":"text","text":"","replaceText":true,"messageId":"m1"}));
+        assert_eq!(update["messageId"], "m1");
+        assert_eq!(
+            update["content"]["text"],
+            format!("{FINAL_CORRECTION_MARKER}(empty)")
+        );
     }
 
     #[tokio::test]

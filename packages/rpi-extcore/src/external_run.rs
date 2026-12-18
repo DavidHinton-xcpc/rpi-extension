@@ -42,7 +42,7 @@ impl ExternalRunTracker {
                 self.execution = event["executionId"].as_str().map(str::to_owned);
             }
             Some("agent_settled") if self.follows(event) => self.settle(event, &mut progress),
-            Some("message_start" | "message_update" | "message_end")
+            Some("message_start" | "message_update" | "message_end" | "tool_execution_start")
                 if self.follows(event) && self.stream_error.is_none() =>
             {
                 match self.messages.event(event) {

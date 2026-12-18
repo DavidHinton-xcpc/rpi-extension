@@ -3474,6 +3474,7 @@ dependencies = [
  "dirs",
  "encoding_rs",
  "getrandom 0.2.17",
+ "httpdate",
  "indexmap 2.14.2",
  "regex",
  "reqwest 0.12.28",

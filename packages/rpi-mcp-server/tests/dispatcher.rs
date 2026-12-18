@@ -406,30 +406,38 @@ async fn prompt_returns_settled_text_and_reports_progress() {
 
 #[tokio::test]
 async fn prompt_returns_only_the_rewritten_final_reply() {
-    let mut harness = Harness::new();
-    harness.push(request(
-        1,
-        "initialize",
-        json!({"protocolVersion":"2025-06-18"}),
-    ));
-    harness.push(request(
-        2,
-        "tools/call",
-        json!({"name":"rpi_prompt","arguments":{"message":"answer"}}),
-    ));
-    harness.inject(
-        200,
-        json!({"type":"message_update","eventType":"text_delta","delta":"Original draft"}),
-    );
-    harness.inject(
-        400,
-        json!({"type":"agent_settled","outcome":"completed","finalText":"Saved 🌊"}),
-    );
-    let (frames, _) = harness.run(|command| {
+    for (final_text, starts_new_message) in [("Saved 🌊", false), ("", false), ("", true)] {
+        let mut harness = Harness::new();
+        harness.push(request(
+            1,
+            "initialize",
+            json!({"protocolVersion":"2025-06-18"}),
+        ));
+        harness.push(request(
+            2,
+            "tools/call",
+            json!({"name":"rpi_prompt","arguments":{"message":"answer"}}),
+        ));
+        harness.inject(
+            200,
+            json!({"type":"message_update","eventType":"text_delta","delta":"Original draft"}),
+        );
+        if starts_new_message {
+            harness.inject(
+                300,
+                json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
+            );
+        }
+        harness.inject(
+            400,
+            json!({"type":"agent_settled","outcome":"completed","finalText":final_text}),
+        );
+        let (frames, _) = harness.run(|command| {
         (command["type"] == "prompt").then(|| json!({"type":"response","id":command["id"],"success":true,"data":{"accepted":true}}))
     }).await;
-    let reply = frames.iter().find(|frame| frame["id"] == 2).unwrap();
-    assert_eq!(reply["result"]["structuredContent"]["text"], "Saved 🌊");
+        let reply = frames.iter().find(|frame| frame["id"] == 2).unwrap();
+        assert_eq!(reply["result"]["structuredContent"]["text"], final_text);
+    }
 }
 
 #[tokio::test]

@@ -323,6 +323,8 @@ impl MessageProjection {
     ) -> Result<Option<Value>, String> {
         let fallback = self.pending_final.take();
         match final_text {
+            // Failed or aborted runs can have no committed reply. Preserve their partial text.
+            Some("") if !completed => Ok(None),
             Some(text) => self.complete(text),
             None => match fallback.filter(|_| completed) {
                 Some(text) => self.complete(&text),
@@ -520,7 +522,7 @@ fn append_snapshot(
     }
     // A delayed partial snapshot must not replace or duplicate newer text, and a
     // provisional rewrite waits for the turn's final text.
-    if !authoritative || complete.is_empty() {
+    if !authoritative {
         return None;
     }
     // The saved final reply does not continue what was streamed (a Responses item can
