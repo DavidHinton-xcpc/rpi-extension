@@ -348,6 +348,39 @@ impl Session {
         self.rpc.abort_run().await
     }
 
+    /// Request steering only from a host that enforces active-only prompts.
+    pub(crate) async fn steer(&self, blocks: &[ContentBlock]) -> Result<(), String> {
+        if !blocks
+            .iter()
+            .all(|block| matches!(block, ContentBlock::Text { .. }))
+            || compact_instructions(blocks).is_some()
+        {
+            return Err("only plain text can steer a running turn".into());
+        }
+        let message = prompt_text(blocks);
+        if message.trim().is_empty() {
+            return Err("steer message is empty".into());
+        }
+        if self.rpc.ready()["semantics"]["promptRequireActive"] != "v1" {
+            return Err("native host does not support active-only steering".into());
+        }
+        let receipt = self
+            .rpc
+            .command(
+                "prompt",
+                json!({"message":message,"streamingBehavior":"steer","requireActive":true}),
+                std::time::Duration::from_secs(2),
+            )
+            .await?;
+        if receipt["accepted"] != true
+            || receipt["disposition"] != "queued"
+            || receipt["queue"] != "steer"
+        {
+            return Err("native host did not acknowledge a queued steer".into());
+        }
+        Ok(())
+    }
+
     /// Called under the native run lease when a prompt is acknowledged. Keep
     /// the first usable title for retry if the sidecar cannot yet be written.
     fn record_first_prompt_title(&self, blocks: &[ContentBlock]) -> Option<String> {
@@ -1330,6 +1363,7 @@ mod tests {
     include!("session_three_capability_tests.rs");
     include!("session_compact_lifecycle_tests.rs");
     include!("tool_name_tests.rs");
+    include!("session_steer_tests.rs");
 
     #[test]
     fn bypass_reaches_children_and_overrides_environment_activation() {

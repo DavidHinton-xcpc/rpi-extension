@@ -68,6 +68,14 @@ impl ExecutionTicket {
         if streaming_prompt && !admission.prompt_streaming {
             return Err("native host does not support prompt streamingBehavior".into());
         }
+        // A steer only joins a run that is in flight. With none, native would start a new run from it.
+        if streaming_prompt
+            && value["streamingBehavior"] == "steer"
+            && value["requireActive"] == true
+            && !admission.unsettled()
+        {
+            return Err("no running execution to steer".into());
+        }
         if admission.unsettled() {
             if streaming_prompt && !admission.recovery_required {
                 return Ok(None);

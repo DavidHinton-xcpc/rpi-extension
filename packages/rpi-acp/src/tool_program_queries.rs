@@ -204,27 +204,43 @@ impl QueryTasks {
             writer.respond_error(&id, -32602, "unknown sessionId").await;
             return;
         };
-        if self.tasks.len() >= 64 {
+        if !self.try_start(super::request_key(&id), session_id, {
+            let writer = writer.clone();
+            let id = id.clone();
+            async move {
+                // No native abort, run lease, replay, or new child for these reads.
+                match query {
+                    Query::Children(q) => {
+                        reply(&writer, &id, session.tool_program_children(q).await).await
+                    }
+                    Query::Phases(q) => {
+                        reply(&writer, &id, session.tool_program_phases(q).await).await
+                    }
+                    Query::Body(q) => reply(&writer, &id, session.tool_program_body(q).await).await,
+                    Query::Snapshot(q) => {
+                        reply(&writer, &id, session.tool_program_snapshot(q).await).await
+                    }
+                }
+            }
+        }) {
             writer
                 .respond_error(&id, -32001, "child query task limit exceeded")
                 .await;
-            return;
         }
-        let key = super::request_key(&id);
-        let handle = tokio::spawn(async move {
-            // No native abort, run lease, replay, or new child for these reads.
-            match query {
-                Query::Children(q) => {
-                    reply(&writer, &id, session.tool_program_children(q).await).await
-                }
-                Query::Phases(q) => reply(&writer, &id, session.tool_program_phases(q).await).await,
-                Query::Body(q) => reply(&writer, &id, session.tool_program_body(q).await).await,
-                Query::Snapshot(q) => {
-                    reply(&writer, &id, session.tool_program_snapshot(q).await).await
-                }
-            }
-        });
+    }
+
+    pub(super) fn try_start(
+        &mut self,
+        key: String,
+        session_id: String,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> bool {
+        if self.tasks.len() >= 64 {
+            return false;
+        }
+        let handle = tokio::spawn(work);
         self.tasks.insert(key, QueryTask { session_id, handle });
+        true
     }
 
     pub(super) async fn cancel(&mut self, key: &str) -> bool {

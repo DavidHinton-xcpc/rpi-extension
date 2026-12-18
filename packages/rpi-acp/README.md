@@ -1185,3 +1185,11 @@ log line (all diagnostics go to stderr).
 ## License
 
 MIT
+
+### Active-turn steering
+
+`_rpi/steer` accepts `sessionId` and a `prompt` array of plain text blocks.
+It returns `{}` after the native host acknowledges that the message was queued
+for steering. The native ready frame must advertise `semantics.promptRequireActive`
+as `v1`. Older hosts receive no steering request. A rejected steer returns a
+JSON-RPC error. A timeout means delivery is unconfirmed.
