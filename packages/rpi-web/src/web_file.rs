@@ -6,7 +6,7 @@ use std::{fmt::Write, path::Path};
 
 pub(crate) const TOOL: ClientTool = ClientTool {
     name: "webfile",
-    description: "Only for rpi Web. Before presenting an existing project file, pass its project-root-relative path or an absolute path in the project or a linked Git worktree. Use the returned Markdown in your reply. Optionally set label and display (auto for inline raster images, link for a clickable file link).",
+    description: "Only for rpi Web. Before presenting an existing project file, pass its project-root-relative path or an absolute path in the project, its read-only roots (readRoots), or a linked Git worktree. Use the returned Markdown in your reply. Optionally set label and display (auto for inline raster images, link for a clickable file link).",
     schema: || {
         json!({
             "type": "object",
@@ -54,7 +54,7 @@ async fn present(project: &Project, arguments: Value) -> Result<Value, &'static 
         return Err("this file path cannot be represented in a Web file link");
     }
     let reference = resolve_project_file(project, &input).await.map_err(|_| {
-        "file is unavailable in the project or its linked worktrees, or exceeds 40 MiB"
+        "file is unavailable in the project, its read roots or linked worktrees, or exceeds 40 MiB"
     })?;
     let root = reference.worktree.as_deref().unwrap_or_default();
     let target = if root.is_empty() {

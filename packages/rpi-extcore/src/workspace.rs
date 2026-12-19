@@ -24,6 +24,12 @@ pub struct Project {
     pub name: String,
     pub path: String,
     pub archived: bool,
+    /// Extra read-only roots a preview may read besides the project root and
+    /// its linked worktrees: the configured `readRoots`, or the default
+    /// sibling checkout directory. Kept out of the catalog entry because
+    /// `/projects` publishes their canonical spellings as `readRoots`.
+    #[serde(skip)]
+    pub read_roots: Vec<PathBuf>,
     #[serde(skip)]
     pub root: PathBuf,
 }
@@ -52,6 +58,7 @@ impl Project {
                 .into(),
             path: display,
             archived: false,
+            read_roots: Vec::new(),
             root,
         })
     }
@@ -59,11 +66,122 @@ impl Project {
 
 pub use crate::reply::failure;
 
+/// The default extra read root for a project: its parent directory.
+///
+/// An agent routinely works in a sibling checkout (`../other-repo`) that is
+/// not a registered Git worktree, and every file it writes there used to be
+/// unpresentable. Defaulting to the parent directory covers that layout
+/// without configuration. A directory that would widen the boundary to a
+/// whole disk or to the user's home tree is refused instead: the parent must
+/// be a real directory, below the filesystem root, not the home directory or
+/// one of its ancestors, and not the shared temporary directory.
+pub fn default_read_root(root: &Path) -> Option<PathBuf> {
+    let parent = std::fs::canonicalize(root.parent()?).ok()?;
+    if !parent.is_dir() || parent == root || parent.parent().is_none() {
+        return None;
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .and_then(|home| std::fs::canonicalize(home).ok());
+    if let Some(home) = home {
+        if parent == home || home.starts_with(&parent) {
+            return None;
+        }
+    }
+    if std::fs::canonicalize(std::env::temp_dir()).ok().as_deref() == Some(parent.as_path()) {
+        return None;
+    }
+    Some(parent)
+}
+
+/// Apply the configured `readRoots` policy to one project. `None` selects the
+/// default sibling root; `Some([])` is the explicit opt-out that keeps the
+/// boundary at the project root and its linked worktrees only.
+pub fn apply_read_roots(project: &mut Project, configured: Option<&[PathBuf]>) {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    match configured {
+        Some(paths) => {
+            for path in paths {
+                let Ok(canonical) = std::fs::canonicalize(path) else {
+                    continue;
+                };
+                if canonical.is_dir() && canonical != project.root && !roots.contains(&canonical) {
+                    roots.push(canonical);
+                }
+            }
+        }
+        None => {
+            if let Some(parent) = default_read_root(&project.root) {
+                roots.push(parent);
+            }
+        }
+    }
+    project.read_roots = roots;
+}
+
+/// Every directory a preview may read, with the scope name it reports.
+/// Matching uses the longest root, so a project nested in a read root keeps
+/// its own relative paths.
+pub async fn browsable_roots(project: &Project) -> Vec<(PathBuf, &'static str)> {
+    let mut roots: Vec<(PathBuf, &'static str)> = Vec::new();
+    let mut push = |root: PathBuf, scope: &'static str| {
+        if root != project.root && !roots.iter().any(|(known, _)| *known == root) {
+            roots.push((root, scope));
+        }
+    };
+    for root in &project.read_roots {
+        push(root.clone(), "readRoot");
+    }
+    for root in worktrees(project).await {
+        push(root, "worktree");
+    }
+    roots.push((project.root.clone(), "project"));
+    roots
+}
+
+/// The `/projects` spelling of the extra read roots, ready for a client to
+/// join and hand back as the `root` of a file or image request.
+pub fn read_root_paths(project: &Project) -> Vec<String> {
+    project.read_roots.iter().map(|p| display_root(p)).collect()
+}
+
 fn hidden(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         ".git" | ".rpi" | "node_modules" | "target" | ".deploy"
     ) || name.to_ascii_lowercase().starts_with(".env")
+}
+
+/// Whether a `/`-separated relative path names one of the browser's uploads.
+///
+/// Shared with the related-files classifier so the panel never advertises a
+/// preview the file endpoints would refuse, and never hides a row they would
+/// serve.
+pub fn is_upload_relative(relative: &str) -> bool {
+    let parts: Vec<&str> = relative.split('/').collect();
+    if parts.len() != 3
+        || !parts[0].eq_ignore_ascii_case(".rpi")
+        || !parts[1].eq_ignore_ascii_case("uploads")
+    {
+        return false;
+    }
+    let name = parts[2];
+    name.as_bytes().get(36) == Some(&b'-')
+        && name
+            .get(..36)
+            .is_some_and(|prefix| uuid::Uuid::parse_str(prefix).is_ok())
+        && name.get(37..).is_some_and(|suffix| !suffix.is_empty())
+}
+
+/// Whether any component of a `/`-separated relative path is hidden, except
+/// for the three leading components of a browser upload.
+pub fn hidden_relative(relative: &str) -> bool {
+    let upload = is_upload_relative(relative);
+    relative
+        .split('/')
+        .enumerate()
+        .any(|(index, name)| hidden(name) && !(upload && index < 3))
 }
 
 /// Whether a relative path names one of the browser's own uploads.
@@ -139,7 +257,7 @@ fn resolve(root: &Path, relative: &str) -> Result<PathBuf, (ReplyKind, Value)> {
 }
 
 /// Display spelling of a browsable root: canonical, without the Windows verbatim prefix.
-fn display_root(path: &Path) -> String {
+pub fn display_root(path: &Path) -> String {
     path.to_string_lossy()
         .trim_start_matches(r"\\?\")
         .to_string()
@@ -232,7 +350,10 @@ pub async fn browse_root(project: &Project, root: &str) -> Result<PathBuf, (Repl
             "path is outside the browsable project",
         )
     })?;
-    if requested == project.root || worktrees(project).await.contains(&requested) {
+    if requested == project.root
+        || project.read_roots.contains(&requested)
+        || worktrees(project).await.contains(&requested)
+    {
         return Ok(requested);
     }
     Err(failure(
@@ -257,7 +378,11 @@ pub async fn resolve_project_file(
     let mut root = project.root.clone();
     let mut worktree = None;
     let relative = if Path::new(input).is_absolute() {
-        let mut roots = worktrees(project).await;
+        let mut roots: Vec<PathBuf> = browsable_roots(project)
+            .await
+            .into_iter()
+            .map(|(root, _)| root)
+            .collect();
         roots.push(project.root.clone());
         let (matched, relative) = roots
             .into_iter()
@@ -1783,6 +1908,77 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+    /// An agent usually works in a sibling checkout that is not a registered
+    /// Git worktree. The default read root is the project's parent directory,
+    /// and it is read-only: the same relative-path and hidden rules still
+    /// apply, and a directory outside every root stays refused.
+    #[tokio::test]
+    async fn the_default_read_root_makes_a_sibling_checkout_previewable() {
+        let base = fixture();
+        let project_path = base.join("project");
+        let sibling = base.join("sibling");
+        std::fs::create_dir_all(&project_path).unwrap();
+        std::fs::create_dir_all(sibling.join("src")).unwrap();
+        std::fs::write(project_path.join("own.txt"), "own").unwrap();
+        std::fs::write(sibling.join("src/main.rs"), "sibling").unwrap();
+        std::fs::create_dir_all(sibling.join(".git")).unwrap();
+        std::fs::write(sibling.join(".git/config"), "secret").unwrap();
+
+        let mut project = Project::new(&project_path).unwrap();
+        apply_read_roots(&mut project, None);
+        let canonical_base = std::fs::canonicalize(&base).unwrap();
+        assert_eq!(project.read_roots, vec![canonical_base.clone()]);
+        let root = display_root(&canonical_base);
+
+        // The project's own boundary is unchanged.
+        assert_eq!(file(&project, "own.txt").await.unwrap()["content"], "own");
+        // The sibling is readable through the read root the client sends back.
+        assert_eq!(
+            file_at(&project, &root, "sibling/src/main.rs")
+                .await
+                .unwrap()["content"],
+            "sibling"
+        );
+        assert_eq!(browse_root(&project, &root).await.unwrap(), canonical_base);
+        // Hidden components are still refused inside the read root.
+        let (kind, _) = file_at(&project, &root, "sibling/.git/config")
+            .await
+            .unwrap_err();
+        assert_eq!(kind, ReplyKind::AccessDenied);
+        // Traversal out of the read root is still refused.
+        assert!(file_at(&project, &root, "../escape.txt").await.is_err());
+        // A root that was never granted stays refused.
+        let denied = std::env::temp_dir().to_string_lossy().into_owned();
+        assert!(browse_root(&project, &denied).await.is_err());
+        assert!(file_at(&project, &denied, "anything").await.is_err());
+
+        // An explicit list replaces the default; an empty list opts out.
+        let mut configured = Project::new(&project_path).unwrap();
+        apply_read_roots(&mut configured, Some(std::slice::from_ref(&sibling)));
+        assert_eq!(
+            configured.read_roots,
+            vec![std::fs::canonicalize(&sibling).unwrap()]
+        );
+        let mut opted_out = Project::new(&project_path).unwrap();
+        apply_read_roots(&mut opted_out, Some(&[]));
+        assert!(opted_out.read_roots.is_empty());
+        assert!(browse_root(&opted_out, &root).await.is_err());
+
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// A default that would expose the whole home tree or a shared temporary
+    /// directory is refused rather than silently granted.
+    #[test]
+    fn the_default_read_root_refuses_a_whole_disk_or_home_tree() {
+        assert!(default_read_root(Path::new("/")).is_none());
+        assert!(default_read_root(Path::new("/etc")).is_none());
+        // A directory whose parent is the temporary directory keeps no root:
+        // sibling test fixtures must not become mutually readable.
+        let temp = std::env::temp_dir();
+        assert_eq!(default_read_root(&temp.join("rpi-read-root-probe")), None);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinks_cannot_escape_the_project() {

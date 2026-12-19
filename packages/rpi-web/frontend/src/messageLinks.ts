@@ -1,6 +1,10 @@
 import type { Project } from "./api";
 import type { ProjectBase } from "./projectBase";
-import { hiddenProjectComponent, matchProjectRoot } from "./projectPaths";
+import {
+  hiddenProjectComponent,
+  isSiblingProjectPath,
+  matchProjectRoot,
+} from "./projectPaths";
 
 export interface ProjectFileLink {
   path: string;
@@ -116,6 +120,51 @@ export function inlineFileLink(
   // has to name one, or a bare `next.md` would turn into a link.
   const directed = base ? source.includes("/") : link.path.includes("/");
   return directed && /\.[\p{L}\d_-]+$/u.test(name) ? link : null;
+}
+
+/**
+ * A filesystem path the preview cannot open, normalized for display.
+ *
+ * `projectFileLink` returns `null` for both "not a path at all" (a bare
+ * filename, a URL, a fragment) and "a real path outside every browsable
+ * root". Only the second deserves an explanation: rendering it as plain text
+ * silently makes the link look like it was never recognized.
+ */
+export function outsideFilePath(
+  source: string,
+  project?: Project,
+): string | null {
+  if (!project || !source || /[\u0000-\u001f\u007f]/.test(source)) return null;
+  let path: string;
+  try {
+    path = decodeURIComponent(source);
+  } catch {
+    return null;
+  }
+  if (/%[\da-f]{2}/i.test(path) || path !== path.trim()) return null;
+  path = path.replace(/\\/g, "/");
+  const target = path.match(/(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/);
+  if (target) path = path.slice(0, target.index);
+  if (!path || path.startsWith("//") || /[?#]/.test(path)) return null;
+  const windows = /^[a-z]:\//i.test(path);
+  if (!windows && /^[a-z][a-z\d+.-]*:/i.test(path)) return null;
+  // A relative path belongs to the project root, so it is never "outside".
+  if (!windows && !path.startsWith("/")) return null;
+  // A path the preview can open is handled by `projectFileLink`.
+  if (matchProjectRoot(path, project)) return null;
+  // A leading slash alone is also an ordinary site-relative URL
+  // (`/should-not-navigate`, `/api/...`). Only treat it as a filesystem path
+  // when it looks like one: a drive path, a sibling checkout, or a filename
+  // with an extension. Otherwise let the browser link path handle it.
+  const last = path.split("/").pop() ?? "";
+  const fileLike = /\.[\p{L}\d_-]+$/u.test(last);
+  if (
+    windows ||
+    isSiblingProjectPath(path, project.path) ||
+    (path.startsWith("/") && fileLike)
+  )
+    return path;
+  return null;
 }
 
 export function browserLink(source: string): "web" | "mail" | null {

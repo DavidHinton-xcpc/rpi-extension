@@ -73,6 +73,8 @@ struct FileConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     projects_root: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    read_roots: Option<Vec<PathBuf>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rpi_bin: Option<PathBuf>,
@@ -126,6 +128,17 @@ impl FileConfig {
                 .iter()
                 .map(|p| resolve_home_path(base, p, home))
                 .collect::<Result<_, _>>()?;
+        }
+        if let Some(paths) = self.read_roots {
+            // An explicit list replaces the default sibling root; an empty
+            // list opts out and keeps previews inside the project and its
+            // registered worktrees.
+            config.read_roots = Some(
+                paths
+                    .iter()
+                    .map(|p| resolve_home_path(base, p, home))
+                    .collect::<Result<_, _>>()?,
+            );
         }
         if let Some(path) = self.rpi_bin {
             if path.as_os_str().is_empty() {
@@ -336,6 +349,7 @@ fn configure_with_agent(
             }),
             projects: (!config.projects.is_empty()).then_some(config.projects),
             projects_root: config.projects_root,
+            read_roots: config.read_roots,
             assets: config.assets,
             rpi_bin: Some(config.rpi_bin),
             bind: (config.bind != "127.0.0.1").then_some(config.bind),
@@ -487,6 +501,29 @@ mod tests {
         assert_eq!(launch(&[]), None);
         assert_eq!(launch(&["--host-area"]).as_deref(), Some(""));
         assert_eq!(launch(&["--host-area", "other"]).as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn read_roots_are_resolved_relative_to_their_config_file() {
+        let f = Fixture::new();
+        // Unset keeps the default sibling policy for the service to derive.
+        assert_eq!(f.run(&[]).read_roots, None);
+        // A second, absolute entry stays absolute; use a temp path so the
+        // assertion does not depend on a Unix-only spelling on Windows.
+        let extra = f.0.join("absolute-root");
+        let quoted = serde_json::to_string(&extra).unwrap();
+        f.write(
+            "work/.rpi/web.json",
+            &format!(r#"{{"readRoots":["../shared",{quoted}]}}"#),
+        );
+        let config = f.run(&[]);
+        assert_eq!(
+            config.read_roots,
+            Some(vec![f.0.join("work/.rpi/../shared"), extra]),
+        );
+        // An explicit empty list is the opt-out, distinct from unset.
+        f.write("work/.rpi/web.json", r#"{"readRoots":[]}"#);
+        assert_eq!(f.run(&[]).read_roots, Some(Vec::new()));
     }
 
     #[test]

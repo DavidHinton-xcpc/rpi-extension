@@ -51,7 +51,7 @@ enum Operation {
     Changes(Option<String>),
     Check(crate::checks::Check, u64),
     #[cfg(unix)]
-    Integrate(crate::integration::Plan),
+    Integrate(Box<crate::integration::Plan>),
 }
 struct Review {
     operation: Operation,
@@ -513,7 +513,7 @@ impl Worker {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.review
             .try_send(Review {
-                operation: Operation::Integrate(plan),
+                operation: Operation::Integrate(Box::new(plan)),
                 tx,
             })
             .map_err(|_| "worker closed or review busy")?;

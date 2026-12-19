@@ -211,6 +211,11 @@ pub struct BackendConfig {
     /// Additional workspace roots explicitly made available to clients.
     pub projects: Vec<PathBuf>,
     pub projects_root: Option<PathBuf>,
+    /// Extra read-only roots every project may preview besides its own root and
+    /// linked worktrees. `None` selects the default sibling root (the project's
+    /// parent directory, when it is safe); `Some([])` opts out and keeps the
+    /// boundary at the project root plus its registered Git worktrees.
+    pub read_roots: Option<Vec<PathBuf>>,
     pub rpi_bin: PathBuf,
     /// Optional `--session-dir` forwarded to the native host.
     pub session_dir: Option<PathBuf>,
@@ -249,6 +254,7 @@ impl Default for BackendConfig {
             project: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             projects: Vec::new(),
             projects_root: None,
+            read_roots: None,
             rpi_bin: PathBuf::from("rpi"),
             session_dir: None,
             registry: crate::registry::default_path(),
@@ -444,6 +450,9 @@ impl Service {
                 projects.push(project);
             }
         }
+        for project in &mut projects {
+            workspace::apply_read_roots(project, config.read_roots.as_deref());
+        }
         let default_project_id = projects[0].id.clone();
         let root = config.projects_root.clone().unwrap_or_else(|| {
             config
@@ -453,6 +462,14 @@ impl Service {
                 .join("projects")
         });
         let projects = Projects::load_for_registry(projects, root, &config.registry)?;
+        let mut projects = projects;
+        // Catalog-loaded projects (managed root additions) get the same extra
+        // read roots as the configured ones.
+        for project in &mut projects.entries {
+            if project.read_roots.is_empty() {
+                workspace::apply_read_roots(project, config.read_roots.as_deref());
+            }
+        }
         let registry = Registry::load(config.registry.clone())?;
         let title_generator = title::generator_for(&config);
         let service = Arc::new(Self {
@@ -962,7 +979,8 @@ pub async fn list_projects(state: &Service) -> Value {
                 index,
                 json!(ProjectPayload {
                     project: &project,
-                    worktrees
+                    worktrees,
+                    read_roots: workspace::read_root_paths(&project),
                 }),
             )
         })
@@ -981,6 +999,10 @@ struct ProjectPayload<'a> {
     #[serde(flatten)]
     project: &'a Project,
     worktrees: Vec<String>,
+    /// Extra read-only roots a preview may read besides the project root and
+    /// its linked worktrees.
+    #[serde(rename = "readRoots")]
+    read_roots: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1035,6 +1057,8 @@ pub async fn create_project(state: &Service, request: CreateProjectRequest) -> (
         // Serialize additions so capacity and duplicate checks remain valid.
         // Git can run while readers and metadata changes use the catalog.
         let project = prepared.initialize().await?;
+        let mut project = project;
+        workspace::apply_read_roots(&mut project, state.config.read_roots.as_deref());
         state.projects.write().await.publish_add(project)
     }
     .await;

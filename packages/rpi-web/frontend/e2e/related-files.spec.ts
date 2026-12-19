@@ -446,21 +446,67 @@ async function mockHost(
 }
 
 const related = [
-  { path: "src/main.rs", ops: ["read", "edit"], count: 2 },
-  { path: "docs/report.md", ops: ["write"], count: 1 },
+  {
+    path: "src/main.rs",
+    ops: ["read", "edit"],
+    count: 2,
+    scope: "project",
+    root: null,
+    relative: "src/main.rs",
+  },
+  {
+    path: "docs/report.md",
+    ops: ["write"],
+    count: 1,
+    scope: "project",
+    root: null,
+    relative: "docs/report.md",
+  },
   // Browser uploads are the one safe `.rpi` exception and should behave like
-  // ordinary related files. Session metadata and outside paths stay hidden.
+  // ordinary related files. Session metadata stays listed but not previewable.
   {
     path: ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-screenshot.jpg",
     ops: ["read"],
     count: 1,
+    scope: "upload",
+    root: null,
+    relative:
+      ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-screenshot.jpg",
   },
   {
     path: ".rpi/sessions/session-1.jsonl",
     ops: ["read"],
     count: 1,
+    scope: "hidden",
+    root: null,
+    relative: ".rpi/sessions/session-1.jsonl",
   },
-  { path: "/home/user/Desktop/notes.txt", ops: ["read"], count: 1 },
+  {
+    path: "/home/user/Desktop/notes.txt",
+    ops: ["read"],
+    count: 1,
+    scope: "outside",
+    root: null,
+    relative: "/home/user/Desktop/notes.txt",
+  },
+  // A sibling checkout the server grants through its default read root.
+  {
+    path: "/workspace/sibling/docs/plan.md",
+    ops: ["write"],
+    count: 1,
+    scope: "readRoot",
+    root: "/workspace",
+    relative: "sibling/docs/plan.md",
+  },
+  // A linked Git worktree, reported as its own root.
+  {
+    path: "/workspace/pi-rust-wt/src/main.rs",
+    ops: ["edit"],
+    count: 1,
+    scope: "worktree",
+    root: "/workspace/pi-rust-wt",
+    relative: "src/main.rs",
+  },
 ];
 
 test("related files list every touched path and previews project files", async ({
@@ -485,12 +531,14 @@ test("related files list every touched path and previews project files", async (
   await expect(page.getByRole("tab", { name: "Files" })).toBeVisible();
   await page.getByRole("tab", { name: "Related" }).click();
   // Related rows match the Files tab: a file icon, the basename, and a full
-  // path tooltip. Session metadata and outside paths are omitted because the
-  // server refuses to preview or download them.
+  // path tooltip. Paths the server refuses to preview are still listed, marked
+  // as not previewable, so the panel never looks like a session that touched
+  // no files.
   const panel = page.locator(".workbench-browser");
   const inside = panel.getByRole("button", {
     name: "main.rs",
     exact: true,
+    description: "src/main.rs",
   });
   await expect(inside).toBeVisible();
   await expect(inside).toHaveAttribute("title", "src/main.rs");
@@ -507,16 +555,114 @@ test("related files list every touched path and previews project files", async (
     ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-screenshot.jpg",
   );
   await expect(panel.locator(".related-file-op")).toHaveCount(0);
-  await expect(
-    panel.getByRole("button", { name: "session-1.jsonl", exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    panel.getByRole("button", { name: "notes.txt", exact: true }),
-  ).toHaveCount(0);
+  // Hidden and outside paths stay visible but are never advertised as
+  // previewable, matching what the file endpoints would refuse.
+  const metadata = panel.locator(".workspace-file-row", {
+    hasText: "session-1.jsonl",
+  });
+  await expect(metadata).toBeVisible();
+  await expect(metadata.locator(".related-file-scope")).toHaveText(
+    "not previewable",
+  );
+  const outside = panel.locator(".workspace-file-row", {
+    hasText: "notes.txt",
+  });
+  await expect(outside).toBeVisible();
+  await expect(outside.locator(".related-file-scope")).toHaveText(
+    "not previewable",
+  );
   // A project-contained path opens the same source preview as the Files tab.
   await inside.click();
   await expect(page.getByLabel("File contents")).toBeVisible();
   await expect(page.locator(".source-heading")).toContainText("src/main.rs");
+});
+
+test("a related row in a linked worktree or read root opens that checkout", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const opened: Array<{ path: string | null; root: string | null }> = [];
+  await mockHost(page, {});
+  await page.route("**/api/v1/**", async (route: Route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/v1/projects/project-a/related-files") {
+      return route.fulfill({ json: { files: related, truncated: false } });
+    }
+    if (/\/projects\/[^/]+\/file$/.test(url.pathname)) {
+      opened.push({
+        path: url.searchParams.get("path"),
+        root: url.searchParams.get("root"),
+      });
+    }
+    return route.fallback();
+  });
+  await page.goto("/?session=session-1");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Toggle project files" }).click();
+  const panel = page.locator(".workbench-browser");
+  await page.getByRole("tab", { name: "Related" }).click();
+  // Both rows share the basename `main.rs` with the project file, so each
+  // carries its own root instead of collapsing into one row.
+  const rows = panel.locator(".workspace-file-row");
+  await expect(rows).toHaveCount(related.length);
+  const worktree = rows.filter({
+    has: page.locator('button[title="/workspace/pi-rust-wt/src/main.rs"]'),
+  });
+  await expect(worktree).toBeVisible();
+  await worktree.getByRole("button").click();
+  await expect(page.locator(".source-heading")).toContainText("src/main.rs");
+  expect(opened.at(-1)).toEqual({
+    path: "src/main.rs",
+    root: "/workspace/pi-rust-wt",
+  });
+  // The read root row opens its sibling checkout the same way.
+  const sibling = rows.filter({
+    has: page.locator('button[title="/workspace/sibling/docs/plan.md"]'),
+  });
+  await sibling.getByRole("button").click();
+  expect(opened.at(-1)).toEqual({
+    path: "sibling/docs/plan.md",
+    root: "/workspace",
+  });
+  // The heading download carries the same root, so it reads that checkout too.
+  const download = page
+    .locator(".source-heading")
+    .getByRole("link", { name: /^Download / });
+  await expect(download).toHaveAttribute(
+    "href",
+    "/api/v1/projects/project-a/download?path=sibling%2Fdocs%2Fplan.md&root=%2Fworkspace",
+  );
+});
+
+test("related files report which limit cut the list short", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await mockHost(page, {});
+  await page.route("**/api/v1/**", async (route: Route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/v1/projects/project-a/related-files") {
+      return route.fulfill({
+        json: { files: related, truncated: true, truncatedReason: "records" },
+      });
+    }
+    return route.fallback();
+  });
+  await page.goto("/?session=session-1");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Toggle project files" }).click();
+  const panel = page.locator(".workbench-browser");
+  await page.getByRole("tab", { name: "Related" }).click();
+  await expect(panel).toContainText("Only the last 2000 records were scanned");
+  await expect(panel).not.toContainText(
+    "Showing the 200 most recently touched files",
+  );
 });
 
 test("the workbench downloads only from the active file toolbar", async ({
@@ -575,7 +721,11 @@ test("the workbench downloads only from the active file toolbar", async ({
   ).toHaveCount(0);
   await workbench.getByRole("tab", { name: "Related" }).click();
   await expect(
-    panel.getByRole("button", { name: "main.rs", exact: true }),
+    panel.getByRole("button", {
+      name: "main.rs",
+      exact: true,
+      description: "src/main.rs",
+    }),
   ).toBeVisible();
   await expect(
     panel.getByRole("button", { name: "src/main.rs", exact: true }),

@@ -7,7 +7,7 @@ const RULES: &str = r#"When referencing files in your replies:
 - For files in another Git worktree, use that checkout's absolute path so a same-named file in the main checkout is not opened instead. Confirm the checkout/path with tools; do not guess the active worktree or assume shell `cd` changes the session root.
 - Prefer standard Markdown links: [report](docs/report.pdf). For a file at the project root, use [README.md](README.md), not a bare inline-code filename. An inline-code path with directories and an extension is also recognized. Optional line locations use :120 or #L120.
 - Link to filesystem paths, not invented preview/download URLs, localhost URLs, file:// URLs, or a path on the user's phone/computer. When a Markdown link destination contains spaces or parentheses, enclose it in angle brackets, for example [report](<docs/monthly report.pdf>).
-- Preview access is limited to the configured project and its registered Git worktrees. Do not claim outside files or sensitive paths (.git, .rpi, .env*, node_modules, target, .deploy) are previewable; do not move secrets or weaken access controls to make a preview work.
+- Preview access is limited to the configured project, its extra read-only roots (`readRoots`, by default the project's parent directory), and its registered Git worktrees. Do not claim files outside those roots, or sensitive paths (.git, .rpi, .env*, node_modules, target, .deploy), are previewable; do not move secrets or weaken access controls to make a preview work. A sibling checkout under a read root is previewable; a path outside them still belongs in the reply as a plain filesystem path.
 These rules format file references only. They do not grant filesystem access or change task instructions."#;
 
 /// A missing/malformed base is not permission to replace the host's prompt.
@@ -49,6 +49,7 @@ mod tests {
         assert!(next.starts_with(&format!("{base}\n\n{MARKER}")));
         assert!(next.contains("[README.md](README.md)"));
         assert!(next.contains("another Git worktree"));
+        assert!(next.contains("readRoots"));
         assert!(next.contains("not relative to a nested package"));
         assert!(!next.contains("user text"));
     }

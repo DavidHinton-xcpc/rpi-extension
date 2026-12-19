@@ -25,6 +25,7 @@ import { FilePreview } from "./FilePreview";
 import {
   browserLink,
   inlineFileLink,
+  outsideFilePath,
   projectFileLink,
   type ProjectFileLink,
 } from "./messageLinks";
@@ -200,6 +201,10 @@ export const MarkdownBody = memo(function MarkdownBody({
   } | null>(null);
   const owner = project ? JSON.stringify([project.id, project.path]) : "";
   useEffect(() => setPreview(null), [owner]);
+  // A path outside every browsable root stays a link: clicking copies it and
+  // the title explains why no preview opens. Reset when the owner changes.
+  const [copiedOutside, setCopiedOutside] = useState("");
+  useEffect(() => setCopiedOutside(""), [owner]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [highlighter, setHighlighter] = useState<HighlightPlugin>();
   const rehypePlugins = useMemo<
@@ -277,6 +282,30 @@ export const MarkdownBody = memo(function MarkdownBody({
               {children}
             </a>
           );
+        // A real filesystem path outside every browsable root cannot be
+        // previewed. Say so and offer its path: silently rendering it as
+        // plain text makes a refused link look like an unrecognized one.
+        const outside = href ? outsideFilePath(href, project) : null;
+        if (outside)
+          return (
+            <button
+              type="button"
+              className="message-file-link message-file-outside"
+              title={
+                language === "zh"
+                  ? `${outside}\n此路径不在可预览范围，点击复制路径`
+                  : `${outside}\nNot in a previewable root; click to copy the path`
+              }
+              onClick={() => {
+                void writeClipboardText(outside).then((ok) => {
+                  setCopiedOutside(ok ? outside : "");
+                  window.setTimeout(() => setCopiedOutside(""), 1600);
+                });
+              }}
+            >
+              {children}
+            </button>
+          );
         // Fragment links remain local; unsafe/unknown schemes have no navigation.
         return href?.startsWith("#") ? (
           <a href={href}>{children}</a>
@@ -345,8 +374,10 @@ export const MarkdownBody = memo(function MarkdownBody({
         urlTransform={(url, key, node) => {
           if (node.tagName === "a" && key === "href") {
             // Native drive paths must be classified before defaultUrlTransform,
-            // which treats a drive letter as an unknown protocol.
+            // which treats a drive letter as an unknown protocol. An outside
+            // path keeps its href so the link component can explain itself.
             return projectFileLink(url, project, base) ||
+              outsideFilePath(url, project) ||
               browserLink(url) ||
               url.startsWith("#")
               ? url
@@ -364,6 +395,13 @@ export const MarkdownBody = memo(function MarkdownBody({
       >
         {text}
       </Markdown>
+      {copiedOutside && (
+        <p className="message-file-outside-note" role="status">
+          {language === "zh"
+            ? `已复制路径：${copiedOutside}`
+            : `Copied path: ${copiedOutside}`}
+        </p>
+      )}
       {project && preview?.owner === owner && (
         <FilePreview
           key={owner}

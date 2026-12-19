@@ -36,6 +36,20 @@
     color: var(--text);
   }
 }
+/* Outside every browsable root: still clickable to copy the path, styled as
+   neutral text so it does not promise a preview that the server would refuse. */
+.markdown-body button.message-file-outside {
+  color: var(--text);
+  text-decoration-style: dotted;
+  text-decoration-color: var(--muted);
+  cursor: copy;
+}
+.message-file-outside-note {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .message-file-link:focus-visible,
 .file-preview :is(button, a):focus-visible {
   outline: 2px solid var(--blue);

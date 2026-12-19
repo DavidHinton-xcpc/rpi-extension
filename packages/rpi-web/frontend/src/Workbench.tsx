@@ -20,10 +20,12 @@ import {
   type GitStatus,
   type Project,
   type RelatedFile,
+  type RelatedFilesTruncation,
 } from "./api";
 import { projectFileLink, type ProjectFileLink } from "./messageLinks";
 import type { Language } from "./i18n";
 import { attachmentName } from "./attachments";
+import { writeClipboardText } from "./clipboard";
 import { isMarkdownPath } from "./projectBase";
 import { isRichPreviewPath } from "./projectFileKind";
 
@@ -126,9 +128,15 @@ export function Splitter({
   );
 }
 
-type View = { path: string; mode: "file" | "diff"; staged: boolean };
+type View = {
+  path: string;
+  mode: "file" | "diff";
+  staged: boolean;
+  /** Root that owns `path` (worktree or read root); omitted for the project root. */
+  root?: string;
+};
 function viewKey(view: View) {
-  return `${view.mode}:${view.staged}:${view.path}`;
+  return `${view.mode}:${view.staged}:${view.root ?? ""}:${view.path}`;
 }
 
 export function Workbench({
@@ -158,7 +166,9 @@ export function Workbench({
   const [related, setRelated] = useState<RelatedFile[]>([]);
   const [relatedLoading, setRelatedLoading] = useState(false);
   const [relatedError, setRelatedError] = useState("");
-  const [relatedTruncated, setRelatedTruncated] = useState(false);
+  const [relatedTruncated, setRelatedTruncated] =
+    useState<RelatedFilesTruncation | null>(null);
+  const [copiedPath, setCopiedPath] = useState("");
   const [contentError, setContentError] = useState("");
   const [loading, setLoading] = useState(false);
   const [listLoading, setListLoading] = useState(false);
@@ -199,7 +209,9 @@ export function Workbench({
       .then((data) => {
         if (!cancelled) {
           setRelated(data.files);
-          setRelatedTruncated(data.truncated);
+          setRelatedTruncated(
+            data.truncated ? (data.truncatedReason ?? "files") : null,
+          );
         }
       })
       .catch((error: Error) => {
@@ -241,7 +253,9 @@ export function Workbench({
     setContentError("");
     const job =
       active.mode === "file"
-        ? api.file(project.id, active.path).then((data) => data.content)
+        ? api
+            .file(project.id, active.path, { root: active.root })
+            .then((data) => data.content)
         : api
             .diff(project.id, active.path, active.staged)
             .then((data) => data.patch);
@@ -317,24 +331,57 @@ export function Workbench({
   function relatedRows(files: RelatedFile[]) {
     const rows = new Map<
       string,
-      { link: ProjectFileLink; path: string; name: string }
+      {
+        key: string;
+        link: ProjectFileLink | null;
+        path: string;
+        name: string;
+        /** False when the server refuses to preview this path. */
+        previewable: boolean;
+      }
     >();
     for (const file of files) {
-      const link = projectFileLink(file.path, project);
-      if (!link || link.root || rows.has(link.path)) continue;
-      rows.set(link.path, {
+      // The server already classified every path against its browsable roots
+      // (project, linked worktrees, extra read roots) and normalized the
+      // relative spelling, so the client must not re-derive that decision:
+      // a root the mock or an older backend never reported would otherwise
+      // drop a row the server is willing to serve.
+      let relative = file.relative ?? file.path;
+      let link: ProjectFileLink | null = null;
+      let previewable: boolean;
+      if (file.scope) {
+        previewable = ["project", "worktree", "readRoot", "upload"].includes(
+          file.scope,
+        );
+        if (previewable)
+          link = { path: relative, ...(file.root ? { root: file.root } : {}) };
+      } else {
+        // A backend older than the `scope` field reports only paths. Fall
+        // back to the client resolver those versions used, so a mixed-version
+        // deployment keeps opening the files it can.
+        link = projectFileLink(file.path, project);
+        previewable = link !== null;
+        if (link) relative = link.path;
+      }
+      const key = `${link?.root ?? ""}:${link?.path ?? relative}`;
+      if (rows.has(key)) continue;
+      rows.set(key, {
+        key,
         link,
         path: file.path,
-        name: attachmentName(link.path),
+        name: attachmentName(relative),
+        previewable,
       });
     }
     return [...rows.values()];
   }
   const relatedLinks = relatedRows(related);
   /**
-   * Related files are stable shortcuts to the files a session touched. Hidden
-   * or outside paths cannot be previewed by the server, so they are omitted;
-   * every visible row behaves exactly like a Files-tab file row.
+   * Related files are stable shortcuts to the files a session touched. Every
+   * recorded path is listed: a path the server refuses to preview stays
+   * visible as its own row so the user can copy it, instead of silently
+   * vanishing and making an empty panel look like a session that touched
+   * nothing.
    */
   const relatedPanel = (
     <>
@@ -358,41 +405,74 @@ export function Workbench({
           ) : relatedLinks.length === 0 ? (
             <p className="workbench-empty">
               {zh
-                ? "此会话还没有可预览的文件记录"
-                : "This session has no previewable file records yet"}
+                ? "此会话还没有文件工具记录"
+                : "This session has no file tool records yet"}
             </p>
           ) : (
             <>
-              {relatedLinks.map(({ link, path, name }) => (
+              {relatedLinks.map(({ key, link, path, name, previewable }) => (
                 <div
-                  key={link.path}
-                  className={`workspace-file-row ${active?.mode === "file" && active.path === link.path ? "selected" : ""}`}
-                  title={path}
+                  key={key}
+                  className={`workspace-file-row ${previewable && active?.mode === "file" && active.path === link?.path && (active.root ?? "") === (link?.root ?? "") ? "selected" : ""}`}
+                  title={
+                    previewable
+                      ? path
+                      : `${path}\n${zh ? "不可预览，仅记录路径" : "Not previewable; path recorded only"}`
+                  }
                 >
                   <button
                     type="button"
                     className="workspace-file-open"
-                    onClick={() =>
-                      isRichPreviewPath(link.path)
-                        ? onPreview?.(link)
-                        : open({
-                            path: link.path,
-                            mode: "file",
-                            staged: false,
-                          })
+                    onClick={() => {
+                      if (!previewable || !link) {
+                        void writeClipboardText(path).then((ok) =>
+                          setCopiedPath(ok ? path : ""),
+                        );
+                        return;
+                      }
+                      if (isRichPreviewPath(link.path)) {
+                        onPreview?.(link);
+                        return;
+                      }
+                      open({
+                        path: link.path,
+                        mode: "file",
+                        staged: false,
+                        root: link.root,
+                      });
+                    }}
+                    title={
+                      previewable
+                        ? path
+                        : `${path}\n${zh ? "不可预览，点击复制路径" : "Not previewable; click to copy the path"}`
                     }
-                    title={path}
                   >
                     <FileCode2 size={14} />
                     <span>{name}</span>
+                    {!previewable && (
+                      <span className="related-file-scope">
+                        {zh ? "不可预览" : "not previewable"}
+                      </span>
+                    )}
                   </button>
                 </div>
               ))}
+              {copiedPath && (
+                <p className="workbench-empty" role="status">
+                  {zh
+                    ? `已复制路径：${copiedPath}`
+                    : `Copied path: ${copiedPath}`}
+                </p>
+              )}
               {relatedTruncated && (
                 <p className="workbench-empty">
-                  {zh
-                    ? "仅显示最近触碰的 200 个文件"
-                    : "Showing the 200 most recently touched files"}
+                  {relatedTruncated === "records"
+                    ? zh
+                      ? "只回溯了最近 2000 条记录，更早的文件调用未列入"
+                      : "Only the last 2000 records were scanned; earlier file calls are not listed"
+                    : zh
+                      ? "仅显示最近触碰的 200 个文件"
+                      : "Showing the 200 most recently touched files"}
                 </p>
               )}
             </>
@@ -640,7 +720,9 @@ export function Workbench({
               <button
                 type="button"
                 className="source-rendered-view"
-                onClick={() => onPreview?.({ path: active.path })}
+                onClick={() =>
+                  onPreview?.({ path: active.path, root: active.root })
+                }
               >
                 <Eye size={14} aria-hidden="true" />
                 {zh ? "预览排版" : "Rendered view"}
@@ -652,7 +734,7 @@ export function Workbench({
               <a
                 className="source-download"
                 aria-label={`${zh ? "下载" : "Download"} ${active.path}`}
-                href={`/api/v1/projects/${encodeURIComponent(project.id)}/download?${new URLSearchParams({ path: active.path })}`}
+                href={`/api/v1/projects/${encodeURIComponent(project.id)}/download?${new URLSearchParams({ path: active.path, ...(active.root ? { root: active.root } : {}) })}`}
                 download={active.path.split("/").pop() || "download"}
                 rel="noopener"
               >

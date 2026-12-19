@@ -146,7 +146,8 @@ as the current platform and tells the model when to use each tool.
 - `web-docs` takes `{}` and returns examples for browser-friendly Markdown,
   previews, inline images, tables, and Mermaid.
 - `webfile` takes `{"path":"artifacts/report.pdf"}` and returns Markdown for an
-  existing file in the session's project or linked Git worktree. Supply `label`
+  existing file in the session's project, its `readRoots`, or a linked Git
+  worktree. Supply `label`
   for the link text or image alt text. The default `display` of `auto` embeds
   verified raster images. Use `"display":"link"` for a clickable file link.
   The browser opens that link with its usual preview and download controls.
@@ -177,10 +178,10 @@ directory. A marker prevents duplicate sections, and the hook skips missing
 or malformed prompt envelopes.
 
 The guide asks the model to use verified project-root-relative paths for the
-main checkout, absolute paths for other Git worktrees, and standard Markdown
-links (including `[README.md](README.md)` for root-level files). It discourages
-bare filenames, package-cwd-relative abbreviations, invented preview URLs and
-claims that outside/sensitive files can be opened. This is advisory formatting,
+main checkout, absolute paths for other Git worktrees and read roots, and
+standard Markdown links (including `[README.md](README.md)` for root-level
+files). It discourages bare filenames, package-cwd-relative abbreviations,
+invented preview URLs and claims that outside/sensitive files can be opened. This is advisory formatting,
 not permission to read files or a guarantee that model output is correct;
 existing server path validation and bounded fallback search remain authoritative.
 
@@ -301,7 +302,10 @@ joined safely. Close or navigate away to cancel pending reads.
 - Use **Download / 下载到本地** when the preview cannot display a file. The
   project download route streams eligible files as attachments up to 40 MiB.
   Document reads enforce their own format and signature checks. Both routes
-  enforce project and worktree containment and sensitive-path restrictions.
+  enforce project, read-root and worktree containment and sensitive-path
+  restrictions. A path outside every browsable root is still shown as a link
+  in the reply, but clicking copies its path and the title explains why no
+  preview opens.
 
 Workspace/login branding and browser icons use a locally bundled light variant of the rpi three-column mark. The question timeline uses a 15px step on desktop and phones, retaining ten visible question nodes, keyboard navigation and existing rail widths.
 
@@ -498,7 +502,9 @@ rpi-web --config /path/to/.rpi/web.json
 rpi-web --config /path/to/.rpi/web.json --init
 ```
 
-Additional fields include `sessionDir`, `registry`, and `allowedHosts`. Omitting them preserves the existing defaults and session-storage locations. Configuration uses strict JSON: unknown fields or invalid contents produce a startup error.
+Additional fields include `sessionDir`, `registry`, `allowedHosts`, and `readRoots`. Omitting them preserves the existing defaults and session-storage locations. Configuration uses strict JSON: unknown fields or invalid contents produce a startup error.
+
+`readRoots` widens file previews to extra read-only directories. It is on by default: without the field, each project's parent directory becomes a read-only root so sibling checkouts an agent creates (for example via `git worktree add ../name`) are previewable. Set `"readRoots": []` to opt out and keep previews to the project and its linked worktrees, or list the roots explicitly. The filesystem root, the service user's home directory and its ancestors, and the system temp directory are never added by the default. Sensitive components (`.git`, `.rpi` except browser uploads, `.env*`, `node_modules`, `target`, `.deploy`) stay unreadable inside every root. Read roots reach only read/list/preview/download routes; browser uploads and every other write stay inside the project tree.
 
 Supply the Web access password and model API keys through environment variables or the native host's credential configuration, rather than Web JSON. The `RPI_WEB_ALLOWED_HOSTS` environment variable overrides JSON `allowedHosts`.
 

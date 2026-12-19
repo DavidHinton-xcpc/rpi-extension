@@ -106,6 +106,12 @@ export interface Project {
   archived?: boolean;
   /** Linked worktrees of this repository, as reported by `git worktree list`. */
   worktrees?: string[];
+  /**
+   * Extra read-only roots a preview may read besides the project root and its
+   * linked worktrees. The backend reports them canonically; by default this is
+   * the project's parent directory, so a sibling checkout is previewable.
+   */
+  readRoots?: string[];
 }
 
 /** A read-only row from the native `rpi resource list` observation. */
@@ -140,12 +146,25 @@ export interface FileEntry {
   kind: "directory" | "file";
   size: number;
 }
-/** A file a live session touched through an explicit file tool. */
+/** A file a session touched through an explicit file tool. */
 export interface RelatedFile {
-  /** Raw path as the tool reported it; the UI resolves it against the project. */
+  /** Raw path as the tool reported it, for display and copying. */
   path: string;
   ops: string[];
   count: number;
+  /** Where the path sits, classified by the server against its browsable roots. */
+  scope?: "project" | "worktree" | "readRoot" | "upload" | "hidden" | "outside";
+  /** Root that owns a `worktree`/`readRoot` path; absent for the project root. */
+  root?: string | null;
+  /** `/`-separated path relative to the owning root, when previewable. */
+  relative?: string;
+}
+/** Why a related-files list is shorter than the session's own record. */
+export type RelatedFilesTruncation = "files" | "records";
+export interface RelatedFilesPage {
+  files: RelatedFile[];
+  truncated: boolean;
+  truncatedReason?: RelatedFilesTruncation | null;
 }
 export interface UploadedFile {
   name: string;
@@ -970,7 +989,7 @@ export const api = {
   relatedFiles: async (
     projectId: string,
     sessionId: string,
-  ): Promise<{ files: RelatedFile[]; truncated: boolean }> => {
+  ): Promise<RelatedFilesPage> => {
     const query = new URLSearchParams({ sessionId });
     const response = await fetch(
       `/api/v1/projects/${encodeURIComponent(projectId)}/related-files?${query}`,
@@ -986,10 +1005,7 @@ export const api = {
         value ? undefined : "route-missing",
       );
     }
-    return (await response.json()) as {
-      files: RelatedFile[];
-      truncated: boolean;
-    };
+    return (await response.json()) as RelatedFilesPage;
   },
   /** Raw bytes for a document the browser can display or the user can open. */
   document: async (

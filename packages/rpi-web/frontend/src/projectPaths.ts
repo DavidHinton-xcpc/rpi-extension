@@ -37,28 +37,33 @@ export function hiddenProjectComponent(
 
 /** A path resolved against the project root or one of its linked worktrees. */
 export interface RootedPath {
-  /** Linked worktree that matched; omitted when the project root matched. */
+  /** Linked worktree or read root that matched; omitted for the project root. */
   root?: string;
   /** `/`-separated path relative to the matched root. */
   path: string;
 }
 
 /**
- * Every directory a preview may read: the project root first, then the linked
- * worktrees the backend reports (`git worktree list`). An agent usually works
- * in a sibling checkout, so matching the project root alone would leave every
- * file it wrote unopenable.
+ * Every directory a preview may read: the project root first, then the extra
+ * read-only roots the backend reports (`readRoots`, by default the project's
+ * parent directory), then the linked worktrees (`git worktree list`). An agent
+ * usually works in a sibling checkout, so matching the project root alone would
+ * leave every file it wrote unopenable.
  */
 function projectRoots(project: {
   path: string;
   worktrees?: string[];
+  readRoots?: string[];
 }): Array<{ root?: string; path: string }> {
   const roots: Array<{ root?: string; path: string }> = [
     { path: project.path },
   ];
-  for (const worktree of project.worktrees ?? []) {
-    if (worktree && worktree !== project.path)
-      roots.push({ root: worktree, path: worktree });
+  for (const extra of [
+    ...(project.readRoots ?? []),
+    ...(project.worktrees ?? []),
+  ]) {
+    if (extra && extra !== project.path)
+      roots.push({ root: extra, path: extra });
   }
   return roots;
 }
@@ -87,7 +92,7 @@ function rootPrefix(root: string, windows: boolean): string | null {
  */
 export function matchProjectRoot(
   source: string,
-  project: { path: string; worktrees?: string[] },
+  project: { path: string; worktrees?: string[]; readRoots?: string[] },
 ): RootedPath | null {
   const windows = /^[a-z]:\//i.test(source);
   let best: RootedPath | null = null;

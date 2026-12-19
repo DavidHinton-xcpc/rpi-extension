@@ -142,6 +142,7 @@ async fn serve_with_native(
         project: config.project.clone(),
         projects: config.projects.clone(),
         projects_root: config.projects_root.clone(),
+        read_roots: config.read_roots.clone(),
         rpi_bin: config.rpi_bin.clone(),
         session_dir: config.session_dir.clone(),
         registry: config.registry.clone(),

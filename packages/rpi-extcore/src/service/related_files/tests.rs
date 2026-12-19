@@ -349,3 +349,224 @@ async fn aggregates_legacy_message_tool_blocks() {
     assert_eq!(files[0]["path"], "legacy/notes.md");
     cleanup(service, root, task).await;
 }
+
+#[tokio::test]
+async fn classifies_every_recorded_path_against_the_browsable_roots() {
+    let base = std::env::temp_dir().join(format!("rpi-related-scope-{}", uuid::Uuid::new_v4()));
+    let project = base.join("project");
+    let sibling = base.join("sibling");
+    // A directory outside the read root, so it can only be `outside`.
+    let elsewhere =
+        std::env::temp_dir().join(format!("rpi-related-elsewhere-{}", uuid::Uuid::new_v4()));
+    for path in [&project, &sibling, &elsewhere] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut workspace_project = workspace::Project::new(&project).unwrap();
+    workspace::apply_read_roots(&mut workspace_project, None);
+    let roots = project_roots(&workspace_project).await;
+    let canonical =
+        |path: &std::path::Path| workspace::display_root(&std::fs::canonicalize(path).unwrap());
+
+    // A project-relative path belongs to the project root.
+    let inside = classify(&roots, "src/main.rs");
+    assert_eq!(inside.scope, FileScope::Project);
+    assert_eq!(inside.root, None);
+    assert_eq!(inside.relative, "src/main.rs");
+
+    // The same file spelled as an absolute path dedupes with it.
+    let absolute = classify(&roots, &format!("{}/src/main.rs", canonical(&project)));
+    assert_eq!(absolute.key, inside.key);
+    assert_eq!(absolute.scope, FileScope::Project);
+
+    // A sibling checkout is previewable through the default read root (the
+    // project's parent directory), and reports the root to hand back.
+    let read_root = classify(&roots, &format!("{}/docs/report.md", canonical(&sibling)));
+    assert_eq!(read_root.scope, FileScope::ReadRoot);
+    assert_eq!(read_root.root.as_deref(), Some(canonical(&base).as_str()));
+    assert_eq!(read_root.relative, "sibling/docs/report.md");
+
+    // A directory outside every root stays listed but not previewable.
+    let outside = classify(&roots, &format!("{}/notes.txt", canonical(&elsewhere)));
+    assert_eq!(outside.scope, FileScope::Outside);
+    assert_eq!(outside.root, None);
+
+    // Hidden components keep the server's own rule, uploads excepted.
+    let hidden = classify(&roots, &format!("{}/.git/config", canonical(&project)));
+    assert_eq!(hidden.scope, FileScope::Hidden);
+    assert_eq!(hidden.root, None);
+    let upload = classify(
+        &roots,
+        ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-shot.jpg",
+    );
+    assert_eq!(upload.scope, FileScope::Upload);
+    assert_eq!(upload.root, None);
+    // A `.rpi` path that is not an upload stays hidden.
+    let transcript = classify(&roots, ".rpi/sessions/session.jsonl");
+    assert_eq!(transcript.scope, FileScope::Hidden);
+    // Traversal cannot turn a hidden path into a previewable one.
+    let traversal = classify(&roots, "src/../../.git/config");
+    assert_eq!(traversal.scope, FileScope::Outside);
+    std::fs::remove_dir_all(base).unwrap();
+    std::fs::remove_dir_all(elsewhere).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tilde_path_is_expanded_like_the_file_tools_do() {
+    let base = std::env::temp_dir().join(format!("rpi-related-tilde-{}", uuid::Uuid::new_v4()));
+    let project = base.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut workspace_project = workspace::Project::new(&project).unwrap();
+    workspace::apply_read_roots(&mut workspace_project, None);
+    let roots = project_roots(&workspace_project).await;
+    let home = std::env::var("HOME").unwrap();
+    let expanded = expand_home("~/notes/todo.md");
+    assert_eq!(expanded, Some(format!("{home}/notes/todo.md")));
+    // Only the service user's home is known, so `~other` stays a literal path.
+    assert_eq!(expand_home("~other/notes.md"), None);
+    let literal = classify(&roots, "~other/notes.md");
+    assert_eq!(literal.scope, FileScope::Project);
+    assert_eq!(literal.relative, "~other/notes.md");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[tokio::test]
+async fn reports_why_the_list_was_cut_short() {
+    let records = (0..210)
+        .map(|index| {
+            history_record(
+                index + 1,
+                "read",
+                json!({"path": format!("src/{index}.rs")}),
+            )
+        })
+        .collect::<Vec<_>>();
+    let page = history_page(records, false, 1, 210);
+    let (service, root, task) = fixture(move |_| page.clone()).await;
+    let response = related_files(
+        &service,
+        service.projects.read().await.entries[0].id.clone(),
+        RelatedFilesQuery {
+            session_id: "session".into(),
+        },
+    )
+    .await;
+    assert_eq!(response.value["truncated"], true);
+    assert_eq!(response.value["truncatedReason"], "files");
+    cleanup(service, root, task).await;
+}
+
+#[tokio::test]
+async fn a_record_budget_cut_is_reported_separately_from_the_file_cap() {
+    // One page of filler records, still reporting more history: the scan stops
+    // at MAX_RECORDS with nothing capped by the file limit.
+    let records = (0..MAX_RECORDS)
+        .map(|index| history_record(index as u64 + 1, "read", json!({"path": "src/main.rs"})))
+        .collect::<Vec<_>>();
+    let page = history_page(records, true, 1, MAX_RECORDS as u64);
+    let (service, root, task) = fixture(move |_| page.clone()).await;
+    let response = related_files(
+        &service,
+        service.projects.read().await.entries[0].id.clone(),
+        RelatedFilesQuery {
+            session_id: "session".into(),
+        },
+    )
+    .await;
+    assert_eq!(response.value["truncated"], true);
+    assert_eq!(response.value["truncatedReason"], "records");
+    cleanup(service, root, task).await;
+}
+
+/// An archived or offline session has no live host, but its transcript still
+/// records every file tool call. Answering NotFound for those made the whole
+/// panel empty for most of the session history.
+#[tokio::test]
+async fn an_offline_session_reads_its_saved_transcript() {
+    let base = std::env::temp_dir().join(format!("rpi-related-saved-{}", uuid::Uuid::new_v4()));
+    let project = base.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let sessions = base.join("sessions");
+    let workspace_dir = sessions.join(crate::history::encoded_cwd(&project.to_string_lossy()));
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let transcript = workspace_dir.join(format!("2026-01-01T00-00-00-000Z_{id}.jsonl"));
+    let mut lines = vec![json!({
+        "kind": "header",
+        "version": 4,
+        "id": id,
+        "createdAt": 0,
+        "cwd": project.to_string_lossy(),
+    })
+    .to_string()];
+    for seq in [1u64, 2, 3] {
+        let path = if seq == 3 {
+            "docs/new.md"
+        } else {
+            "src/main.rs"
+        };
+        let tool = if seq == 3 { "write" } else { "read" };
+        lines.push(history_record(seq, tool, json!({"path": path})).to_string());
+    }
+    // A message entry repeats the tool call; it must not double the count.
+    lines.push(
+        json!({
+            "kind": "entry",
+            "lane": "main",
+            "type": "message",
+            "id": "entry-1",
+            "seq": 4,
+            "message": assistant_tool("read", json!({"path": "src/main.rs"})),
+        })
+        .to_string(),
+    );
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+
+    let service = Service::new(BackendConfig {
+        project: project.clone(),
+        registry: base.join("sessions.json"),
+        session_dir: Some(sessions.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let project_id = service.projects.read().await.entries[0].id.clone();
+    let response = related_files(&service, project_id, RelatedFilesQuery { session_id: id }).await;
+    assert_eq!(response.kind, ReplyKind::Success, "{}", response.value);
+    let files = response.value["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{}", response.value);
+    // Newest touch first: the write on docs/new.md beats the reads.
+    assert_eq!(files[0]["path"], "docs/new.md");
+    assert_eq!(files[0]["ops"], json!(["write"]));
+    assert_eq!(files[1]["path"], "src/main.rs");
+    assert_eq!(files[1]["count"], 2);
+    assert_eq!(files[1]["ops"], json!(["read"]));
+    assert_eq!(response.value["truncated"], false);
+    service.shutdown().await;
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[tokio::test]
+async fn an_unknown_offline_session_still_answers_not_found() {
+    let base = std::env::temp_dir().join(format!("rpi-related-none-{}", uuid::Uuid::new_v4()));
+    let project = base.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let service = Service::new(BackendConfig {
+        project: project.clone(),
+        registry: base.join("sessions.json"),
+        session_dir: Some(base.join("sessions")),
+        ..Default::default()
+    })
+    .unwrap();
+    let project_id = service.projects.read().await.entries[0].id.clone();
+    let response = related_files(
+        &service,
+        project_id,
+        RelatedFilesQuery {
+            session_id: uuid::Uuid::new_v4().to_string(),
+        },
+    )
+    .await;
+    assert_eq!(response.kind, ReplyKind::NotFound);
+    service.shutdown().await;
+    std::fs::remove_dir_all(base).unwrap();
+}

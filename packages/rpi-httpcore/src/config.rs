@@ -31,6 +31,10 @@ pub struct AppConfig {
     /// Additional workspace roots explicitly made available to clients.
     pub projects: Vec<PathBuf>,
     pub projects_root: Option<PathBuf>,
+    /// Extra read-only roots every project may preview besides its own root and
+    /// linked worktrees. `None` selects the default sibling root; `Some([])`
+    /// keeps previews inside the project and its registered worktrees.
+    pub read_roots: Option<Vec<PathBuf>>,
     pub rpi_bin: PathBuf,
     pub bind: String,
     pub port: u16,
@@ -62,6 +66,7 @@ impl Default for AppConfig {
             project: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             projects: Vec::new(),
             projects_root: None,
+            read_roots: None,
             rpi_bin: PathBuf::from("rpi"),
             bind: "127.0.0.1".into(),
             port: 3030,
@@ -149,6 +154,11 @@ fn from_args_at(args: impl IntoIterator<Item = String>, cwd: &Path) -> Result<La
             .flatten()
         {
             *path = resolve(base, path);
+        }
+        if let Some(read_roots) = &mut config.read_roots {
+            for path in read_roots {
+                *path = resolve(base, path);
+            }
         }
         config
     } else {
@@ -353,6 +363,28 @@ mod tests {
         assert_eq!(config.registry, directory.join("state/sessions.json"));
         assert_eq!(config.rpi_bin, directory.join("./rpi"));
         assert_eq!(config.projects_root, Some(directory.join("managed")));
+        // `readRoots` follows the same config-file anchoring as other paths,
+        // and an explicit empty list stays distinct from the default.
+        std::fs::write(
+            directory.join("http.json"),
+            r#"{"project":"../workspace","readRoots":["../shared"]}"#,
+        )
+        .unwrap();
+        let Launch::Run(config) = from_args_at(["--config=config/http.json".into()], &cwd).unwrap()
+        else {
+            panic!("expected server config")
+        };
+        assert_eq!(config.read_roots, Some(vec![directory.join("../shared")]));
+        std::fs::write(
+            directory.join("http.json"),
+            r#"{"project":"../workspace","readRoots":[]}"#,
+        )
+        .unwrap();
+        let Launch::Run(config) = from_args_at(["--config=config/http.json".into()], &cwd).unwrap()
+        else {
+            panic!("expected server config")
+        };
+        assert_eq!(config.read_roots, Some(Vec::new()));
         let Launch::Run(config) = from_args_at(
             [
                 "--config=config/http.json".into(),

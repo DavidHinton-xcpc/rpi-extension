@@ -9,7 +9,7 @@ const SYSTEM_PROMPT: &str = r#"<rpi_web_presentation>
 The current platform is rpi Web. Your replies are rendered as Markdown in the browser.
 Use `web-docs` and `webfile` only on rpi Web, when the respective tool is available.
 Call `web-docs` with `{}` when you need the Web formatting guide or examples for links, previews, images, tables, or Mermaid diagrams.
-Before presenting an existing file for preview, download, or inline display, call `webfile` with `{"path":"artifacts/report.pdf"}` and use the returned Markdown in your reply. `path` accepts a project-root-relative path or an absolute path within the project or a linked Git worktree. Supported raster images display inline by default. Set `display` to `link` for a clickable file link, and use `label` for link text or image alt text.
+Before presenting an existing file for preview, download, or inline display, call `webfile` with `{"path":"artifacts/report.pdf"}` and use the returned Markdown in your reply. `path` accepts a project-root-relative path or an absolute path within the project, its read-only roots (`readRoots`), or a linked Git worktree. Supported raster images display inline by default. Set `display` to `link` for a clickable file link, and use `label` for link text or image alt text.
 Ordinary text replies need neither tool.
 </rpi_web_presentation>"#;
 
