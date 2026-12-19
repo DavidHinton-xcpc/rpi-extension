@@ -27,6 +27,8 @@ rpi install rpi-background-tasks --github pi-rust/rpi-extension
 
 作业归启动它的会话所有。ID 在进程内递增，首个可见作业的 ID 取决于同一宿主里已启动的作业。进程重启后应重新启动需要常驻的服务。输出读取使用有限缓存，长时间运行的作业应自行保留完整日志。
 
+快照写入要求宿主在 `GetSessionBranch` 中返回 `scopedAppend: true`。扩展按作业归属选择当前仍有效的宿主桥接，并在 `AppendEntry` 时校验会话和分支。遇到写入冲突时，扩展会短暂重试。即使快照写入失败，也可通过 `jobs` 查看作业状态。
+
 ```sh
 cargo test --locked -p rpi-background-tasks
 ```

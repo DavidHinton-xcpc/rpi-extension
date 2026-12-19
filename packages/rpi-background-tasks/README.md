@@ -105,24 +105,15 @@ Properties of this contract:
   so the last snapshot is the whole truth. No deltas, no replay needed.
 - `status` is always present. `id` / `kind` / `label` / `command` / `pid` /
   `exitCode` / `startedAt` / `finishedAt` are for humans reading the JSONL.
-- Writes go through the host's `AppendEntry` runtime action. A failed append is
-  reported but never kills a process that is already running.
+- Snapshot writes require a host that advertises `scopedAppend: true` in
+  `GetSessionBranch`. The extension selects a live registration for the job's
+  owning session and supplies an `expected` branch guard to `AppendEntry`.
+- Session or branch changes can reject a write. The extension briefly retries
+  with fresh branch and job state. A failed append leaves the process running
+  and its status available through `jobs`.
 
-This lets a supervising UI answer "does this session still have work running?"
-by reading only the latest snapshot.
-
-**Known limitation — where a snapshot lands.** `AppendEntry` writes to the
-session the host is currently serving, and the SDK exposes no way to address a
-different one. The snapshot's *contents* are always correct (only the owning
-session's jobs are listed), but if the host switches sessions in-process between
-a job's state change and the append, that session's snapshot is written into
-the newly active session's transcript. A session's history can therefore
-contain another session's job records.
-
-Fixing this needs a host-side change — an append action that can address a
-session — and is tracked separately. It does not weaken the ownership
-guarantee: one session can never *see or control* another's jobs through the
-tools, only observe stray records in its transcript.
+A supervising UI can read the latest snapshot to see whether the session still
+has active work.
 
 ## Host bridge (`/jobs` command face)
 
@@ -140,9 +131,8 @@ Session scoping uses the host's **live branch context**, never caller input or
 persisted snapshot rows. Tool arguments get `__rpi.sessionId` injected by the
 engine; command envelopes carry no host context, so the command face asks
 `GetSessionBranch` for the active `sessionId` and compares it with the live
-job's owner. Snapshot membership is deliberately **not** authoritative: a fork
-inherits its parent's snapshot entries, and `AppendEntry` has a write-visibility
-window where a snapshot can land in whichever session is active at commit time.
+job's owner. A fork inherits the parent's snapshot entries and has its own
+session ID.
 
 - **Only the host's active session is actionable.** A panel for a non-active
   session must switch to that session before invoking `/jobs`; command envelopes
@@ -160,9 +150,8 @@ window where a snapshot can land in whichever session is active at commit time.
   `kill` says the id is untracked rather than replaying stale snapshots.
 - Because the check is live, a job spawned during an active run is stoppable
   immediately — no need to wait for its start snapshot to commit.
-A `kill` always settles the row and appends the `cancelled` snapshot through
-the same `settle` path the tool uses — a supervisor reading the branch sees the
-cancellation even when the kill came from the host.
+A `kill` settles the row and uses the same conditional snapshot write as the
+`jobs` tool.
 
 ## Lifecycle
 

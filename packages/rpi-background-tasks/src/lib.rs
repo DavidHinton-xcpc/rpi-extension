@@ -48,9 +48,7 @@ const STATUS_FAILED: &str = "failed";
 const STATUS_INTERRUPTED: &str = "interrupted";
 const STATUS_CANCELLED: &str = "cancelled";
 
-type Runtime = PluginApi;
-
-static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+static RUNTIMES: Mutex<Vec<PluginApi>> = Mutex::new(Vec::new());
 static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
 /// Serializes snapshot appends so the JSONL order matches status order.
 static APPEND_GATE: Mutex<()> = Mutex::new(());
@@ -200,29 +198,66 @@ fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
 // Snapshot persistence
 // ---------------------------------------------------------------------------
 
-type RuntimeFailure = String;
+const NO_OWNER_RUNTIME: &str = "no live background-tasks runtime for the owning session";
 
-fn call_runtime(id: RuntimeActionId, args: Value) -> Result<Value, RuntimeFailure> {
-    let runtime = *RUNTIME
-        .get()
-        .ok_or_else(|| "background-tasks runtime is unavailable".to_string())?;
+fn remember_runtime(api: PluginApi) {
+    let mut runtimes = RUNTIMES.lock().unwrap_or_else(|p| p.into_inner());
+    runtimes.retain(|runtime| runtime.user_data != api.user_data);
+    runtimes.push(api);
+}
+
+fn call_runtime(runtime: PluginApi, id: RuntimeActionId, args: Value) -> Result<Value, String> {
     let mut out = StbString::empty();
     let input_json = args.to_string();
     let input = StbStringRef::from_str(&input_json);
     let rc = (runtime.runtime_action)(id.into(), input, &mut out, runtime.user_data);
     let text = rpi_plugin_sdk::stb_take!(out, Some(runtime.free_string));
     if rc != 0 {
-        return Err(if text.is_empty() {
+        let error = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|value| value["error"].as_str().map(str::to_owned))
+            .unwrap_or(text);
+        return Err(if error.is_empty() {
             "runtime action failed".into()
         } else {
-            text
+            error
         });
     }
-    if text.trim().is_empty() {
-        Ok(Value::Null)
-    } else {
-        serde_json::from_str(&text).map_err(|e| format!("invalid runtime response: {e}"))
+    serde_json::from_str(&text).map_err(|e| format!("invalid runtime response: {e}"))
+}
+
+fn expired_runtime(error: &str) -> bool {
+    error == "expired runtime handle" || error.starts_with("runtime_action on a stale ActionBridge")
+}
+
+fn live_branch(owner: Option<&str>) -> Result<(PluginApi, Value), String> {
+    // Watcher threads have no host invocation context. Each registration can
+    // route to a different session, so inspect its live branch before writing.
+    let mut runtimes = RUNTIMES.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    if owner.is_none() {
+        // Commands prefer the newest registration. Watchers probe older
+        // registrations first to retire expired handles after each reload.
+        runtimes.reverse();
     }
+    let mut error = NO_OWNER_RUNTIME.to_string();
+    for runtime in runtimes {
+        match call_runtime(
+            runtime,
+            RuntimeActionId::GetSessionBranch,
+            json!({"customTypes": [SNAPSHOT_ENTRY], "order": "newestFirst", "limit": 1}),
+        ) {
+            Ok(branch) if owner.is_none_or(|id| branch["sessionId"] == id) => {
+                return Ok((runtime, branch));
+            }
+            Ok(_) => {}
+            Err(reason) if expired_runtime(&reason) => RUNTIMES
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|api| api.user_data != runtime.user_data),
+            Err(reason) => error = reason,
+        }
+    }
+    Err(error)
 }
 
 /// Full current job list, newest snapshot wins. Every field is recomputed from
@@ -246,27 +281,68 @@ fn snapshot_json(table: &Table, owner: &str) -> Value {
 /// Append the whole job table. A failure is reported to the caller but must not
 /// abort the tool: the process is already running and killing it would be worse.
 fn persist_snapshot(owner: &str) -> Result<(), String> {
-    // Take the append gate **before** copying the table.
-    //
-    // The other order lets two writers interleave: A copies the table, B copies
-    // a newer table, B appends, then A appends its older snapshot last — the
-    // session's newest `background-tasks` record would then describe the older
-    // state (a finished job showing as `running` again). Holding the gate
-    // across both steps makes the append order match the state order.
     let gate = APPEND_GATE.lock().unwrap_or_else(|p| p.into_inner());
-    append_snapshot(owner, &gate)
+    persist_with_retry(owner, gate)
 }
 
-fn append_snapshot(owner: &str, _gate: &std::sync::MutexGuard<'_, ()>) -> Result<(), String> {
+fn persist_with_retry(owner: &str, gate: std::sync::MutexGuard<'_, ()>) -> Result<(), String> {
+    let mut result = append_snapshot(owner, gate);
+    for delay_ms in [20, 40, 80, 160, 320] {
+        let Err(error) = &result else { break };
+        if error != NO_OWNER_RUNTIME
+            && !expired_runtime(error)
+            && !error.contains("branch write conflict:")
+        {
+            break;
+        }
+        // Another writer can proceed during backoff. Re-read both the branch
+        // and the job table on retry so an older snapshot cannot win.
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        let gate = APPEND_GATE.lock().unwrap_or_else(|p| p.into_inner());
+        result = append_snapshot(owner, gate);
+    }
+    result
+}
+
+fn append_snapshot(owner: &str, _gate: std::sync::MutexGuard<'_, ()>) -> Result<(), String> {
+    let (runtime, branch) = live_branch(Some(owner))?;
+    if branch["filtered"] != true || branch["scopedAppend"] != true {
+        return Err("host does not support conditional background-tasks snapshots".into());
+    }
+    let leaf = match branch.get("leafId") {
+        Some(Value::Null) => None,
+        Some(Value::String(id)) if !id.is_empty() => Some(id),
+        _ => return Err("invalid background-tasks branch leaf".into()),
+    };
+    let entry = match branch["entries"].as_array().map(Vec::as_slice) {
+        Some([]) => None,
+        Some([entry]) if entry["type"] == "custom" && entry["customType"] == SNAPSHOT_ENTRY => {
+            Some(
+                entry["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or("missing background-tasks entry id")?,
+            )
+        }
+        _ => return Err("invalid background-tasks branch entries".into()),
+    };
     let payload = {
         let table = table().lock().unwrap_or_else(|p| p.into_inner());
         snapshot_json(&table, owner)
     };
-    call_runtime(
+    let receipt = call_runtime(
+        runtime,
         RuntimeActionId::AppendEntry,
-        json!({"customType": SNAPSHOT_ENTRY, "data": payload}),
-    )
-    .map(|_| ())
+        json!({
+            "customType": SNAPSHOT_ENTRY,
+            "data": payload,
+            "expected": {"sessionId": owner, "leafId": leaf, "customType": SNAPSHOT_ENTRY, "entryId": entry},
+        }),
+    )?;
+    if receipt["scoped"] != true {
+        return Err("host did not confirm a conditional background-tasks snapshot".into());
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -489,8 +565,8 @@ fn spawn_reader<R: Read + Send + 'static>(
 /// Reap one job: record its terminal status, then persist a snapshot.
 /// `fallback` is used when the exit status cannot be read.
 fn settle(id: u64, exit: Option<i32>, fallback: &'static str) {
-    // A kill racing the watcher must wait for the winning settlement's append
-    // before it can observe the terminal status and return.
+    // A kill racing the watcher waits for the winning settlement's first
+    // append attempt before observing the terminal status.
     let gate = APPEND_GATE.lock().unwrap_or_else(|p| p.into_inner());
     let owner = {
         let mut table = table().lock().unwrap_or_else(|p| p.into_inner());
@@ -519,7 +595,9 @@ fn settle(id: u64, exit: Option<i32>, fallback: &'static str) {
         job.child = None;
         owner
     };
-    let _ = append_snapshot(&owner, &gate);
+    if let Err(error) = persist_with_retry(&owner, gate) {
+        eprintln!("rpi-background-tasks: could not persist job {id} settlement: {error}");
+    }
 }
 
 /// Wait for the child off the tool thread, then settle its row. The table owns
@@ -1065,10 +1143,7 @@ fn job_owner(id: u64) -> Option<String> {
 /// A host that does not report the id cannot authorize `/jobs`: fail closed
 /// instead of falling back to caller-supplied or persisted guesses.
 fn current_command_session() -> Result<String, String> {
-    let value = call_runtime(
-        RuntimeActionId::GetSessionBranch,
-        json!({ "customTypes": [SNAPSHOT_ENTRY], "order": "newestFirst", "limit": 1 }),
-    )?;
+    let (_, value) = live_branch(None)?;
     if value.get("filtered").and_then(Value::as_bool) != Some(true) {
         return Err("GetSessionBranch must confirm filtered: true".into());
     }
@@ -1438,7 +1513,6 @@ fn handle_event(event, _user_data) {
 use rpi_plugin_sdk::callbacks::free_string;
 
 fn register_plugin(api: &PluginApi) -> i32 {
-    let _ = RUNTIME.set(*api);
     if let Some(register_event) = api.register_event_handler {
         if register_event(
             EventTag::SessionShutdown,
@@ -1517,6 +1591,7 @@ fn register_plugin(api: &PluginApi) -> i32 {
             eprintln!("rpi-background-tasks: /jobs registration failed; background/jobs tools remain available");
         }
     }
+    remember_runtime(*api);
     0
 }
 
@@ -1534,7 +1609,11 @@ mod tests {
     #[derive(Default)]
     struct MockHost {
         appends: Vec<Value>,
+        append_sessions: Vec<String>,
         append_fails: bool,
+        original_expired: bool,
+        recovery_conflicts: usize,
+        switch_on_append: bool,
         /// Session the host reports through the live `GetSessionBranch`
         /// context for command invocations. `None` = legacy host that
         /// does not report identity.
@@ -1570,7 +1649,7 @@ mod tests {
 
         let _guard = table_guard();
         install_host();
-        let mut api = *RUNTIME.get().unwrap();
+        let mut api = mock_api();
         api.register_tool = Some(register_tool);
         api.register_event_handler = None;
         api.register_command = Some(reject_command);
@@ -1596,42 +1675,58 @@ mod tests {
     }
 
     rpi_plugin_sdk::string_handler! {
-    fn host_runtime(action, args, out, _user_data) {
+    fn host_runtime(action, args, out, user_data) {
         let args: Value = serde_json::from_str(args).unwrap();
+        let mut host = host().lock().unwrap();
+        if user_data.is_null() && host.original_expired {
+            out.write(json!({"error": "runtime_action on a stale ActionBridge (session reloaded/swapped)"}).to_string());
+            return 1;
+        }
+        let mut session = if user_data.addr() == 2 {
+            Some("other-session".to_string())
+        } else {
+            host.context_session.clone()
+        };
+        let latest = host.append_sessions.iter().rposition(|owner| Some(owner) == session.as_ref());
+        let entry_id = latest.map(|index| index.to_string());
         match RuntimeActionId::try_from(action).unwrap() {
             RuntimeActionId::AppendEntry => {
                 assert_eq!(args["customType"], SNAPSHOT_ENTRY);
-                let mut host = host().lock().unwrap();
+                assert_eq!(args["expected"]["customType"], SNAPSHOT_ENTRY);
+                assert!(args["expected"].get("leafId").is_some());
+                assert!(args["expected"].get("entryId").is_some());
+                if host.switch_on_append {
+                    host.switch_on_append = false;
+                    session = Some("other-session".to_string());
+                    host.context_session.clone_from(&session);
+                }
+                if args["expected"]["sessionId"] != json!(session)
+                    || args["expected"]["leafId"] != json!(entry_id)
+                    || args["expected"]["entryId"] != json!(entry_id)
+                {
+                    out.write(json!({"error": "branch write conflict: session or leaf changed"}).to_string());
+                    return 1;
+                }
+                if host.recovery_conflicts > 0 {
+                    host.recovery_conflicts -= 1;
+                    out.write(json!({"error": "I/O error: branch write conflict: recovery in progress"}).to_string());
+                    return 1;
+                }
                 if host.append_fails {
                     out.write("mock append failure".into());
                     return 1;
                 }
+                host.append_sessions.push(session.expect("guarded writes require a session"));
                 host.appends.push(args["data"].clone());
-                out.write(json!({"entryId": "snapshot"}).to_string());
+                out.write(json!({"entryId": (host.appends.len() - 1).to_string(), "scoped": true}).to_string());
                 0
             }
             RuntimeActionId::GetSessionBranch => {
                 assert_eq!(args["customTypes"][0], SNAPSHOT_ENTRY);
-                let host = host().lock().unwrap();
-                // The branch serves the last committed append as the newest
-                // entry — exactly what `latest_plugin_entry` reads on the host.
-                let entries: Vec<Value> = host
-                    .appends
-                    .last()
-                    .map(|data| {
-                        json!({
-                            "type": "custom",
-                            "customType": SNAPSHOT_ENTRY,
-                            "data": data,
-                        })
-                    })
-                    .into_iter()
-                    .collect();
-                let mut response = json!({"filtered": true, "entries": entries});
-                if let Some(session) = &host.context_session {
-                    response["sessionId"] = json!(session);
-                }
-                out.write(response.to_string());
+                let entries: Vec<Value> = latest.map(|index| {
+                    json!({"id": entry_id, "type": "custom", "customType": SNAPSHOT_ENTRY, "data": host.appends[index]})
+                }).into_iter().collect();
+                out.write(json!({"filtered": true, "scopedAppend": true, "sessionId": session, "leafId": entry_id, "entries": entries}).to_string());
                 0
             }
             other => panic!("mock host does not implement action {other:?}"),
@@ -1639,8 +1734,8 @@ mod tests {
     }
     }
 
-    fn install_host() {
-        let _ = RUNTIME.set(PluginApi {
+    fn mock_api() -> PluginApi {
+        PluginApi {
             abi_version: rpi_plugin_sdk::RPI_PLUGIN_ABI_VERSION_UNIFIED,
             struct_size: std::mem::size_of::<PluginApi>() as u32,
             runtime_action: host_runtime,
@@ -1669,7 +1764,11 @@ mod tests {
             register_autocomplete_provider: None,
             register_command_completions: None,
             register_argument_suggester: None,
-        });
+        }
+    }
+
+    fn install_host() {
+        *RUNTIMES.lock().unwrap() = vec![mock_api()];
     }
 
     /// Serializes tests that touch the process-global job table.
@@ -1707,7 +1806,9 @@ mod tests {
     }
 
     fn reset() {
-        *table().lock().unwrap() = Table::default();
+        let _gate = APPEND_GATE.lock().unwrap();
+        // Old watcher threads can still be returning from their last poll.
+        table().lock().unwrap().jobs.clear();
         let mut host = host().lock().unwrap();
         *host = MockHost {
             context_session: Some(TEST_SESSION.to_string()),
@@ -2206,6 +2307,7 @@ mod tests {
         )
         .unwrap();
         let my_id = mine["details"]["jobId"].as_u64().unwrap();
+        set_context_session(Some("other-session"));
         let theirs: Value = serde_json::from_str(
             &background_tool(&with_other_session(
                 json!({"command": "sleep 30", "label": "theirs"}),
@@ -2231,6 +2333,7 @@ mod tests {
             "another session closing must not stop this session's job"
         );
 
+        set_context_session(Some(TEST_SESSION));
         let _ = kill_job(my_id, TEST_SESSION);
     }
 
@@ -2285,6 +2388,7 @@ mod tests {
         )
         .unwrap();
         let my_id = mine["details"]["jobId"].as_u64().unwrap();
+        set_context_session(Some("other-session"));
         let theirs: Value = serde_json::from_str(
             &background_tool(&with_other_session(
                 json!({"command": "sleep 20", "label": "theirs"}),
@@ -2320,8 +2424,9 @@ mod tests {
             "my snapshot must not mention another session's job: {mine_text}"
         );
 
-        let _ = kill_job(my_id, TEST_SESSION);
         let _ = kill_job(their_id, "other-session");
+        set_context_session(Some(TEST_SESSION));
+        let _ = kill_job(my_id, TEST_SESSION);
     }
 
     /// A job belongs to the session that started it, and no other.
@@ -2402,6 +2507,70 @@ mod tests {
         case_command_list_reads_the_live_table();
         case_command_verbs_report_malformed_input();
         case_abi_drivers_round_trip_and_reject_bad_params();
+        case_worker_persists_after_reload_and_recovery_conflicts();
+        case_session_switch_between_read_and_append_is_rejected();
+    }
+
+    fn case_worker_persists_after_reload_and_recovery_conflicts() {
+        install_host();
+        reset();
+        let started: Value = serde_json::from_str(
+            &background_tool(&with_session(json!({"command": "sleep 30"}))).unwrap(),
+        )
+        .unwrap();
+        let id = started["details"]["jobId"].as_u64().unwrap();
+        assert_eq!(
+            host().lock().unwrap().appends[0]["jobs"][0]["status"],
+            STATUS_RUNNING
+        );
+
+        host().lock().unwrap().original_expired = true;
+        let mut api = mock_api();
+        api.user_data = std::ptr::without_provenance_mut(2);
+        remember_runtime(api);
+        assert!(live_branch(Some(TEST_SESSION)).is_err());
+        assert_eq!(
+            RUNTIMES.lock().unwrap().len(),
+            1,
+            "retire the stale runtime"
+        );
+
+        api.user_data = std::ptr::without_provenance_mut(1);
+        remember_runtime(api);
+        api.user_data = std::ptr::without_provenance_mut(2);
+        remember_runtime(api); // Newest bridge belongs to another session.
+        host().lock().unwrap().recovery_conflicts = 2;
+        let tree = table().lock().unwrap().jobs[0].tree.clone();
+        assert!(kill_process_tree(tree.as_ref())); // The watcher observes a failed exit.
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let host = host().lock().unwrap();
+            if host.appends.len() > 1 {
+                assert_eq!(host.append_sessions, [TEST_SESSION, TEST_SESSION]);
+                assert_eq!(host.appends[1]["jobs"][0]["id"], id.to_string());
+                assert_eq!(host.appends[1]["jobs"][0]["status"], STATUS_FAILED);
+                assert_eq!(host.recovery_conflicts, 0);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no terminal snapshot after reload"
+            );
+            drop(host);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn case_session_switch_between_read_and_append_is_rejected() {
+        install_host();
+        reset();
+        host().lock().unwrap().switch_on_append = true;
+        assert_eq!(
+            persist_snapshot(TEST_SESSION).unwrap_err(),
+            NO_OWNER_RUNTIME
+        );
+        assert!(host().lock().unwrap().appends.is_empty());
     }
 
     /// Invoke the `/jobs` command face the way a host does: one JSON envelope,
@@ -2462,6 +2631,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        set_context_session(Some("other-session"));
         let theirs: Value = serde_json::from_str(
             &background_tool(&with_other_session(
                 json!({ "command": "sleep 30", "label": "theirs" }),
@@ -2469,6 +2639,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        set_context_session(Some(TEST_SESSION));
         let mine_id = mine["details"]["jobId"].as_u64().unwrap();
         let theirs_id = theirs["details"]["jobId"].as_u64().unwrap();
         let mine_id = mine_id.to_string();
@@ -2498,6 +2669,7 @@ mod tests {
         let allowed = run_command(&format!("kill {mine_id}"));
         assert!(allowed.contains("Stopped job"), "{allowed}");
         // Force the legal cross-owner interleaving that made this test flaky.
+        set_context_session(Some("other-session"));
         persist_snapshot("other-session").unwrap();
         let appends = host().lock().unwrap().appends.clone();
         // Another session's asynchronous writer may append after our kill.
@@ -2523,7 +2695,6 @@ mod tests {
 
         // Same rows, different active context: authorization follows the
         // host-reported identity, not the snapshot.
-        set_context_session(Some("other-session"));
         let refused_mine = run_command(&format!("kill {mine_id}"));
         assert!(
             refused_mine.contains("does not belong to this session"),
