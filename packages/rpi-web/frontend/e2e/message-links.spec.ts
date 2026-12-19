@@ -1308,6 +1308,26 @@ for (const width of [1280, 390])
       expect(box.height).toBeLessThanOrEqual(34);
     }
     expect(await tools.count()).toBeGreaterThanOrEqual(6);
+    // The download action is an anchor so the browser streams the attachment
+    // directly; it must still sit in the same icon strip as the buttons around
+    // it instead of falling back to the global link color and inline box.
+    const download = dialog.locator(
+      ".file-preview-tools a.file-preview-icon[aria-label='下载']",
+    );
+    const fullscreen = dialog.locator(
+      ".file-preview-tools button[aria-label='全屏查看']",
+    );
+    await expect(download).toHaveCount(1);
+    const downloadBox = (await download.boundingBox())!;
+    const fullscreenBox = (await fullscreen.boundingBox())!;
+    expect(downloadBox.width).toBe(fullscreenBox.width);
+    expect(downloadBox.height).toBe(fullscreenBox.height);
+    expect(downloadBox.y).toBeCloseTo(fullscreenBox.y, 0);
+    expect(
+      await download.evaluate((element) => getComputedStyle(element).color),
+    ).toBe(
+      await fullscreen.evaluate((element) => getComputedStyle(element).color),
+    );
     // A fenced block's own copy action is equally compact (icon only).
     const codeCopy = dialog.locator(".file-preview-markdown .markdown-copy");
     await expect(codeCopy).toHaveCount(1);

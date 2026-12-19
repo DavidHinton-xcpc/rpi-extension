@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- *(web)* style the file preview download anchor like the other toolbar icon buttons so it stays centered, muted and hoverable
 - *(web)* use direct attachment URLs for downloads so file downloads work inside the Android WebView
 - *(android)* handle HTTP download responses with DownloadManager instead of treating them as external browser links
 

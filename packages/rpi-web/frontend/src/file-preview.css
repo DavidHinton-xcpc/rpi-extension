@@ -37,7 +37,7 @@
   }
 }
 .message-file-link:focus-visible,
-.file-preview button:focus-visible {
+.file-preview :is(button, a):focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 3px;
 }
@@ -86,7 +86,10 @@
   color: var(--muted);
   font-size: 11px;
 }
-.file-preview button.file-preview-icon {
+/* The download action is an anchor so the browser streams the attachment
+   directly; it shares the icon-strip geometry and muted tone with the
+   buttons around it instead of falling back to the global link color. */
+.file-preview :is(button, a).file-preview-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -98,14 +101,17 @@
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
+  text-decoration: none;
+  cursor: pointer;
 }
 @media (hover: hover) {
-  .file-preview button.file-preview-icon:hover:not(:disabled) {
+  .file-preview :is(button, a).file-preview-icon:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
+    text-decoration: none;
   }
 }
-.file-preview button.file-preview-icon[aria-pressed="true"] {
+.file-preview :is(button, a).file-preview-icon[aria-pressed="true"] {
   background: var(--soft);
   color: var(--text);
 }
