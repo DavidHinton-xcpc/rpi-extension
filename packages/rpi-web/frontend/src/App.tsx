@@ -2030,6 +2030,32 @@ export default function App() {
       return next;
     });
   };
+  const markPreferenceFailure = (
+    kind: "model" | "thinking",
+    session: string,
+    value: string,
+  ) => {
+    const update =
+      kind === "model"
+        ? setModelPreferenceFailures
+        : setThinkingPreferenceFailures;
+    update((previous) => ({ ...previous, [session]: value }));
+  };
+  const clearPreferenceFailure = (
+    kind: "model" | "thinking",
+    session: string,
+  ) => {
+    const clear =
+      kind === "model"
+        ? setModelPreferenceFailures
+        : setThinkingPreferenceFailures;
+    clear((previous) => {
+      if (!(session in previous)) return previous;
+      const next = { ...previous };
+      delete next[session];
+      return next;
+    });
+  };
   // Capture the origin before I/O; successful old-session writes belong to its
   // project even if navigation happens while the command is in flight.
   const onModelSelected: ModelSelected = (model) => {
@@ -2162,6 +2188,71 @@ export default function App() {
       modelId: choice.modelId ?? previous.modelId,
       thinkingLevel: choice.thinkingLevel ?? previous.thinkingLevel,
     });
+  };
+  // New-session defaults are stored per project. They are the intended
+  // starting runtime for an untouched session, including an empty session
+  // reused after its idle host was retired. Applying them reads the live
+  // state first so a repeated entry or a reload never sends redundant writes,
+  // and so a stale failure latch clears once the host state matches.
+  const applyNewSessionDefaults = async (
+    session: string,
+    preference: ModelPreference | null,
+  ) => {
+    if (!session || !preference) return;
+    const hasModel = Boolean(preference.provider && preference.modelId);
+    const thinkingLevel = preference.thinkingLevel ?? "";
+    const hasThinking = Boolean(thinkingLevel);
+    if (!hasModel && !hasThinking) return;
+    try {
+      const state = await api.runtimeState(session);
+      if (hasThinking) {
+        if (state.thinkingLevel === thinkingLevel) {
+          clearPreferenceFailure("thinking", session);
+        } else if (
+          capabilities?.supportedCommands?.includes("set_thinking_level")
+        ) {
+          try {
+            await commandData(session, "set_thinking_level", {
+              level: thinkingLevel,
+            });
+            rememberSessionRuntime(session, {
+              thinkingLevel,
+            });
+            clearPreferenceFailure("thinking", session);
+          } catch {
+            markPreferenceFailure("thinking", session, thinkingLevel);
+          }
+        }
+      }
+      if (hasModel) {
+        const modelMatches =
+          state.provider === preference.provider &&
+          state.modelId === preference.modelId;
+        if (modelMatches) {
+          clearPreferenceFailure("model", session);
+        } else if (capabilities?.supportedCommands?.includes("set_model")) {
+          try {
+            await commandData(session, "set_model", {
+              provider: preference.provider,
+              modelId: preference.modelId,
+            });
+            rememberSessionRuntime(session, {
+              provider: preference.provider,
+              modelId: preference.modelId,
+            });
+            clearPreferenceFailure("model", session);
+          } catch {
+            markPreferenceFailure(
+              "model",
+              session,
+              `${preference.provider}/${preference.modelId}`,
+            );
+          }
+        }
+      }
+    } catch {
+      /* The host may not be ready yet; the next session entry retries. */
+    }
   };
   // Entering a session must present the model/thinking its last round used,
   // not the startup default. A reopened native host (idle retirement, crash)
@@ -3533,9 +3624,17 @@ export default function App() {
         const created = existing
           ? { sessionId: existing.sessionId, status: existing.status }
           : await api.createSession(targetProject || undefined);
+        // A reused untouched chat can outlive its idle native host; the host
+        // must exist before setters can run. New sessions are already live.
+        if (existing && existing.status !== "ready") {
+          try {
+            await api.openSession(created.sessionId);
+          } catch {
+            // Fall through: commandData can still reopen a known session.
+          }
+        }
         // Settle the preference before publishing the session or its composer.
         // A failure must not discard the newly-created, reachable session.
-        // Re-applying a saved preference to a reused empty chat is best effort.
         if (preference) {
           const { thinkingLevel, ...model } = preference;
           const hasModel = Boolean(preference.provider && preference.modelId);
@@ -3547,11 +3646,13 @@ export default function App() {
               rememberSessionRuntime(created.sessionId, {
                 thinkingLevel,
               });
+              clearPreferenceFailure("thinking", created.sessionId);
             } catch {
-              setThinkingPreferenceFailures((previous) => ({
-                ...previous,
-                [created.sessionId]: thinkingLevel,
-              }));
+              markPreferenceFailure(
+                "thinking",
+                created.sessionId,
+                thinkingLevel,
+              );
             }
           }
           if (hasModel) {
@@ -3561,11 +3662,13 @@ export default function App() {
                 provider: model.provider,
                 modelId: model.modelId,
               });
+              clearPreferenceFailure("model", created.sessionId);
             } catch {
-              setModelPreferenceFailures((previous) => ({
-                ...previous,
-                [created.sessionId]: `${preference.provider}/${preference.modelId}`,
-              }));
+              markPreferenceFailure(
+                "model",
+                created.sessionId,
+                `${preference.provider}/${preference.modelId}`,
+              );
             }
           }
         }
@@ -4655,6 +4758,17 @@ export default function App() {
       // defaults, and prompts sent before the repair would run on them.
       try {
         await restoreSessionRuntime(sessionId, rememberedRuntime);
+        // An untouched session is a new session even when it was reused from
+        // the list: its project default is the intended runtime.
+        const knownEntry = sessionListValue.current?.find(
+          (entry) => entry.sessionId === sessionId,
+        );
+        if (knownEntry && !hasUserTurn(knownEntry)) {
+          await applyNewSessionDefaults(
+            sessionId,
+            readModelPreference(knownEntry.projectId ?? projectRef.current),
+          );
+        }
       } finally {
         if (isCurrent()) setRuntimeRestorePending(false);
       }

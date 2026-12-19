@@ -696,6 +696,12 @@ const REPLAY_SAFE_COMMANDS = new Set([
   "get_resource_state",
   "get_durable_state",
   "get_durable_runs",
+  // Setters: re-applying them to a freshly opened host is idempotent. A
+  // retired host answers 404 before applying anything, so a retry after
+  // reopen is the only chance a newly created/reused session gets its
+  // defaults. They do not append transcript entries.
+  "set_model",
+  "set_thinking_level",
 ]);
 
 /** A 404 from `/commands` means the registry entry has no live native host. */

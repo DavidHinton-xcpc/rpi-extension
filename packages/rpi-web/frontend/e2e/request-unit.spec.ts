@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { api, sendCommand } from "../src/api";
+import { api, commandData, sendCommand } from "../src/api";
 
 test("canceling a JSON request after response headers aborts the body", async () => {
   const originalFetch = globalThis.fetch;
@@ -125,6 +125,57 @@ test("invalid JSON is a response error and 204 is a successful empty response", 
     );
     await expect(api.deleteSession("fixture")).resolves.toBeUndefined();
     expect(methods).toEqual([undefined, "DELETE"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("default runtime setters retry once after reopening a retired host", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ method?: string; path: string; body: unknown }> = [];
+  let live = false;
+  globalThis.fetch = async (input, init) => {
+    const path = new URL(String(input), "https://fixture.invalid").pathname;
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    calls.push({ method: init?.method, path, body });
+    if (path === "/api/v1/sessions/reaped/commands") {
+      if (!live)
+        return new Response(JSON.stringify({ error: "session not found" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      return Response.json({
+        type: "response",
+        command: body.type,
+        success: true,
+        data: {},
+      });
+    }
+    if (path === "/api/v1/sessions/reaped/open" && init?.method === "POST") {
+      live = true;
+      return Response.json({ sessionId: "reaped", status: "ready" });
+    }
+    return new Response(null, { status: 500 });
+  };
+  try {
+    await expect(
+      commandData("reaped", "set_model", { modelId: "m", provider: "p" }),
+    ).resolves.toEqual({});
+    expect(calls.map((call) => call.path)).toEqual([
+      "/api/v1/sessions/reaped/commands",
+      "/api/v1/sessions/reaped/open",
+      "/api/v1/sessions/reaped/commands",
+    ]);
+    live = false;
+    calls.length = 0;
+    await expect(
+      commandData("reaped", "set_thinking_level", { level: "high" }),
+    ).resolves.toEqual({});
+    expect(calls.map((call) => call.path)).toEqual([
+      "/api/v1/sessions/reaped/commands",
+      "/api/v1/sessions/reaped/open",
+      "/api/v1/sessions/reaped/commands",
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
   }

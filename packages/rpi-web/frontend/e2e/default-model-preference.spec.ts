@@ -40,13 +40,16 @@ class Host {
   failThinking = false;
   holdNext: ReturnType<typeof gate> | null = null;
   streams: ReturnType<typeof gate>[] = [];
+  live = new Set<string>(["old", "other"]);
+  empty = new Set<string>();
+  /** Fail the first setter on a retired host so the retry path is required. */
   constructor(readonly page: Page) {}
   summary(sessionId: string) {
     return {
       sessionId,
       projectId: this.projects[sessionId],
-      title: `Session ${sessionId}`,
-      status: "ready",
+      title: this.empty.has(sessionId) ? null : `Session ${sessionId}`,
+      status: this.live.has(sessionId) ? "ready" : "offline",
       // Inside the default 15-day auto-archive window; a tiny epoch would
       // make the boot sweep archive this fixture before the test runs.
       createdAt: 1_800_000_000_000,
@@ -120,15 +123,22 @@ class Host {
             type: "create",
             body: req.postDataJSON(),
           });
+          this.live.add(id);
           return json({ sessionId: id, status: "ready" });
         }
       }
+      const preview = path.match(/^\/sessions\/([^/]+)\/preview$/);
+      if (preview && this.states[preview[1]])
+        return json({ sessionId: preview[1], messages: [], hasMore: false });
       const match = path.match(
         /^\/sessions\/([^/]+)\/(open|snapshot|events|commands|run-timings\/query)$/,
       );
       if (match && this.states[match[1]]) {
         const [, session, endpoint] = match;
-        if (endpoint === "open") return json(this.summary(session));
+        if (endpoint === "open") {
+          this.live.add(session);
+          return json(this.summary(session));
+        }
         if (endpoint === "snapshot")
           return json({
             sessionId: session,
@@ -156,6 +166,12 @@ class Host {
         const body = req.postDataJSON() as Json;
         const type = String(body.type);
         this.calls.push({ session, type, body });
+        if (!this.live.has(session)) {
+          return route.fulfill({
+            status: 404,
+            json: { error: "session not found" },
+          });
+        }
         if (type === "set_model" || type === "set_thinking_level") {
           const fail =
             type === "set_model" ? this.failModel : this.failThinking;
@@ -233,6 +249,20 @@ const test = base.extend<{ host: Host }>({
     { auto: true },
   ],
 });
+async function readyEmpty(page: Page) {
+  await expect(page.locator(".toolbar .breadcrumb h1")).toHaveText(
+    "New session",
+  );
+  await expect(
+    page.getByRole("textbox", {
+      name: "Send a prompt, or type / for commands…",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Choose model", exact: true }),
+  ).toBeEnabled();
+}
 async function ready(page: Page, id = "old") {
   await expect(page.locator(".toolbar .breadcrumb h1")).toHaveText(
     `Session ${id}`,
@@ -467,4 +497,105 @@ test("failed thinking defaults offer the same one-action repair and keep the mod
     modelId: "special",
   });
   expect(JSON.parse((await stored(page))[0][1]).thinkingLevel).toBeUndefined();
+});
+
+test("a reused empty session whose host was retired applies defaults after opening it", async ({
+  page,
+  host,
+}) => {
+  // The untouched chat is all that remains after the idle reaper closed its
+  // native host. Its record is listed at boot, then selected by "New session".
+  host.states.empty = {
+    provider: "native",
+    modelId: "default",
+    thinkingLevel: "off",
+  };
+  host.projects.empty = "p1";
+  host.empty.add("empty");
+  host.live.clear();
+  await start(page);
+  await runtime(page);
+  await chooseMenuOption(page, "Default model", {
+    label: "Chosen model (chosen)",
+  });
+  await chooseMenuOption(page, "Default thinking level", { label: "high" });
+  await expect.poll(async () => (await stored(page)).length).toBe(1);
+  await newSession(page);
+  await readyEmpty(page);
+  expect(host.states.empty).toMatchObject({
+    provider: "chosen",
+    modelId: "special",
+    thinkingLevel: "high",
+  });
+  expect(host.writes("empty").map((call) => call.type)).toEqual([
+    "set_thinking_level",
+    "set_model",
+  ]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("opening an untouched empty session from the list applies project defaults once", async ({
+  page,
+  host,
+}) => {
+  host.states.empty = {
+    provider: "native",
+    modelId: "default",
+    thinkingLevel: "off",
+  };
+  host.projects.empty = "p1";
+  host.empty.add("empty");
+  host.live.clear();
+  await page.goto("/?session=empty");
+  await readyEmpty(page);
+  await runtime(page);
+  await chooseMenuOption(page, "Default model", {
+    label: "Chosen model (chosen)",
+  });
+  await chooseMenuOption(page, "Default thinking level", { label: "high" });
+  await expect.poll(async () => (await stored(page)).length).toBe(1);
+  await page.reload();
+  await readyEmpty(page);
+  expect(host.states.empty).toMatchObject({
+    provider: "chosen",
+    modelId: "special",
+    thinkingLevel: "high",
+  });
+  expect(host.writes("empty").map((call) => call.type)).toEqual([
+    "set_thinking_level",
+    "set_model",
+  ]);
+});
+
+test("a failed default on a reused empty session clears after a successful retry", async ({
+  page,
+  host,
+}) => {
+  host.states.empty = {
+    provider: "native",
+    modelId: "default",
+    thinkingLevel: "off",
+  };
+  host.projects.empty = "p1";
+  host.empty.add("empty");
+  host.live.clear();
+  await start(page);
+  await runtime(page);
+  await chooseMenuOption(page, "Default model", {
+    label: "Chosen model (chosen)",
+  });
+  await chooseMenuOption(page, "Default thinking level", { label: "high" });
+  await expect.poll(async () => (await stored(page)).length).toBe(1);
+  host.failModel = true;
+  await newSession(page);
+  await readyEmpty(page);
+  await expect.poll(() => host.states.empty.modelId).toBe("special");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  // One transient failure is overwritten by the successful hydration retry,
+  // never leaving a stale "remembered model" banner behind.
+  expect(
+    host.calls.filter(
+      (call) => call.session === "empty" && call.type === "set_model",
+    ),
+  ).toHaveLength(2);
 });
