@@ -1904,7 +1904,9 @@ impl ViewState {
         if let Some(id) = id {
             message["entryId"] = json!(id);
         }
-        if self.history_starts.is_empty() {
+        // Native history shows the summary at settlement. A pre-run
+        // compaction can otherwise scroll the prompt away mid-reply.
+        if self.history_starts.is_empty() && message["role"] != "compactionSummary" {
             match self
                 .resource_echo
                 .as_mut()
@@ -2036,8 +2038,11 @@ impl ViewState {
                     screen.retire_notices();
                 }
                 let expanded = matches!(self.resource_echo.take(), Some(ResourceEcho::Displayed));
+                let has_summary = self.messages[start..]
+                    .iter()
+                    .any(|message| message["role"] == "compactionSummary");
                 if self.history_starts.is_empty() {
-                    if expanded {
+                    if expanded || has_summary {
                         self.repaint(screen);
                     } else {
                         screen.settle_tools(&self.messages[start..]);
@@ -2048,8 +2053,8 @@ impl ViewState {
                 screen.pending_queue(&Value::Null);
                 if let Some(error) = error {
                     screen.notice(error);
-                } else if event["outcome"] == "compacted" {
-                    screen.notice("Conversation compacted");
+                } else if event["outcome"] == "compacted" && !has_summary {
+                    screen.notice("Conversation compacted.");
                 }
                 self.update_lifecycle(event);
             }

@@ -1504,7 +1504,15 @@ impl Screen {
                 } else {
                     details.to_string()
                 };
-                self.history_note(&format!("{role}: {body}"));
+                let note = match role {
+                    "compactionSummary" => match details["tokensBefore"].as_i64() {
+                        Some(tokens) => format!("Compacted {tokens} tokens: {body}"),
+                        None => format!("Compaction summary: {body}"),
+                    },
+                    "branchSummary" => format!("Branch summary: {body}"),
+                    _ => format!("{role}: {body}"),
+                };
+                self.history_note(&note);
             }
             _ => return,
         }

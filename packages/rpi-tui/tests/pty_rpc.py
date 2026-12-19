@@ -550,11 +550,41 @@ def verify_compaction(host, tui, root, env, server):
             focus = "Retain native fixture progress"
             first_call = len(server.compaction_requests)
             terminal.send(f"/compact {focus}\r".encode())
-            terminal.wait_for(b"Conversation compacted", timeout=45)
+            terminal.wait_screen("ℹ Compacted 15 tokens: ## Goal", timeout=45)
+            terminal.wait_screen("     Summarize the native fixture conversation.")
+            assert b"compactionSummary" not in terminal.output
+            assert b"Conversation compacted" not in terminal.output
             # A split turn also triggers a distinct prefix summary without the
             # custom focus. Check the requests from this compaction operation.
             assert any(focus in str(message["content"])
                        for request in server.compaction_requests[first_call:] for message in request)
+            terminal.quit()
+
+        # Leave 14 tokens free so the first 15-token reply triggers automatic
+        # compaction before the second reply. Pause the model after the cut.
+        settings["compaction"]["reserveTokens"] = 32768 - 14
+        path.write_text(json.dumps(settings))
+        with Terminal(command, root / "project", env) as terminal:
+            terminal.wait_screen("(fixture) parity-model")
+            offset = submit_running_prompt(terminal, server, b"tree fixture compaction first\r")
+            terminal.wait_settled(offset=offset)
+            server.prompt_reply_release.clear()
+            try:
+                requests = len(server.tree_requests)
+                terminal.send(b"tree fixture compaction second\r")
+                deadline = time.monotonic() + 30
+                while len(server.tree_requests) == requests and time.monotonic() < deadline:
+                    terminal.receive(.1)
+                assert len(server.tree_requests) > requests
+                assert "## Goal" in str(server.tree_requests[-1])
+                terminal.send(b"pending draft")
+                terminal.wait_screen("pending draft")
+                assert b"## Goal" not in terminal.output
+            finally:
+                server.prompt_reply_release.set()
+            terminal.wait_screen("Native branch response tree fixture compaction second",
+                                 after="tokens: ## Goal")
+            terminal.send(b"\x15")
             terminal.quit()
     finally:
         path.write_bytes(original)
