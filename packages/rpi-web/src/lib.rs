@@ -10,7 +10,6 @@ mod file_links;
 mod plugin;
 mod server;
 mod startup;
-mod updates;
 mod web_docs;
 mod web_file;
 

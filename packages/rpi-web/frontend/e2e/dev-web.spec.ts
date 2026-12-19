@@ -21090,6 +21090,16 @@ test("settings hide a footer readout without touching the values or the details 
   // The readout toggles fold behind their section row until opened.
   const summary = settings.locator(".footer-metric-summary");
   await expect(summary).toBeVisible();
+  // Only one disclosure chevron (on the right): the global summary:before
+  // marker would add a second, left-hand chevron and mis-align the row.
+  await expect
+    .poll(() =>
+      summary.evaluate((node) => ({
+        before: getComputedStyle(node, "::before").content,
+        after: getComputedStyle(node, "::after").content,
+      })),
+    )
+    .toEqual({ before: "none", after: '"›"' });
   await expect(
     settings.getByRole("checkbox", { name: "Cache hit", exact: true }),
   ).toHaveCount(0);

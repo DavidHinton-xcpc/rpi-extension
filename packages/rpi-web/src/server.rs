@@ -97,8 +97,7 @@ pub(crate) async fn run_until(
         }
     };
     let socket = config.local_host_socket.clone();
-    let update_routes = crate::updates::routes(Arc::new(config.clone()));
-    let frontend = frontend(Some(config.clone())).merge(update_routes);
+    let frontend = frontend(Some(config.clone()));
     let http = rpi_httpcore::AppConfig {
         service_name: "rpi-web",
         service_version: Some(env!("CARGO_PKG_VERSION")),

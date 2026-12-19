@@ -729,14 +729,6 @@ Environment variables are read at startup; restart the service after changing th
 - After restart, saved sessions may appear offline; select a session to reopen it. Browser refreshes restore conversations from the host.
 - Before upgrading, let active tasks finish, back up these data locations, and stop Web. Replace the executable and complete matching `assets/` directory, retain the same projects, registry, session directories, and service user, then restart and check `--version`.
 
-Web Settings uses the last update inventory for up to 30 minutes. **Check now**
-requests a fresh inventory. Checks waiting on a refresh for the same proxy
-setting can share its result. A check after a proxy change uses the new
-setting. When refresh is unavailable, Settings shows the last known
-inventory with the refresh error. The CLI refresh has a two-minute deadline.
-The local support probe and cached-inventory command each have a ten-second
-deadline. When the support probe fails, Web retries it on the next check.
-
 ## Troubleshooting
 
 | Symptom | What to check |
