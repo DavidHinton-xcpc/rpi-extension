@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ use crate::session::Session;
 use crate::session::HISTORY_PAGE_SIZE;
 use crate::session_export::Export;
 use crate::session_menu::SessionMenu;
+use crate::suggestion;
 use crate::tree::Tree;
 use crate::ui::{Draft, HistoryStep, Input, Screen, Shortcut};
 use crate::{Open, Options};
@@ -68,6 +70,7 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
         let mut projection = rpi_extcore::message::LiveMessageProjection::default();
         let mut commands = JoinSet::new();
         let mut state = ViewState::default();
+        state.suggest_bin = options.native.clone();
         let result = tokio::select! {
             result = run_session(&session, &mut screen, &mut commands, &mut state, None, initial, async || {
                 match events.recv().await? {
@@ -89,6 +92,7 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
             .await;
         return result.and(cleanup);
     }
+    let suggest_bin = options.native.clone();
     let config = BackendConfig {
         project: options.project_dir()?,
         rpi_bin: options.native,
@@ -134,7 +138,7 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
     }
     .map_err(|error| error.to_string())?;
     let result = tokio::select! {
-        result = run_local(service.clone(), &mut screen, options.open, options.launcher_session.as_deref(), mode, initial) => result,
+        result = run_local(service.clone(), &mut screen, options.open, options.launcher_session.as_deref(), mode, initial, suggest_bin) => result,
         _ = &mut stop => Ok(None),
     };
     drop(screen);
@@ -212,6 +216,7 @@ async fn run_local(
     launcher: Option<&str>,
     mode: SessionMode,
     mut initial: VecDeque<Value>,
+    suggest_bin: std::path::PathBuf,
 ) -> Result<Option<(String, SessionMode)>, String> {
     let Some(mut id) = open_session(&service, screen, open, launcher).await? else {
         return Ok(None);
@@ -219,6 +224,7 @@ async fn run_local(
     let mut notice = None;
     let mut state = ViewState {
         mode,
+        suggest_bin,
         ..Default::default()
     };
     loop {
@@ -297,6 +303,9 @@ async fn run_local(
                 false
             }
         };
+        if switched {
+            screen.set_ghost_suggestion(None);
+        }
         state.reset_after_switch(switched.then_some(&action));
     }
 }
@@ -1182,12 +1191,21 @@ struct ViewState {
     queue_visible: bool,
     paged_reclaim: bool,
     last_recovered_batch: Option<String>,
+    /// Monotonic id so an in-flight suggestion is dropped after a new prompt
+    /// or session switch.
+    suggest_generation: Arc<AtomicU64>,
+    /// Native `rpi` executable used for the suggestion child (from `--rpi`).
+    suggest_bin: std::path::PathBuf,
 }
 
 impl ViewState {
     fn reset_after_switch(&mut self, switched_to: Option<&SessionAction>) {
+        let generation = self.suggest_generation.clone();
+        generation.fetch_add(1, Ordering::SeqCst);
         let mut next = Self {
             mode: self.mode,
+            suggest_generation: generation,
+            suggest_bin: self.suggest_bin.clone(),
             ..Default::default()
         };
         // Released drafts belong to the editor. /new keeps the whole draft
@@ -1199,6 +1217,27 @@ impl ViewState {
             next.last_recovered_batch = self.last_recovered_batch.take();
         }
         *self = next;
+    }
+
+    fn invalidate_suggestions(&self) {
+        self.suggest_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn schedule_suggestion(&self, screen: &Screen) {
+        let expected = self
+            .suggest_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        let messages: Vec<Value> = self.messages.iter().rev().take(20).rev().cloned().collect();
+        suggestion::request_suggestion(
+            screen.ghost_handle(),
+            self.suggest_generation.clone(),
+            expected,
+            messages,
+            &self.model,
+            &self.cwd,
+            &self.suggest_bin,
+        );
     }
 
     async fn configure_extension_ui(&mut self, session: &Session, screen: &Screen) {
@@ -1738,6 +1777,10 @@ impl ViewState {
         screen: &mut Screen,
         event: &Value,
     ) -> Result<(), String> {
+        if event["type"] == "agent_start" {
+            self.invalidate_suggestions();
+            screen.set_ghost_suggestion(None);
+        }
         if self.queue_visible
             && ((event["type"] == "session_entry_committed" && event["messageRole"] == "user")
                 || (event["type"] == "message_end" && event["message"]["role"] == "user"))
@@ -1850,6 +1893,9 @@ impl ViewState {
                 }
                 if self.update_model(session).await.is_ok() {
                     self.render_status(screen);
+                }
+                if event["error"].is_null() && event["aborted"] != true {
+                    self.schedule_suggestion(screen);
                 }
             }
         }
@@ -2204,6 +2250,10 @@ impl ViewState {
         input: Input,
         commands: &mut JoinSet<(String, Result<Value, String>)>,
     ) -> Result<bool, String> {
+        if matches!(&input, Input::Submit { .. }) {
+            self.invalidate_suggestions();
+            screen.set_ghost_suggestion(None);
+        }
         if let Input::Shortcut(shortcut) = input {
             match shortcut {
                 Shortcut::CompleteCommand if self.sessions.is_some() => {

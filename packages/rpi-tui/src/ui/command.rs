@@ -106,7 +106,12 @@ impl Screen {
         };
         self.terminal.update_components(|| {
             previous.editor.focus(false);
-            self.editor_slot.replace_children(vec![self.editor.clone()]);
+            self.editor_slot
+                .replace_children(vec![super::Screen::editor_view(
+                    self.editor.clone(),
+                    self.ghost.clone(),
+                    self.editor_padding,
+                )]);
             self.terminal.set_focus(Some(self.editor.clone()));
             self.editor.set_focused(true);
         });

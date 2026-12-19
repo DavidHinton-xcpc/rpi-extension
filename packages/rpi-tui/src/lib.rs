@@ -18,6 +18,7 @@ mod resource_browser;
 mod session;
 mod session_export;
 mod session_menu;
+mod suggestion;
 mod tree;
 mod ui;
 

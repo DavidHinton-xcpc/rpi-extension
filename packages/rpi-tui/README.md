@@ -359,6 +359,44 @@ Continuing from an older entry creates a new branch. `/reload` asks a supporting
 reload extensions, skills, prompts and settings in place. Frozen named Host
 profiles and exact resource selections require a host-side restart or rebind.
 
+## Prompt suggestions
+
+After a run settles, the frontend may ask a configurable model for a short next
+prompt suggestion. The first suggestion is rendered dim as a ghost placeholder
+while the editor is empty; press **Tab** to accept it into the editor, or keep
+typing to ignore it. It never overwrites a draft.
+
+Configuration is read from the agent home and project config files, then the
+environment (later wins):
+
+- `$RPI_CODING_AGENT_DIR/prompt-suggest.json` (default `~/.rpi/agent/prompt-suggest.json`)
+- `<cwd>/.rpi/prompt-suggest.json`
+- `RPI_PROMPT_SUGGEST=1|0`, `RPI_PROMPT_SUGGEST_MODEL=provider/model`,
+  `RPI_PROMPT_SUGGEST_CONTEXT`,
+  `RPI_PROMPT_SUGGEST_LANGUAGE`, `RPI_PROMPT_SUGGEST_THINKING`,
+  `RPI_PROMPT_SUGGEST_BASE_URL`, `RPI_PROMPT_SUGGEST_TIMEOUT`,
+  `RPI_PROMPT_SUGGEST_RPI_BIN`, `RPI_PROMPT_SUGGEST_EXTRA_ARGS`
+
+```json
+{
+  "enabled": true,
+  "contextMessages": 8,
+  "language": "auto",
+  "model": {
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5",
+    "thinking": "low",
+    "timeoutSeconds": 30
+  }
+}
+```
+
+The suggestion model is called through a headless
+`rpi -p --no-session --no-extensions --no-tools --no-context-files` child; any
+custom provider/model known to `rpi` (`models.json`) can be used. Without a
+configured model the current session provider/model is used. Set
+`"enabled": false` or `RPI_PROMPT_SUGGEST=0` to turn it off.
+
 ## Connection capabilities
 
 | Connection | Session control | Native editing and resources |

@@ -150,6 +150,98 @@ impl Component for ResumeFilter {
     }
 }
 
+struct GhostEditor {
+    editor: Arc<Editor>,
+    ghost: Arc<Mutex<Option<String>>>,
+    padding_x: usize,
+}
+
+impl Component for GhostEditor {
+    fn render(&self, width: usize) -> Vec<String> {
+        let mut lines = self.editor.render(width);
+        let ghost = self.ghost.lock().ok().and_then(|guard| guard.clone());
+        let Some(raw) = ghost else {
+            return lines;
+        };
+        if raw.is_empty() || !self.editor.get_expanded_text().is_empty() {
+            return lines;
+        }
+        let Some(line) = lines.get_mut(1) else {
+            return lines;
+        };
+        let max_width = width.saturating_sub(self.padding_x + 2);
+        let mut text = format!("{raw}  (Tab)");
+        while rpi_tui::visible_width(&text) > max_width && !text.is_empty() {
+            text.pop();
+        }
+        if text.is_empty() {
+            return lines;
+        }
+        let marker = rpi_tui::CURSOR_MARKER;
+        let insert_at = line
+            .find(marker)
+            .map(|pos| pos + marker.len())
+            .unwrap_or_else(|| {
+                let prefix_spaces = line.chars().take_while(|ch| *ch == ' ').count();
+                let offset_chars = self.padding_x.min(prefix_spaces);
+                line.char_indices()
+                    .nth(offset_chars)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(line.len())
+            });
+        let (before, after) = line.split_at(insert_at);
+        let ghost_width = rpi_tui::visible_width(&text);
+        let trailing = after.chars().rev().take_while(|ch| *ch == ' ').count();
+        let trim = ghost_width.min(trailing);
+        let styled = format!("\x1b[2m{text}\x1b[22m");
+        *line = format!("{before}{styled}{}", &after[..after.len() - trim]);
+        lines
+    }
+
+    fn invalidate(&self) {
+        self.editor.invalidate();
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct GhostHandle {
+    ghost: Arc<Mutex<Option<String>>>,
+    terminal: Arc<TuiAltScreen>,
+    editor: Arc<Editor>,
+}
+
+impl GhostHandle {
+    pub(crate) fn set(&self, text: Option<String>) {
+        // Never install a ghost over an existing draft: if the user is already
+        // typing, the late suggestion is simply dropped.
+        if text.is_some() && !self.editor.get_expanded_text().is_empty() {
+            return;
+        }
+        let next = text
+            .map(|value| safe_text(&value))
+            .filter(|value| !value.trim().is_empty());
+        let changed = {
+            let mut ghost = self
+                .ghost
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if *ghost == next {
+                false
+            } else {
+                *ghost = next;
+                true
+            }
+        };
+        if changed {
+            self.terminal.request_render(false);
+        }
+    }
+}
+
 pub struct Screen {
     fullscreen: bool,
     active_theme: Mutex<file_theme::Active>,
@@ -167,6 +259,7 @@ pub struct Screen {
     session_layout: Arc<rpi_tui::HStack>,
     side: Mutex<side::Side>,
     editor: Arc<Editor>,
+    ghost: Arc<Mutex<Option<String>>>,
     bindings: Arc<Keybindings>,
     prompt_recall: Mutex<PromptRecall>,
     login_args: Mutex<Option<Editor>>,
@@ -419,6 +512,7 @@ impl Screen {
     fn make_editor(
         bindings: &Arc<Keybindings>,
         editor_padding: usize,
+        ghost: Arc<Mutex<Option<String>>>,
     ) -> (Arc<Editor>, mpsc::Receiver<String>) {
         let editor = Arc::new(Editor::new(
             EditorOptions {
@@ -429,6 +523,7 @@ impl Screen {
             bindings.clone(),
         ));
         let weak_editor = Arc::downgrade(&editor);
+        let weak_ghost = Arc::downgrade(&ghost);
         editor.on_change(Arc::new(move |text| {
             if let Some(editor) = weak_editor.upgrade() {
                 editor.set_border_color(
@@ -437,12 +532,56 @@ impl Screen {
                         .then(|| rpi_tui::theme().colors.bash_mode),
                 );
             }
+            if !text.is_empty() {
+                if let Some(ghost) = weak_ghost.upgrade() {
+                    if let Ok(mut ghost) = ghost.lock() {
+                        *ghost = None;
+                    }
+                }
+            }
         }));
         let (submit, submissions) = mpsc::channel();
         editor.on_submit(Arc::new(move |text| {
             let _ = submit.send(text.to_owned());
         }));
         (editor, submissions)
+    }
+
+    fn editor_view(
+        editor: Arc<Editor>,
+        ghost: Arc<Mutex<Option<String>>>,
+        padding_x: usize,
+    ) -> Arc<dyn Component> {
+        Arc::new(GhostEditor {
+            editor,
+            ghost,
+            padding_x,
+        })
+    }
+
+    pub(crate) fn set_ghost_suggestion(&self, text: Option<String>) {
+        self.ghost_handle().set(text);
+    }
+
+    pub(crate) fn ghost_handle(&self) -> GhostHandle {
+        GhostHandle {
+            ghost: self.ghost.clone(),
+            terminal: self.terminal.clone(),
+            editor: self.editor.clone(),
+        }
+    }
+
+    fn accept_ghost_suggestion(&self) -> bool {
+        if !self.editor.get_expanded_text().is_empty() {
+            return false;
+        }
+        let Some(text) = self.ghost.lock().ok().and_then(|guard| guard.clone()) else {
+            return false;
+        };
+        set_editor_text_at_end(&self.editor, &text);
+        self.set_ghost_suggestion(None);
+        self.clear_completion();
+        true
     }
 
     pub(crate) fn theme_choices(&self) -> &[ThemeChoice] {
@@ -457,10 +596,15 @@ impl Screen {
         prefs.quiet_startup &= !self.verbose;
         let padding = prefs.editor_padding.min(16);
         if padding != self.editor_padding {
-            let (editor, submissions) = Self::make_editor(&self.bindings, padding);
+            let (editor, submissions) =
+                Self::make_editor(&self.bindings, padding, self.ghost.clone());
             self.editor.set_focused(false);
             editor.set_focused(true);
-            self.editor_slot.replace_children(vec![editor.clone()]);
+            self.editor_slot.replace_children(vec![Self::editor_view(
+                editor.clone(),
+                self.ghost.clone(),
+                padding,
+            )]);
             self.terminal.set_focus(Some(editor.clone()));
             self.editor = editor;
             self.editor_padding = padding;
@@ -509,9 +653,14 @@ impl Screen {
             .map(|value| value.editor_padding.min(16))
             .unwrap_or_default();
         let bindings = Arc::new(keybindings::load());
-        let (editor, submissions) = Self::make_editor(&bindings, editor_padding);
+        let ghost: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let (editor, submissions) = Self::make_editor(&bindings, editor_padding, ghost.clone());
         let editor_slot = Arc::new(Container::new());
-        editor_slot.add_child(editor.clone());
+        editor_slot.add_child(Self::editor_view(
+            editor.clone(),
+            ghost.clone(),
+            editor_padding,
+        ));
         let attachment_status = Arc::new(Container::new());
         let header = Arc::new(Container::new());
         let setup = Arc::new(Container::new());
@@ -606,6 +755,7 @@ impl Screen {
             session_layout: side.workspace.clone(),
             side: Mutex::new(side),
             editor,
+            ghost,
             bindings,
             prompt_recall: Mutex::default(),
             login_args: Mutex::default(),
@@ -988,6 +1138,7 @@ impl Screen {
     }
 
     pub(crate) fn apply_editor_edit(&self, mode: &str, text: &str) -> Option<String> {
+        self.set_ghost_suggestion(None);
         let text = safe_text(text);
         let text = match mode {
             "append" => {
@@ -1006,6 +1157,7 @@ impl Screen {
     }
 
     pub(crate) fn take_editor_text(&self) -> String {
+        self.set_ghost_suggestion(None);
         let text = self.editor.get_expanded_text();
         self.editor.clear();
         self.terminal.request_render(false);
@@ -2254,6 +2406,14 @@ impl Screen {
                 let question = self.question.lock().expect("question editor");
                 if question.is_none() {
                     if !picker
+                        && key.code == KeyCode::Tab
+                        && key.modifiers.is_empty()
+                        && self.accept_ghost_suggestion()
+                    {
+                        self.terminal.request_render(false);
+                        return Ok(None);
+                    }
+                    if !picker
                         && !replay
                         && !self.search.is_active()
                         && self.completion.needs_lookup(&key, &self.editor)
@@ -2708,5 +2868,35 @@ mod editor_tests {
         editor.set_text("first\n甲乙 xyz");
         editor.set_cursor(1, 3);
         assert_eq!(editor_draft(&editor), ("first\n甲乙 xyz".into(), 9));
+    }
+    #[test]
+    fn ghost_editor_renders_dim_suggestion_only_when_empty() {
+        let editor = Arc::new(Editor::simple());
+        editor.set_focused(true);
+        let ghost = Arc::new(Mutex::new(Some("Run the tests".to_string())));
+        let view = GhostEditor {
+            editor: editor.clone(),
+            ghost: ghost.clone(),
+            padding_x: 1,
+        };
+        let rendered = view.render(40).join("\n");
+        assert!(rendered.contains("Run the tests"), "{rendered:?}");
+        assert!(
+            rendered.contains("\x1b[2m"),
+            "ghost must be dim: {rendered:?}"
+        );
+        for line in view.render(40) {
+            assert!(
+                rpi_tui::visible_width(&line) <= 40,
+                "line wider than width: {line:?}"
+            );
+        }
+        editor.set_text("typed");
+        let rendered = view.render(40).join("\n");
+        assert!(!rendered.contains("Run the tests"));
+        editor.set_text("");
+        *ghost.lock().unwrap() = None;
+        let rendered = view.render(40).join("\n");
+        assert!(!rendered.contains("Run the tests"));
     }
 }
