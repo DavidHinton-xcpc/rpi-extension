@@ -23,6 +23,20 @@ permissions:
   contents: read
 
 jobs:
+  acp-msrv:
+    name: ACP on the minimum supported Rust version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check all ACP targets on the workspace Rust version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')
+          rustup toolchain install "$version" --profile minimal
+          cargo +"$version" check --locked -p rpi-acp --all-targets
+
   mcp:
     name: MCP (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
