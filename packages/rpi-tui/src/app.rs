@@ -2086,11 +2086,13 @@ impl ViewState {
                     }
                 }
                 let expanded = matches!(self.resource_echo.take(), Some(ResourceEcho::Displayed));
-                let has_summary = self.messages[start..]
-                    .iter()
-                    .any(|message| message["role"] == "compactionSummary");
-                if self.history_starts.is_empty() {
-                    if expanded || has_summary {
+                let on_latest = self.history_starts.is_empty();
+                let show_summary = on_latest
+                    && self.messages[start..]
+                        .iter()
+                        .any(|message| message["role"] == "compactionSummary");
+                if on_latest {
+                    if expanded || show_summary {
                         self.repaint(screen);
                     } else {
                         screen.settle_tools(&self.messages[start..]);
@@ -2101,7 +2103,7 @@ impl ViewState {
                 screen.pending_queue(&Value::Null);
                 if let Some(error) = error {
                     screen.notice(error);
-                } else if event["outcome"] == "compacted" && !has_summary {
+                } else if event["outcome"] == "compacted" && !show_summary {
                     screen.notice("Conversation compacted.");
                 }
                 self.update_lifecycle(event);

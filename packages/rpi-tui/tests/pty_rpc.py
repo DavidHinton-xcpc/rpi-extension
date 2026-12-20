@@ -560,6 +560,23 @@ def verify_compaction(host, tui, root, env, server):
                        for request in server.compaction_requests[first_call:] for message in request)
             terminal.quit()
 
+        # Fill the latest 50-entry page plus three older turns. A manual
+        # compaction should acknowledge success without replacing that page.
+        with Terminal(command, root / "project", env) as terminal:
+            terminal.wait_screen("(fixture) parity-model")
+            for i in range(28):
+                offset = len(terminal.output)
+                terminal.send(f"tree fixture page {i:02d}\r".encode())
+                terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+            terminal.send(b"/history older\r")
+            older = "Native branch response tree fixture page 02"
+            terminal.wait_screen(older)
+            terminal.send(b"/compact\r")
+            terminal.wait_screen("Conversation compacted.", after=older)
+            terminal.send(b"/history latest\r")
+            terminal.wait_screen("tokens: ## Goal")
+            terminal.quit()
+
         # Leave 14 tokens free so the first 15-token reply triggers automatic
         # compaction before the second reply. Pause the model after the cut.
         settings["compaction"]["reserveTokens"] = 32768 - 14
