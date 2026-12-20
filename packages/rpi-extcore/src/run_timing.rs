@@ -496,20 +496,35 @@ fn validate_header(file: &mut File, id: &str) -> Result<(), ServiceError> {
     }
     check_header(&line, id)
 }
+fn budget_error(error: crate::resources::ResourceError) -> ServiceError {
+    use crate::resources::ResourceErrorKind;
+    let kind = match error.kind {
+        ResourceErrorKind::LimitExceeded => ReplyKind::LimitExceeded,
+        // The budget only fails on limits or the deadline; anything else is a
+        // read failure of the configured root.
+        _ => ReplyKind::Unavailable,
+    };
+    failure(kind, &error.message)
+}
+
+/// Locate the one transcript for `id` under the same bounded walk `get_history`
+/// uses (`history::find_saved_session`). A project root holds every session of
+/// the project plus each one's sidecar files, so a long-lived project easily
+/// exceeds a flat five-digit entry count; the budget must match the reader the
+/// transcript is actually opened with, or the footer total silently disappears
+/// on exactly the hosts that have the most runs to sum.
 fn discover(root: &Path, id: &str) -> Result<PathBuf, ServiceError> {
     let legacy_name = format!("{id}.jsonl");
     let native_suffix = format!("_{id}.jsonl");
+    let mut budget = crate::history::saved::DiscoveryBudget::new();
     let mut dirs = VecDeque::from([(root.to_owned(), 0)]);
-    let mut count = 0;
     let mut found = None;
     while let Some((dir, depth)) = dirs.pop_front() {
         for entry in fs::read_dir(dir).map_err(io_error)? {
-            count += 1;
-            if count > 10_000 {
-                return Err(limit("session file discovery exceeds 10000 entries"));
-            }
             let entry = entry.map_err(io_error)?;
-            if depth == 0 && entry.file_type().map_err(io_error)?.is_dir() {
+            let is_dir = entry.file_type().map_err(io_error)?.is_dir();
+            budget.record(is_dir).map_err(budget_error)?;
+            if depth == 0 && is_dir {
                 dirs.push_back((entry.path(), 1));
             }
             let name = entry.file_name();
@@ -536,6 +551,7 @@ fn discover(root: &Path, id: &str) -> Result<PathBuf, ServiceError> {
             }
         }
     }
+    budget.check_deadline().map_err(budget_error)?;
     found.ok_or_else(|| {
         failure(
             ReplyKind::Unavailable,
@@ -667,6 +683,94 @@ mod tests {
             let _ = fs::remove_dir_all(&self.root);
         }
     }
+    /// The real session root holds every session of the project plus each
+    /// one's sidecar files, so a long-lived project has far more directory
+    /// entries than sessions. Discovery must still find the one transcript.
+    fn crowded_root(f: &Fixture, unrelated: usize) {
+        let dir = f.path.parent().unwrap();
+        for n in 0..unrelated {
+            fs::write(
+                dir.join(format!(
+                    "2026-01-01T00-00-00-000Z_{n:08}.jsonl.preview.json"
+                )),
+                b"{}",
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn session_total_discovery_survives_a_crowded_project_root() {
+        let f = Fixture::new(false);
+        f.start("older", "main", 1, "run");
+        f.message("older-answer", "main");
+        f.finish("older", "main", 11);
+        f.start("newer", "main", 20, "run");
+        f.message("newer-answer", "main");
+        f.finish("newer", "main", 25);
+        // More entries than the old flat 10000 cap, in the flat legacy layout.
+        crowded_root(&f, 10_001);
+        let mut cache = RunTimingCache::default();
+        let page = cache
+            .query(
+                &f.id,
+                &f.root,
+                &RunTimingsQuery {
+                    all: true,
+                    ..Default::default()
+                },
+            )
+            .expect("the footer total must not depend on how crowded the root is");
+        assert!(page.complete);
+        assert_eq!(page.timings.iter().map(|t| t.elapsed_ms).sum::<u64>(), 15);
+    }
+
+    #[test]
+    fn session_total_discovery_survives_a_crowded_nested_root() {
+        let f = Fixture::new(true);
+        f.start("older", "main", 1, "run");
+        f.message("older-answer", "main");
+        f.finish("older", "main", 11);
+        f.start("newer", "main", 20, "run");
+        f.message("newer-answer", "main");
+        f.finish("newer", "main", 25);
+        // The native layout: one encoded-cwd directory per project holding
+        // every session plus its sidecars, which is what a real machine has.
+        crowded_root(&f, 10_001);
+        let mut cache = RunTimingCache::default();
+        let page = cache
+            .query(
+                &f.id,
+                &f.root,
+                &RunTimingsQuery {
+                    all: true,
+                    ..Default::default()
+                },
+            )
+            .expect("nested roots follow the same discovery budget");
+        assert!(page.complete);
+        assert_eq!(page.timings.len(), 2);
+    }
+
+    #[test]
+    fn session_total_discovery_is_still_bounded() {
+        // The budget is the reader's, not unlimited: a root past the shared
+        // entry ceiling must still refuse instead of scanning forever.
+        let f = Fixture::new(false);
+        crowded_root(&f, crate::history::saved::MAX_DISCOVERY_ENTRIES + 1);
+        let error = RunTimingCache::default()
+            .query(
+                &f.id,
+                &f.root,
+                &RunTimingsQuery {
+                    all: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.0, ReplyKind::LimitExceeded);
+    }
+
     #[test]
     fn transcript_roots_for_the_same_session_keep_independent_cursors() {
         let original = Fixture::new(false);
