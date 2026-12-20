@@ -2405,9 +2405,16 @@ impl Screen {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let question = self.question.lock().expect("question editor");
                 if question.is_none() {
+                    // Tab accepts a ghost only while the main editor owns the
+                    // surface: no dialog, picker, search or completion menu, no
+                    // staged attachments, and an empty draft. Search and
+                    // completion keep priority over the suggestion.
                     if !picker
                         && key.code == KeyCode::Tab
                         && key.modifiers.is_empty()
+                        && !self.search.is_active()
+                        && !self.completion.is_visible()
+                        && !self.has_attachments()
                         && self.accept_ghost_suggestion()
                     {
                         self.terminal.request_render(false);

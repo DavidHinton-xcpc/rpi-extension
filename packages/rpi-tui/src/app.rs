@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rpi_extcore::host::HostSession;
@@ -137,8 +137,9 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
         }
     }
     .map_err(|error| error.to_string())?;
+    let remote = matches!(&options.open, Open::Remote(_));
     let result = tokio::select! {
-        result = run_local(service.clone(), &mut screen, options.open, options.launcher_session.as_deref(), mode, initial, suggest_bin) => result,
+        result = run_local(service.clone(), &mut screen, options.open, options.launcher_session.as_deref(), mode, initial, suggest_bin, remote) => result,
         _ = &mut stop => Ok(None),
     };
     drop(screen);
@@ -217,6 +218,7 @@ async fn run_local(
     mode: SessionMode,
     mut initial: VecDeque<Value>,
     suggest_bin: std::path::PathBuf,
+    remote: bool,
 ) -> Result<Option<(String, SessionMode)>, String> {
     let Some(mut id) = open_session(&service, screen, open, launcher).await? else {
         return Ok(None);
@@ -225,8 +227,13 @@ async fn run_local(
     let mut state = ViewState {
         mode,
         suggest_bin,
+        suggest_session: Arc::new(Mutex::new(id.clone())),
+        remote,
         ..Default::default()
     };
+    // Leaving the session (normal end or error) invalidates every in-flight
+    // suggestion task.
+    let _suggestion_scope = SuggestionScope(state.suggest_generation.clone());
     loop {
         let host = service
             .live_session(&id)
@@ -305,6 +312,10 @@ async fn run_local(
         };
         if switched {
             screen.set_ghost_suggestion(None);
+            // An in-flight suggestion belongs to the previous session.
+            if let Ok(mut session) = state.suggest_session.lock() {
+                *session = id.clone();
+            }
         }
         state.reset_after_switch(switched.then_some(&action));
     }
@@ -1194,8 +1205,24 @@ struct ViewState {
     /// Monotonic id so an in-flight suggestion is dropped after a new prompt
     /// or session switch.
     suggest_generation: Arc<AtomicU64>,
+    /// Owning session of in-flight suggestions; a result is published only
+    /// while this still names the session on screen.
+    suggest_session: Arc<Mutex<String>>,
+    /// Remote sessions never generate suggestions from the mirrored
+    /// conversation.
+    remote: bool,
     /// Native `rpi` executable used for the suggestion child (from `--rpi`).
     suggest_bin: std::path::PathBuf,
+}
+
+/// Bumping one generation per session scope: dropping it (session end,
+/// early return or unwind) discards every suggestion task it spawned.
+struct SuggestionScope(Arc<AtomicU64>);
+
+impl Drop for SuggestionScope {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl ViewState {
@@ -1205,6 +1232,8 @@ impl ViewState {
         let mut next = Self {
             mode: self.mode,
             suggest_generation: generation,
+            suggest_session: self.suggest_session.clone(),
+            remote: self.remote,
             suggest_bin: self.suggest_bin.clone(),
             ..Default::default()
         };
@@ -1224,15 +1253,28 @@ impl ViewState {
     }
 
     fn schedule_suggestion(&self, screen: &Screen) {
+        if self.remote {
+            // A remote session never hands its conversation to a local
+            // model process.
+            return;
+        }
         let expected = self
             .suggest_generation
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1);
+        let session_tag = self
+            .suggest_session
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         let messages: Vec<Value> = self.messages.iter().rev().take(20).rev().cloned().collect();
         suggestion::request_suggestion(
             screen.ghost_handle(),
             self.suggest_generation.clone(),
             expected,
+            session_tag,
+            self.suggest_session.clone(),
+            self.remote,
             messages,
             &self.model,
             &self.cwd,
@@ -1540,6 +1582,10 @@ impl ViewState {
             .and_then(Value::as_array_mut)
             .map(std::mem::take)
             .unwrap_or_default();
+        // A wholesale history replacement invalidates any suggestion built
+        // from the previous window.
+        self.invalidate_suggestions();
+        screen.set_ghost_suggestion(None);
         // The native journal append can precede user_shell_finished. A
         // snapshot in that interval must not mount the live card a second
         // time alongside its recorded result. Keep the slot until its event.
@@ -1894,7 +1940,7 @@ impl ViewState {
                 if self.update_model(session).await.is_ok() {
                     self.render_status(screen);
                 }
-                if event["error"].is_null() && event["aborted"] != true {
+                if settled_for_suggestion(event) {
                     self.schedule_suggestion(screen);
                 }
             }
@@ -4523,6 +4569,13 @@ fn settled_status(event: &Value) -> ProgramState {
     }
 }
 
+/// Suggestions are requested only after a run settled successfully: a
+/// cancelled, compacted, failed or suspended turn gives no useful next
+/// prompt, and compaction rewrote the context the suggestion would quote.
+fn settled_for_suggestion(event: &Value) -> bool {
+    event["outcome"] == "completed" && event["error"].is_null() && event["aborted"] != true
+}
+
 fn page_cursor(data: &Value) -> Option<String> {
     (data["hasMore"] == true)
         .then(|| data["firstId"].as_str().map(str::to_owned))
@@ -4686,7 +4739,7 @@ fn dialog_response(dialog: &Value, input: Input, freeform: bool) -> Result<Value
 
 #[cfg(test)]
 mod command_tests {
-    use super::{json, ranked_commands, settled_status, ProgramState};
+    use super::{json, ranked_commands, settled_for_suggestion, settled_status, ProgramState};
 
     #[test]
     fn terminal_outcomes_distinguish_completion_from_cancellation_and_failure() {
@@ -4706,6 +4759,26 @@ mod command_tests {
             settled_status(&json!({"outcome":"failed"})),
             ProgramState::Error
         );
+    }
+
+    #[test]
+    fn suggestions_fire_only_after_a_successful_settle() {
+        // A cancelled or compacted turn must not request a next prompt.
+        assert!(settled_for_suggestion(&json!({"outcome":"completed"})));
+        assert!(settled_for_suggestion(
+            &json!({"outcome":"completed","error":null})
+        ));
+        assert!(!settled_for_suggestion(&json!({"outcome":"compacted"})));
+        assert!(!settled_for_suggestion(&json!({"outcome":"aborted"})));
+        assert!(!settled_for_suggestion(&json!({"outcome":"failed"})));
+        assert!(!settled_for_suggestion(&json!({"outcome":"suspended"})));
+        assert!(!settled_for_suggestion(
+            &json!({"outcome":"completed","error":"boom"})
+        ));
+        assert!(!settled_for_suggestion(
+            &json!({"outcome":"completed","aborted":true})
+        ));
+        assert!(!settled_for_suggestion(&json!({})));
     }
 
     #[test]

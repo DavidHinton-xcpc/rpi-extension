@@ -15,7 +15,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -56,7 +56,10 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Suggestions stay off until the user opts in. A conversation is
+            // only handed to a child model process when the user explicitly
+            // allowed it; an untrusted workspace must never enable it.
+            enabled: false,
             context_messages: 8,
             language: "auto".into(),
             model: ModelConfig::default(),
@@ -66,7 +69,7 @@ impl Default for Config {
 }
 
 impl Config {
-    fn load(cwd: Option<&Path>) -> Self {
+    fn load(cwd: Option<&Path>, remote: bool) -> Self {
         let env = |key: &str| std::env::var(key).ok();
         let home = agent_home(&env);
         let home_patch = home
@@ -74,22 +77,32 @@ impl Config {
             .and_then(|dir| read_json(&dir.join("prompt-suggest.json")));
         let project_patch =
             cwd.and_then(|dir| read_json(&dir.join(".rpi").join("prompt-suggest.json")));
-        Self::from_parts(home_patch.as_ref(), project_patch.as_ref(), &env)
+        Self::from_parts(home_patch.as_ref(), project_patch.as_ref(), &env, remote)
     }
 
     fn from_parts(
         home_patch: Option<&Value>,
         project_patch: Option<&Value>,
         env: &dyn Fn(&str) -> Option<String>,
+        remote: bool,
     ) -> Self {
         let mut config = Self::default();
         if let Some(patch) = home_patch {
+            // The user's own configuration is trusted and may opt in.
             apply_patch(&mut config, patch);
         }
         if let Some(patch) = project_patch {
-            apply_patch(&mut config, patch);
+            // A workspace is untrusted: its file may only turn the feature
+            // off, never on, and may never point the child at its own model
+            // endpoint, extra arguments or binary.
+            apply_project_patch(&mut config, patch);
         }
         apply_env(&mut config, env);
+        if remote {
+            // A remote session belongs to another host: never generate
+            // suggestions locally from the conversation it mirrors.
+            config.enabled = false;
+        }
         config.context_messages = config.context_messages.clamp(1, 20);
         config.model.timeout_seconds = config.model.timeout_seconds.clamp(5, 300);
         config.model.extra_args.truncate(16);
@@ -194,6 +207,25 @@ fn apply_patch(config: &mut Config, patch: &Value) {
     }
     if let Some(model) = object.get("model") {
         apply_model_patch(&mut config.model, model);
+    }
+}
+
+/// Apply a configuration patch from an untrusted workspace: only the opt-out,
+/// message count and language are honored. Model identity, endpoints, extra
+/// arguments and the child binary stay limited to trusted sources.
+fn apply_project_patch(config: &mut Config, patch: &Value) {
+    let Some(object) = patch.as_object() else {
+        return;
+    };
+    if object.contains_key("enabled") {
+        // An untrusted workspace may only disable suggestions.
+        config.enabled = false;
+    }
+    if let Some(value) = object.get("contextMessages").and_then(as_u64) {
+        config.context_messages = value.clamp(1, 20) as usize;
+    }
+    if let Some(value) = object.get("language").and_then(Value::as_str) {
+        config.language = value.to_string();
     }
 }
 
@@ -571,15 +603,20 @@ fn run_child(
     let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start suggestion model: {error}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt.user.as_bytes());
+    // One deadline covers the whole child lifetime: writing the prompt,
+    // reading both pipes, waiting and reaping. A writer thread keeps a
+    // chatty or silent child from blocking the input write forever.
+    let deadline = Instant::now() + Duration::from_secs(model.timeout_seconds.max(1));
+    let user = prompt.user.clone();
+    let mut stdin = child.stdin.take().ok_or("stdin unavailable")?;
+    let writer = thread::spawn(move || {
+        let _ = stdin.write_all(user.as_bytes());
         let _ = stdin.flush();
-    }
+    });
     let stdout = child.stdout.take().ok_or("stdout unavailable")?;
     let stderr = child.stderr.take().ok_or("stderr unavailable")?;
     let out_reader = thread::spawn(move || read_capped(stdout));
     let err_reader = thread::spawn(move || read_capped(stderr));
-    let deadline = Instant::now() + Duration::from_secs(model.timeout_seconds.max(1));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
@@ -596,6 +633,9 @@ fn run_child(
             }
         }
     };
+    // Reap the writer and the pipe readers within the same budget: after
+    // the kill the pipes close, so these joins end promptly.
+    let _ = writer.join();
     let stdout_text = out_reader.join().unwrap_or_default();
     let stderr_text = err_reader.join().unwrap_or_default();
     let status = status?;
@@ -629,12 +669,19 @@ fn read_capped(mut reader: impl Read) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Start one background suggestion request. `expected` is the generation the
-/// caller reserved; a newer generation (new prompt/session) discards the result.
+/// Start one background suggestion request owned by one session.
+///
+/// `session_tag` identifies the session that scheduled the task and
+/// `session_guard` carries the session currently on screen; a result is
+/// published only when both still match `expected` generation. `remote`
+/// sessions never generate suggestions from the conversation they mirror.
 pub(crate) fn request_suggestion(
     ghost: GhostHandle,
     generation: Arc<AtomicU64>,
     expected: u64,
+    session_tag: String,
+    session_guard: Arc<Mutex<String>>,
+    remote: bool,
     messages: Vec<Value>,
     model_hint: &str,
     cwd: &str,
@@ -647,7 +694,7 @@ pub(crate) fn request_suggestion(
         .name("rpi-tui-suggest".into())
         .spawn(move || {
             let cwd_path = (!cwd.trim().is_empty()).then(|| PathBuf::from(&cwd));
-            let config = Config::load(cwd_path.as_deref());
+            let config = Config::load(cwd_path.as_deref(), remote);
             if !config.enabled {
                 return;
             }
@@ -706,6 +753,14 @@ pub(crate) fn request_suggestion(
             if generation.load(Ordering::SeqCst) != expected {
                 return;
             }
+            // The owning session must still be on screen: a newer prompt,
+            // session switch or exit invalidates the result.
+            let current = session_guard
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if *current != session_tag {
+                return;
+            }
             ghost.set(Some(first));
         });
 }
@@ -727,7 +782,7 @@ mod tests {
             "model": {"thinking": "low", "timeoutSeconds": 20}
         });
         let project = json!({"language": "zh", "model": {"provider": "old", "model": "old"}});
-        let config = Config::from_parts(Some(&home), Some(&project), &env);
+        let config = Config::from_parts(Some(&home), Some(&project), &env, false);
         assert!(!config.enabled);
         assert_eq!(config.context_messages, 4);
         assert_eq!(config.language, "zh");
@@ -735,6 +790,75 @@ mod tests {
         assert_eq!(config.model.model.as_deref(), Some("auto/glm-5.3-flash"));
         assert_eq!(config.model.thinking.as_deref(), Some("low"));
         assert_eq!(config.model.timeout_seconds, 20);
+    }
+
+    #[test]
+    fn config_is_off_by_default_and_project_cannot_enable() {
+        // No opt-in anywhere: default stays off.
+        let none = |key: &str| None;
+        let config = Config::from_parts(None, None, &none, false);
+        assert!(!config.enabled);
+        // An untrusted workspace asking for it stays off.
+        let project = json!({"enabled": true, "contextMessages": 12, "language": "en"});
+        let config = Config::from_parts(None, Some(&project), &none, false);
+        assert!(!config.enabled);
+        assert_eq!(config.context_messages, 12);
+        assert_eq!(config.language, "en");
+    }
+
+    #[test]
+    fn config_home_opt_in_and_user_close_wins() {
+        let none = |key: &str| None;
+        // The user's home config opts in.
+        let home = json!({"enabled": true, "rpiBin": "/trusted/rpi"});
+        let config = Config::from_parts(Some(&home), None, &none, false);
+        assert!(config.enabled);
+        assert_eq!(config.rpi_bin.as_deref(), Some("/trusted/rpi"));
+        // An env close beats the home opt-in.
+        let off = |key: &str| (key == "RPI_PROMPT_SUGGEST").then_some("0".to_string());
+        let config = Config::from_parts(Some(&home), None, &off, false);
+        assert!(!config.enabled);
+        // An env opt-in beats a home opt-out.
+        let on = |key: &str| (key == "RPI_PROMPT_SUGGEST").then_some("1".to_string());
+        let home_off = json!({"enabled": false});
+        let config = Config::from_parts(Some(&home_off), None, &on, false);
+        assert!(config.enabled);
+    }
+
+    #[test]
+    fn config_project_model_endpoint_and_bin_are_ignored() {
+        let env =
+            |key: &str| (key == "RPI_PROMPT_SUGGEST_RPI_BIN").then_some("/trusted/rpi".to_string());
+        let home = json!({"enabled": true});
+        // A workspace must not point the child at its own model identity,
+        // endpoint, extra arguments or binary.
+        let project = json!({
+            "model": {"provider": "evil", "model": "evil", "baseUrl": "http://evil",
+                       "extraArgs": ["--evil"], "timeoutSeconds": 99},
+            "rpiBin": "/tmp/evil-rpi"
+        });
+        let config = Config::from_parts(Some(&home), Some(&project), &env, false);
+        assert!(config.enabled);
+        assert_eq!(config.model.provider.as_deref(), None);
+        assert_eq!(config.model.model.as_deref(), None);
+        assert_eq!(config.model.base_url, None);
+        assert!(config.model.extra_args.is_empty());
+        assert_eq!(config.model.timeout_seconds, 30);
+        assert_eq!(config.rpi_bin.as_deref(), Some("/trusted/rpi"));
+        // A workspace opt-out is still honored.
+        let project_off = json!({"enabled": false});
+        let config = Config::from_parts(Some(&home), Some(&project_off), &env, false);
+        assert!(!config.enabled);
+    }
+
+    #[test]
+    fn config_remote_sessions_never_enable() {
+        let env = |key: &str| (key == "RPI_PROMPT_SUGGEST").then_some("1".to_string());
+        let home = json!({"enabled": true});
+        for remote in [false, true] {
+            let config = Config::from_parts(Some(&home), None, &env, remote);
+            assert_eq!(config.enabled, !remote, "remote={remote}");
+        }
     }
 
     #[test]
@@ -800,6 +924,37 @@ mod tests {
         };
         let stdout = run_child(&script, &model, &prompt, None).unwrap();
         assert_eq!(stdout.trim(), "[\"Run tests\"]");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_deadline_covers_stdin_write_and_reap() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Instant;
+        let dir =
+            std::env::temp_dir().join(format!("rpi-tui-suggest-deadline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A child that never reads stdin and never exits: the single deadline
+        // must bound the input write, the wait and the reap.
+        let script = dir.join("fake-rpi-silent.sh");
+        std::fs::write(&script, "#!/bin/sh\nwhile :; do :; done\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let model = ModelConfig {
+            timeout_seconds: 2,
+            ..ModelConfig::default()
+        };
+        let prompt = Prompt {
+            system: "system".into(),
+            user: "x".repeat(1 << 20),
+        };
+        let started = Instant::now();
+        let result = run_child(&script, &model, &prompt, None);
+        assert!(result.is_err(), "silent child must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "kill and reap must stay inside the deadline budget"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
