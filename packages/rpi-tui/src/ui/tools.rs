@@ -22,6 +22,22 @@ pub(super) struct ToolRow {
 }
 
 impl ToolRow {
+    pub(super) fn preview_name(block: &Value) -> Option<&str> {
+        let name = block["name"].as_str()?.trim();
+        if name.is_empty() || super::task_role(Some(name)).is_some() {
+            return None;
+        }
+        if name == "bash" && block["arguments"]["command"].as_str()?.trim().is_empty() {
+            return None;
+        }
+        Some(name)
+    }
+
+    pub(super) fn remove_from(self, rows: &Container) {
+        let slot: Arc<dyn rpi_tui::Component> = self.slot;
+        rows.remove_child(&slot);
+    }
+
     pub(super) fn new(rows: &Container, name: &str, args: &str, expanded: bool) -> Self {
         let row = Arc::new(Container::new());
         rows.add_child(row.clone());
@@ -363,6 +379,24 @@ mod tests {
     use super::*;
     use rpi_tui::Component;
     use serde_json::json;
+
+    #[test]
+    fn preview_waits_for_bash_and_leaves_state_panels_to_their_own_renderer() {
+        for name in [
+            "",
+            "  ",
+            "todo",
+            "plan_mode_start",
+            "plan_mode_complete",
+            "bash",
+        ] {
+            assert!(ToolRow::preview_name(&json!({"name":name,"arguments":{}})).is_none());
+        }
+        let bash = json!({"name":"bash","arguments":{"command":"echo ready"}});
+        assert_eq!(ToolRow::preview_name(&bash), Some("bash"));
+        assert_eq!(ToolRow::preview_name(&json!({"name":"read"})), Some("read"));
+    }
+
     #[test]
     fn bash_snapshots_replace_output_and_keep_the_command() {
         let rows = Container::new();

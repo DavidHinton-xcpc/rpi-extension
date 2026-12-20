@@ -167,6 +167,11 @@ shortcuts. Prompt bindings for clear and interrupt do not replace a selector’s
 own Escape key. Double Escape requires consecutive presses with no text or
 images in the editor. On Unix, Ctrl+Z hands the terminal back to the shell.
 Run `fg` to return to the same draft and session.
+During a run, tool cards appear as the model streams its calls. A Bash card
+waits for the command text. When a provider schedules a retry, the dock
+shows the attempt number, retry limit and remaining delay. Esc cancels the
+run during this wait. The final transcript follows the native session history.
+
 During a run, Enter queues steering and Alt+Enter queues a
 follow-up on hosts that support it. In the prompt editor, Alt+Enter sends
 the message directly, including lines beginning with `!`, `!!` or a slash
@@ -322,11 +327,18 @@ native session's working directory and records the output in context.
 `!!command` records the output in the transcript and excludes it from model
 context. Esc cancels a running shell command. Ctrl+O expands tool output and live shell output. Completed shell commands
 appear as native `bashExecution` journal entries. Ctrl+T toggles thinking visibility. Local switchable sessions restore
-these choices on reopen. Ctrl+X copies selected text or the last assistant reply.
+these choices on reopen. Ctrl+X copies the mouse selection, editor selection
+or last assistant reply, in that order. A failed mouse copy keeps the selection
+highlighted so you can retry with Ctrl+X.
 
 Supporting local RPC sessions expose extension footer text, notifications and
 editor edits through an explicit UI subscription. The main editor publishes its
-draft to that local session. Owned sessions support registered shortcuts,
+draft to that local session. When an extension schedules a draft for automatic
+submission, the footer shows the remaining time. Press any key to cancel the
+countdown and use the key normally. A draft received during a reply stays in
+the editor for manual submission.
+
+Owned sessions support registered shortcuts,
 file and extension completions, editor and sidebar panels, and separate side
 questions. In fullscreen at 100 columns or more, click either editor or
 use Tab to switch focus. Narrow screens and regular mode show just the side
@@ -377,6 +389,9 @@ The installed TUI workflow builds two native references. The current one
 uses the exact `rpi-tui` revision in [Cargo.toml](Cargo.toml), including the
 main-screen repaint fix from [pi-rust #605](https://github.com/bigfish1913/pi-rust/pull/605).
 The compatibility reference is [pi-rust f1ebb788](https://github.com/bigfish1913/pi-rust/tree/f1ebb7886eb4e5cde5cc992238e39963fef4472a).
+For the compatibility screen checks, the [installed TUI workflow](../../.github/workflows/tui-installed.yml)
+rebuilds that host with the ten rendering files from the pinned widget revision.
+This keeps text wrapping, styling and terminal sanitization consistent.
 Different revisions can report the same version. In each comparison the
 same binary runs the native UI with `--native-tui` and serves the RPC child.
 
@@ -408,7 +423,8 @@ workflow exercises plain `rpi` after installing a temporary release. On Linux
 and macOS it runs `--all` on the compatibility reference and `--shared` on
 the current reference, for both plugin and standalone entry points.
 `--shared` covers fullscreen, narrow and regular modes, selectors, session
-changes during streaming and long trees. Use `--session-filter` to exercise
+changes during streaming, long trees, live tool cards, retries and mouse
+selection. Use `--session-filter` to exercise
 both session pickers with more than one page of journals. It checks immediate
 Enter, delayed selection, Tab, explicit navigation, wheel routing and Escape
 against the model request history and the journal that received the prompt.
@@ -477,6 +493,11 @@ completion. Use `--shell` for live `!` and `!!` output, expansion, cancellation
 and commands submitted while a shell is running.
 Use `--tools` to run read, edit and bash against a temporary file. It checks
 collapsed and expanded tool cards after a turn and after reopening the journal.
+Use `--live-tools` to pause the loopback model before each tool executes and
+compare the preview, cancellation and final cards. `--retry` tests the countdown,
+successful recovery, exhausted attempts and cancellation with a draft in the editor.
+`--selection` tests automatic copy, Ctrl+X, retry notices and OSC 52 bytes in
+an isolated PTY.
 Add `--ask-user target/debug/librpi_ask_user.dylib` for live streaming, an
 interactive question, draft recovery and queued steering and follow-ups.
 Use `--notices` to check deferred release notes, export paths and errors.
@@ -491,7 +512,9 @@ while a live reply arrives.
 Build the `rpc_ui_fixture` example and use
 `--widgets target/debug/examples/librpc_ui_fixture.dylib` separately for
 docked panels, highlighted sidebars, both voice layouts and a loopback side
-conversation. This includes mouse focus, draft restoration, scrolling, and
+conversation. It checks automatic submission of untouched drafts, cancellation
+on cursor movement or editing, and drafts received during an active turn.
+This includes mouse focus, draft restoration, scrolling, and
 switching between split and single-pane rendering. It also checks command
 selectors, single-line input, multiline editing, cancellation and Markdown.
 Use `--tasks target/debug/librpi_plan_mode.dylib target/debug/librpi_todo.dylib`

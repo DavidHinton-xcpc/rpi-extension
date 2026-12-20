@@ -229,6 +229,13 @@ impl Panels {
         if size == self.size {
             return;
         }
+        // The layout measures the dock before painting it. Replacing a panel
+        // between those passes can push the editor and footer off the screen.
+        tui.update_components(|| self.rebuild(tui, fullscreen, size));
+        tui.request_render(false);
+    }
+
+    fn rebuild(&mut self, tui: &TuiAltScreen, fullscreen: bool, size: (usize, usize, usize)) {
         self.size = size;
         for handle in self.handles.drain(..) {
             handle.hide();
@@ -337,7 +344,6 @@ impl Panels {
                 },
             );
         }
-        tui.request_render(false);
     }
 }
 

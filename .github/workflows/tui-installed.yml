@@ -68,6 +68,10 @@ jobs:
         run: |
           cargo build --locked --manifest-path packages/rpi-tui/Cargo.toml --bins --lib --target-dir target
           cargo build --locked -p rpi-ask-user --lib --target-dir target
+      - name: Build the editor and widget fixture
+        if: runner.os != 'Windows' && matrix.reference == 'compatibility'
+        working-directory: extension
+        run: cargo build --locked --manifest-path packages/rpi-tui/Cargo.toml --example rpc_ui_fixture --target-dir target
       - name: Install a local release and exercise the real terminal
         shell: python
         run: |
@@ -130,6 +134,8 @@ jobs:
                   else:
                       subprocess.run([*command, '--all', artifacts / (prefix + 'rpi_ask_user' + suffix)],
                                      check=True)
+                      fixture = artifacts / 'examples' / (prefix + 'rpc_ui_fixture' + suffix)
+                      subprocess.run([*command, '--widgets', fixture], check=True)
               if '${{ matrix.reference }}' == 'current':
                   subprocess.run([sys.executable, '-u', parity.with_name('pty_rpc.py'),
                                   '--host', native / 'target/debug/rpi', '--tui', artifacts / 'rpi-tui',

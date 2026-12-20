@@ -539,6 +539,9 @@ async fn run_session(
                 if state.git_branch!=branch {state.git_branch=branch;state.render_status(screen);}
             }
             _ = async { tokio::select! { _ = tick.tick() => {}, _ = input_wake.notified() => {} } } => {
+                // An arrow or a shortcut can leave the draft unchanged and produce no
+                // Input. Let the editor handle it, then cancel before checking the deadline.
+                let keys_before = screen.key_sequence();
                 let input = if let Some(menu) = state.sessions.as_mut().filter(|_| state.dialogs.is_empty()) {
                     screen.poll_picker(menu)?
                 } else {
@@ -554,9 +557,14 @@ async fn run_session(
                                 }
                             }
                         }
-                        input => input.or_else(|| state.editor_auto_submit(screen)),
+                        input => input,
                     }
                 };
+                if state.auto_submit.is_some() && (screen.key_sequence() != keys_before || input.is_some()) {
+                    state.auto_submit = None;
+                    state.update_draft_status(screen);
+                }
+                let input = input.or_else(|| state.editor_auto_submit(screen));
                 if input.is_none() {
                     state.load_session_rows(screen).await;
                     if let Some(tree) = &mut state.tree {
@@ -585,9 +593,6 @@ async fn run_session(
                     {
                         initial.clear();
                     }
-                    if matches!(input, Input::Submit { .. } | Input::Interrupt | Input::Escape) {
-                        state.auto_submit = None;
-                    }
                     match state.handle_input(session, screen, input, commands).await {
                         Ok(true) => break Ok(state.next_session.take()),
                         Ok(false) => {},
@@ -602,7 +607,7 @@ async fn run_session(
                 }
             }
             _ = editor_tick.tick() => {
-                screen.tick_working();
+                screen.tick_working(state.retry.is_some());
             }
             output = commands.join_next(), if !commands.is_empty() => {
                 match output {
@@ -1131,6 +1136,9 @@ struct ViewState {
     after_turn: Option<SessionAction>,
     navigated_leaf: Option<String>,
     running: bool,
+    retry: Option<Arc<rpi_tui::StatusIndicator>>,
+    retried: bool,
+    aborting: bool,
     settled_status: ProgramState,
     settled_error: Option<String>,
     mode: SessionMode,
@@ -1283,16 +1291,27 @@ impl ViewState {
         }
     }
 
+    fn update_draft_status(&self, screen: &Screen) {
+        let remaining = self
+            .auto_submit
+            .as_ref()
+            .map(|(deadline, _)| deadline.saturating_duration_since(tokio::time::Instant::now()));
+        screen.draft_status(self.aborting, remaining);
+    }
+
     fn editor_auto_submit(&mut self, screen: &Screen) -> Option<Input> {
         let (deadline, draft) = self.auto_submit.as_ref()?;
-        if screen.editor_draft().0 != *draft {
+        if self.running || screen.dialog_open() || screen.editor_draft().0 != *draft {
             self.auto_submit = None;
+            self.update_draft_status(screen);
             return None;
         }
-        if tokio::time::Instant::now() < *deadline || self.running || screen.dialog_open() {
+        if tokio::time::Instant::now() < *deadline {
+            self.update_draft_status(screen);
             return None;
         }
         self.auto_submit = None;
+        self.update_draft_status(screen);
         Some(Input::Submit {
             text: screen.take_editor_text(),
             follow_up: false,
@@ -1583,6 +1602,11 @@ impl ViewState {
             snapshot["status"].as_str(),
             Some("running" | "awaiting_input")
         );
+        self.retry = None;
+        if !self.running {
+            self.aborting = false;
+            self.retried = false;
+        }
         self.dialogs = snapshot["pendingDialogs"]
             .as_array()
             .into_iter()
@@ -1672,7 +1696,14 @@ impl ViewState {
         };
         // A user shell owns its elapsed-time card. Only an agent turn
         // drives the working editor border and busy window title.
-        screen.program_status(program_state, self.running, message);
+        self.update_draft_status(screen);
+        screen.program_status(
+            program_state,
+            self.running,
+            message,
+            self.retry.as_ref(),
+            self.aborting,
+        );
         if let Some(dialog) = self.dialogs.front() {
             screen.ask(
                 dialog["requestId"].as_str().unwrap_or_default(),
@@ -1829,12 +1860,23 @@ impl ViewState {
                 };
             self.on_event(screen, display_event.as_ref().unwrap_or(event));
             if event["type"] == "agent_settled" {
-                // Refresh the native cut only after a run. Never advance the
-                // replay cursor from a history page or a partial tool event.
-                if event["error"].is_null()
-                    && self.history_starts.is_empty()
-                    && (self.before.is_some() || self.messages.len() >= HISTORY_PAGE_SIZE)
-                {
+                // A failed attempt may be visible without being journaled. Reconcile
+                // retries against the native page even when the last attempt failed.
+                // Keep independent errors (e.g. storage failures) on screen.
+                let retried = std::mem::take(&mut self.retried);
+                let final_diagnostic = self
+                    .messages
+                    .last()
+                    .and_then(crate::ui::assistant_diagnostic);
+                let refresh = if event["error"].is_null() {
+                    retried || self.before.is_some() || self.messages.len() >= HISTORY_PAGE_SIZE
+                } else {
+                    retried
+                        && final_diagnostic.is_some()
+                        && final_diagnostic == event["error"].as_str()
+                };
+                // Reading the terminal page must not advance the replay cursor.
+                if refresh && self.history_starts.is_empty() {
                     if let Err(error) = self.latest_history(session, screen).await {
                         screen.error(&error);
                     }
@@ -1963,7 +2005,8 @@ impl ViewState {
                 {
                     self.auto_submit = event["autoSendMs"]
                         .as_u64()
-                        .filter(|millis| *millis > 0)
+                        // A draft injected during a turn stays editable after settlement.
+                        .filter(|millis| *millis > 0 && !self.running && !screen.dialog_open())
                         .and_then(|millis| {
                             tokio::time::Instant::now().checked_add(Duration::from_millis(millis))
                         })
@@ -2036,6 +2079,11 @@ impl ViewState {
                 });
                 if self.unsettled_messages > 0 && error.is_none() {
                     screen.retire_notices();
+                    // Search indices refer to the previous page. Native keeps an
+                    // older page mounted but replaces the active one on settlement.
+                    if self.history_starts.is_empty() {
+                        screen.close_search();
+                    }
                 }
                 let expanded = matches!(self.resource_echo.take(), Some(ResourceEcho::Displayed));
                 let has_summary = self.messages[start..]
@@ -2065,7 +2113,13 @@ impl ViewState {
 
     fn update_lifecycle(&mut self, event: &Value) {
         match event["type"].as_str() {
+            Some("retry_scheduled") if self.running && !self.aborting => {
+                self.retried = true;
+                self.retry = retry_indicator(event).map(Arc::new);
+            }
             Some("agent_start") => {
+                self.auto_submit = None;
+                self.retry = None;
                 self.running = true;
                 self.navigated_leaf = None;
             }
@@ -2094,6 +2148,8 @@ impl ViewState {
                 .retain(|dialog| dialog["requestId"] != event["requestId"]),
             Some("agent_settled") => {
                 self.running = false;
+                self.retry = None;
+                self.aborting = false;
                 self.settled_status = settled_status(event);
                 self.settled_error = (self.settled_status == ProgramState::Error).then(|| {
                     event["error"]
@@ -2234,7 +2290,6 @@ impl ViewState {
                             "Wait for active operations before opening the external editor".into(),
                         );
                     }
-                    self.auto_submit = None;
                     screen.edit_prompt_externally().await?;
                 }
 
@@ -4196,6 +4251,25 @@ impl ViewState {
                 .await?;
             return Ok(());
         }
+        if self.aborting {
+            return Ok(());
+        }
+        self.aborting = self.running;
+        self.retry = None;
+        self.render_status(screen);
+        let result = self.abort_and_recover(session, screen).await;
+        if result.is_err() {
+            self.aborting = false;
+            self.render_status(screen);
+        }
+        result
+    }
+
+    async fn abort_and_recover(
+        &mut self,
+        session: &Session,
+        screen: &Screen,
+    ) -> Result<(), String> {
         if self.paged_reclaim {
             self.recover_paged(session, screen).await?;
             session.abort(true).await?;
@@ -4462,6 +4536,14 @@ fn effective_tools(data: &Value) -> Result<&Vec<Value>, String> {
         .ok_or_else(|| "This host does not report active tools".to_owned())
 }
 
+fn retry_indicator(event: &Value) -> Option<rpi_tui::StatusIndicator> {
+    let attempt = u32::try_from(event["attempt"].as_u64()?).ok()?;
+    let limit = u32::try_from(event["maxRetries"].as_u64()?).ok()?;
+    let delay = Duration::from_millis(event["delayMs"].as_u64()?);
+    std::time::Instant::now().checked_add(delay)?;
+    Some(rpi_tui::StatusIndicator::retry(attempt, limit, delay))
+}
+
 fn settled_status(event: &Value) -> ProgramState {
     match event["outcome"].as_str() {
         Some("aborted" | "suspended") => ProgramState::Idle,
@@ -4637,6 +4719,41 @@ fn dialog_response(dialog: &Value, input: Input, freeform: bool) -> Result<Value
 #[cfg(test)]
 mod command_tests {
     use super::{json, ranked_commands, settled_status, ProgramState};
+
+    #[test]
+    fn a_turn_starting_during_the_countdown_disarms_auto_send() {
+        let mut view = super::ViewState {
+            auto_submit: Some((tokio::time::Instant::now(), "voice draft".into())),
+            ..Default::default()
+        };
+        // The entire turn may settle before the next input poll.
+        view.update_lifecycle(&json!({"type":"agent_start"}));
+        view.update_lifecycle(&json!({"type":"agent_settled", "outcome":"completed"}));
+        assert!(view.auto_submit.is_none());
+    }
+
+    #[test]
+    fn retry_display_tracks_attempts_without_finishing_the_run() {
+        let mut view = super::ViewState::default();
+        let start = json!({"type":"agent_start"});
+        let retry = json!({"type":"retry_scheduled", "attempt":1,"maxRetries":2,"delayMs":3000});
+        view.update_lifecycle(&start);
+        view.update_lifecycle(&json!({"type":"agent_end"}));
+        view.update_lifecycle(&retry);
+        assert!(view.running && view.retry.is_some());
+        view.update_lifecycle(&start);
+        assert!(view.retried && view.retry.is_none());
+        view.update_lifecycle(
+            &json!({"type":"retry_scheduled", "attempt":-1, "maxRetries":2, "delayMs":100}),
+        );
+        assert!(view.retry.is_none());
+        view.aborting = true;
+        view.update_lifecycle(&retry);
+        assert!(view.retry.is_none());
+        view.update_lifecycle(&json!({"type":"agent_settled", "outcome":"aborted"}));
+        view.update_lifecycle(&retry);
+        assert!(!view.running && !view.aborting && view.retry.is_none());
+    }
 
     #[test]
     fn terminal_outcomes_distinguish_completion_from_cancellation_and_failure() {

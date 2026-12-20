@@ -38,6 +38,9 @@ class ToolModel(Model):
             function = {"name": name, "arguments": json.dumps(args)}
             self.delta({"tool_calls": [{"index": 0, "type": "function",
                                         "id": f"tool-fixture-{count}", "function": function}]})
+            if hasattr(self.server, "before_execution"):
+                if not self.server.before_execution[count].wait(20) or self.server.cancelled:
+                    return
             reason = "tool_calls"
         else:
             self.delta({"content": "### Summary\n\nUpdated `demo.md`.\n\n- read a file\n"
@@ -49,6 +52,25 @@ class ToolModel(Model):
 
     def delta(self, delta):
         self.send_frame({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]})
+
+
+class RetryModel(ToolModel):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.attempts += 1
+        if self.server.attempts == 1 or self.server.exhaust:
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":{"message":"Service unavailable"}}')
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.delta({"content": "Recovered after retry"})
+        self.send_frame({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                         "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
+        self.wfile.write(b"data: [DONE]\n\n")
 
 
 class TaskModel(ToolModel):
@@ -67,6 +89,8 @@ def normalized_time(line):
     # alignment, styles and cursor, ignoring only animation phase and digits.
     line = re.sub(r"^─ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Working… \d(?=s )", "─ ⠋ Working… 0", line)
     line = re.sub(r"^  ● \d\.\ds$", "  ● 0.0s", line)
+    line = re.sub(r"^(  [✓●] (?:read|edit) demo\.md )\d\.\d(?=s [▸▾])", r"\g<1>0.0", line)
+    line = re.sub(r"^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \ds (?=Retrying )", "⠋ 0s ", line)
     return re.sub(r"^(  ✓ ASK USER )\d\.\d(?=s [▸▾])", r"\g<1>0.0", line)
 
 
@@ -116,9 +140,10 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             ready = (ready and "↑10 ↓5" in lines[-1]
                      and not any("Usage: /import" in row or "Unknown export format" in row
                                  for row in lines))
-        if name in ("--mini close", "--no-session close", "--mini close settings", "--no-session close settings"):
-            # The startup list stays visible behind both pickers. Wait for the
-            # empty editor to return before comparing the restored dock.
+        if name in ("--mini close", "--no-session close", "--mini close settings",
+                    "--no-session close settings", "close settings"):
+            # Notices and the startup list can already be visible behind the
+            # picker. Wait for the empty editor before comparing the dock.
             ready = (ready and lines[-5] == "─" * size[1] and lines[-4] == ""
                      and not any("Resume session" in row or "Cycle scope" in row for row in lines))
         if name in ("shell recorded", "shell cancelled"):
@@ -149,8 +174,8 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             ready = ready and not any("Switched to session" in line or
                                       "Skills available" in line for line in lines)
         if name in ("first file", "last file", "quick slash down", "previous suggestion", "next suggestion",
-                    "quick path Enter", "selected mid-path", "bare path Tab"):
-            # The popup can contain the same marker before Tab is accepted.
+                    "quick path Enter", "selected mid-path", "bare path Tab", "template after tab"):
+            # The popup or a previous turn can contain the marker before Tab is accepted.
             ready = lines[-4].strip() == marker and "parity-model" in lines[-1]
         if name in ("skill completion", "template completion"):
             # Suggestions can already match a prefix of the submitted keystrokes.
@@ -206,6 +231,10 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
         if name == "alignment partial quote":
             # The editor publishes the path before the directory scan finishes.
             ready = ready and any("→ 0.png 0.png" in row for row in lines)
+        if name == "widget panels":
+            # The registration reply and the panel snapshot arrive independently.
+            ready = (ready and any("Registered panel" in line for line in lines)
+                     and "(fixture) parity-model" in lines[-1])
         if name == "widget clear":
             # The command acknowledgement can arrive before the host's
             # panel update. Compare only once both panels have disappeared.
@@ -610,6 +639,104 @@ def compare_tasks(host, frontend, port, plugins):
                     check_frame(reference, label, terminal, f"{prefix} show", b"/plan show\r", "Plan · Ready")
                     check_frame(reference, label, terminal, f"{prefix} status", b"/plan status\r", "Ctrl+O or /plan show")
                     terminal.quit()
+
+
+def compare_live(host, frontend, server, retry):
+    """Stop at points which disappear as soon as the host finishes the turn."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        version = subprocess.check_output([host, "--version"], text=True).split()[-1]
+        env = configure(root, server.server_port, version)
+        env.pop("NO_COLOR", None)
+        (root / "agent/.setup_done").touch()
+        if retry:
+            settings = root / "agent/settings.json"
+            data = json.loads(settings.read_text())
+            data["retry"] = {"enabled": True, "maxRetries": 2, "baseDelayMs": 3500}
+            settings.write_text(json.dumps(data))
+        reference = {}
+        native = [host, "--native-tui", "--tui-mode", "fullscreen"]
+        for label, command in [("native", native), ("extension", frontend)]:
+            path = root / "project/demo.md"
+            path.write_text("violet value\n")
+            server.attempts = 0
+            server.exhaust = False
+            server.cancelled = False
+            server.before_execution = [threading.Event() for _ in ToolModel.calls]
+            with Terminal([*command, "--no-session"], root / "project", env) as terminal:
+                terminal.resize(52, 116)
+                terminal.wait_screen("(fixture) parity-model")
+                terminal.send(b"/new\r")
+                terminal.wait_screen("Started a new ephemeral session")
+                offset = len(terminal.output)
+                if retry:
+                    check_frame(reference, label, terminal, "retry delay", b"retry example\r",
+                                "Retrying (1/2) in 3s", live=True)
+                    terminal.wait_screen("Retrying (1/2) in 2s")
+                    marker = "Recovered after retry"
+                else:
+                    terminal.send(b"tool example\r")
+                    try:
+                        for gate, marker in zip(server.before_execution,
+                                                ("● read demo.md", "● edit demo.md", "$ printf")):
+                            check_frame(reference, label, terminal, "preview " + marker,
+                                        b"", marker, live=True)
+                            if "edit" in marker:
+                                assert path.read_text() == "violet value\n"
+                            gate.set()
+                    finally:
+                        for gate in server.before_execution:
+                            gate.set()
+                    marker = "Finished tool example."
+                terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+                if retry:
+                    assert server.attempts == 2
+                    terminal.wait_screen(marker)
+                check_frame(reference, label, terminal, "settled " + marker, b"", marker)
+                lines, _ = screen(terminal.output, *terminal.size)
+                assert sum(marker in line for line in lines) == 1, lines
+                assert not any("Retrying" in line or "Service unavailable" in line for line in lines), lines
+
+                if retry:
+                    terminal.send(b"/new\r")
+                    terminal.wait_screen("Started a new ephemeral session")
+                    server.attempts = 0
+                    server.exhaust = True
+                    offset = len(terminal.output)
+                    terminal.send(b"exhaust retries\r")
+                    terminal.wait_screen("Retrying (2/2)")
+                    terminal.wait_for(b"\x1b]7501;state=error:", offset=offset, visible=False)
+                    check_frame(reference, label, terminal, "retry exhausted", b"", "Service unavailable")
+                    lines, _ = screen(terminal.output, *terminal.size)
+                    assert server.attempts == 3
+                    assert sum("Service unavailable" in line for line in lines) == 1, lines
+
+                # Interrupt the same phase in a fresh turn. A preview must not
+                # leave a running card, and backoff must not send another request.
+                terminal.send(b"/new\r")
+                terminal.wait_screen("Started a new ephemeral session")
+                server.attempts = 0
+                server.before_execution[0].clear()
+                terminal.send(b"cancel example\r")
+                terminal.wait_screen("Retrying (1/2)" if retry else "● read demo.md")
+                terminal.send(b"retained draft")
+                terminal.wait_screen("retained draft")
+                offset = len(terminal.output)
+                terminal.send(b"\x1b")
+                try:
+                    status = b"error" if retry else b"idle"
+                    terminal.wait_for(b"\x1b]7501;state=" + status + b":", offset=offset, visible=False)
+                    check_frame(reference, label, terminal, "cancel pending", b"", "retained draft")
+                    lines, _ = screen(terminal.output, *terminal.size)
+                    assert not any("Retrying" in line or "● read" in line or "Working…" in line
+                                   for line in lines), lines
+                    if retry:
+                        assert server.attempts == 1
+                finally:
+                    server.cancelled = True
+                    server.before_execution[0].set()
+                terminal.send(b"\x15")
+                terminal.quit()
 
 
 def compare_tools(host, frontend, port):
@@ -1243,7 +1370,8 @@ def compare_file_theme(host, frontend, port):
                 check("file theme by name", None, saved)
                 assert json.loads(prefs.read_text())["theme"] == str(path)
                 path.unlink()
-                check("theme deleted", None, "cannot read theme file")
+                # A long temporary path may wrap the error between words.
+                check("theme deleted", None, "read theme file")
                 check("theme fallback", b"/reload\r", "Reloaded ")
                 check("default restored", b"/theme\r", "Default dark theme (current)")
                 terminal.send(b"\x03")
@@ -1317,7 +1445,61 @@ def compare_settings(host, frontend, port):
                 terminal.quit()
 
 
-def compare_widgets(host, frontend, port, fixture):
+def check_auto_send(command, project, env, server, label):
+    """The fixture arms a one-second deadline on an appended editor draft."""
+    draft = "tree fixture editor bridge"
+    server.echo_input = True
+    try:
+        for case, key in [("cursor", b"\x1b[D"), ("edit", b"x"), ("busy", None), ("idle", None)]:
+            server.prompts.clear()
+            with Terminal([*command, "--no-session"], project, env) as terminal:
+                terminal.wait_screen("(fixture) parity-model")
+                if case == "busy":
+                    server.finish_response.clear()
+                    terminal.send(b"hold active\r")
+                    terminal.wait_screen("Received input [hold active]")
+                terminal.send(b"/rpc_ui_fixture\r")
+                terminal.wait_screen(draft)
+                if case != "busy":
+                    terminal.wait_screen("any key to edit", timeout=3)
+                if key:
+                    terminal.send(key)
+                if case == "idle":
+                    terminal.wait_screen(f"Received input [{draft}]")
+                else:
+                    # Let the deadline pass even if the text never changed.
+                    deadline = time.monotonic() + 1.25
+                    while time.monotonic() < deadline:
+                        terminal.receive(.05)
+                if case == "busy":
+                    offset = len(terminal.output)
+                    server.finish_response.set()
+                    terminal.wait_for(b"\x1b]7501;state=done:", offset=offset, visible=False)
+                    terminal.wait_screen("↑10 ↓5")
+                    # Observe the first idle input polls before any cleanup keystrokes.
+                    deadline = time.monotonic() + .25
+                    while time.monotonic() < deadline:
+                        terminal.receive(.05)
+                if case != "idle":
+                    # A deferred send on settlement would empty the editor.
+                    expected = draft + ("x" if case == "edit" else "")
+                    lines, cursor = screen(terminal.output, *terminal.size)
+                    assert lines[-4].strip() == expected, (label, case, lines[-5:])
+                    assert "Auto-send in" not in lines[-1], lines[-1]
+                    if case == "cursor":
+                        assert cursor[1] == len(draft), cursor
+                    terminal.send(b"\x05\x15")
+                terminal.quit()
+                expected_prompts = {"idle": [draft], "busy": ["hold active"]}.get(case, [])
+                assert server.prompts == expected_prompts, (label, case, server.prompts)
+                print("PASS", label, "auto-send", case)
+    finally:
+        server.finish_response.set()
+        server.echo_input = False
+
+
+def compare_widgets(host, frontend, server, fixture):
+    port = server.server_port
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         version = subprocess.check_output([host, "--version"], text=True).split()[-1]
@@ -1330,6 +1512,7 @@ def compare_widgets(host, frontend, port, fixture):
         native = [host, "--native-tui", "--tui-mode", "fullscreen"]
         reference = {}
         for label, command in [("native", native), ("extension", frontend)]:
+            check_auto_send(command, root / "project", env, server, label)
             with Terminal([*command, "--session-dir", root / label], root / "project", env) as terminal:
                 terminal.resize(38, 116)
                 terminal.wait_screen("(fixture) parity-model")
@@ -1392,6 +1575,56 @@ def compare_widgets(host, frontend, port, fixture):
                 terminal.send(b"\x1b")
                 terminal.wait_screen("Esc abort · /help")
                 terminal.quit()
+
+
+def compare_selection(host, frontend, port):
+    """Drag over a known header label. OSC 52 stays inside the PTY."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        version = subprocess.check_output([host, "--version"], text=True).split()[-1]
+        env = configure(root, port, version)
+        env.pop("NO_COLOR", None)
+        (root / "agent/.setup_done").touch()
+        prefs = root / "agent/settings.json"
+        original = json.loads(prefs.read_text())
+        native = [host, "--native-tui", "--tui-mode", "fullscreen"]
+        reference = {}
+        for label, command in [("native", native), ("extension", frontend)]:
+            for automatic, limit in [(False, "0"), (False, "3"), (True, "0"), (True, "3")]:
+                prefs.write_text(json.dumps(dict(original, fullscreenCopyOnSelect=automatic)))
+                settings = dict(env, PI_CLIPBOARD_OSC52="1", RPI_OSC52_MAX_ENCODED_LENGTH=limit)
+                with Terminal([*command, "--no-session"], root / "project", settings) as terminal:
+                    terminal.wait_screen("(fixture) parity-model")
+                    terminal.send(b"/new\r")
+                    terminal.wait_screen("Started a new ephemeral session")
+                    terminal.send(b"kept draft")
+                    terminal.wait_screen("kept draft")
+                    lines, _ = screen(terminal.output, *terminal.size)
+                    text = "Enter send"
+                    y, row = next((i, line) for i, line in enumerate(lines, 1) if text in line)
+                    x = row.index(text) + 1
+                    end = x + len(text) - 1
+                    drag = f"\x1b[<0;{x};{y}M\x1b[<32;{end};{y}M\x1b[<0;{end};{y}m".encode()
+                    offset = len(terminal.output)
+                    terminal.send(drag + (b"" if automatic else b"\x18"))
+                    marker = "Selection kept; press Ctrl+X to retry."
+                    if limit == "0":
+                        payload = b"\x1b]52;c;" + base64.b64encode(text.encode()) + b"\x07"
+                        terminal.wait_for(payload, offset=offset, visible=False)
+                        marker = "kept draft" if automatic else "Copied selection to the clipboard."
+                    name = f"selection auto={automatic} limit={limit}"
+                    check_frame(reference, label, terminal, name, b"", marker)
+                    assert terminal.output[offset:].count(b"\x1b]52;") == int(limit == "0")
+                    # A second shortcut must use the same selection on success and failure.
+                    offset = len(terminal.output)
+                    terminal.send(b"\x18")
+                    if limit == "0":
+                        terminal.wait_for(payload, offset=offset, visible=False)
+                    else:
+                        terminal.wait_for(b"Selection kept", offset=offset)
+                        assert b"\x1b]52;" not in terminal.output[offset:]
+                    terminal.send(b"\x15")
+                    terminal.quit()
 
 
 def compare_clipboard(host, frontend, server):
@@ -2292,6 +2525,9 @@ def compare_interactions(host, frontend, port, sessions):
                 selection += ["--session", session_dir / journal]
             with Terminal([*command, *selection], root / "project", env) as terminal:
                 for name, keys, marker in steps:
+                    if name == "all projects":
+                        # Keep the project suffix visible under long macOS TMPDIRs.
+                        terminal.resize(38, max(116, len(str(root)) + 60))
                     check_frame(reference, label, terminal, name, keys, marker)
                 terminal.quit()
 
@@ -2620,7 +2856,8 @@ def compare_long_tree(host, frontend, server):
 def run_suite(host, frontend, suite, ask_user):
     # Each scenario owns its model gates. A failed dialog must not leave
     # another scenario waiting on the same request.
-    model = {"tools": ToolModel, "tasks": TaskModel}.get(suite, Model)
+    model = {"tools": ToolModel, "live_tools": ToolModel, "retry": RetryModel,
+             "tasks": TaskModel}.get(suite, Model)
     with ThreadingHTTPServer(("127.0.0.1", 0), model) as server:
         server.prompts = []
         server.tree_requests = []
@@ -2646,9 +2883,11 @@ def run_suite(host, frontend, suite, ask_user):
             elif suite == "durable":
                 compare_durable(host, frontend, server.server_port)
             elif suite == "widgets":
-                compare_widgets(host, frontend, server.server_port, ask_user)
+                compare_widgets(host, frontend, server, ask_user)
             elif suite == "tasks":
                 compare_tasks(host, frontend, server.server_port, ask_user)
+            elif suite == "selection":
+                compare_selection(host, frontend, server.server_port)
             elif suite == "clipboard":
                 compare_clipboard(host, frontend, server)
             elif suite == "selectors":
@@ -2691,6 +2930,8 @@ def run_suite(host, frontend, suite, ask_user):
                 compare_resources(host, frontend, server)
             elif suite == "providers":
                 compare_providers(host, frontend, server.server_port)
+            elif suite in ("live_tools", "retry"):
+                compare_live(host, frontend, server, suite == "retry")
             elif suite == "tools":
                 compare_tools(host, frontend, server.server_port)
             elif suite in ("sessions", "controls"):
@@ -2739,6 +2980,10 @@ if __name__ == "__main__":
                         help="compare navigation through three native transcript pages")
     suites.add_argument("--notices", action="store_true",
                         help="compare release notes, resume and export notices on a matching host")
+    suites.add_argument("--live-tools", action="store_true",
+                        help="compare streamed tool cards before the calls execute")
+    suites.add_argument("--retry", action="store_true",
+                        help="compare provider backoff, countdown and successful recovery")
     suites.add_argument("--tools", action="store_true",
                         help="compare read, edit and bash cards and history with a matching host")
     suites.add_argument("--auth", action="store_true",
@@ -2751,6 +2996,8 @@ if __name__ == "__main__":
                         help="compare extension panel layouts, voice stage and side conversations")
     suites.add_argument("--tasks", nargs=2, type=Path, metavar=("PLAN", "TODO"),
                         help="compare plan and todo tools, commands and journal restore")
+    suites.add_argument("--selection", action="store_true",
+                        help="compare mouse selection, automatic copy and Ctrl+X retries")
     suites.add_argument("--clipboard", action="store_true",
                         help="compare OSC 52, fallback and multi-file image pastes")
     suites.add_argument("--selectors", action="store_true",
@@ -2782,9 +3029,9 @@ if __name__ == "__main__":
         frontend = [host, "--extension", args.extension.resolve(), "--tui", "--tui-screen=fullscreen"]
     else:
         frontend = [args.tui.resolve(), "--rpi", host, "--tui-mode", "fullscreen"]
-    choices = ("default", "selectors", "completion", "long_tree", "clipboard", "turns", "footer", "shell", "durable", "ephemeral", "fork", "initial", "project", "themes", "settings", "regular", "narrow", "startup", "session_filter", "sessions", "history", "controls", "auth", "providers", "resources", "notices", "tools", "ask_user")
+    choices = ("default", "selectors", "completion", "long_tree", "clipboard", "turns", "footer", "shell", "durable", "ephemeral", "fork", "initial", "project", "themes", "settings", "regular", "narrow", "startup", "session_filter", "sessions", "history", "controls", "auth", "providers", "resources", "notices", "tools", "live_tools", "retry", "selection", "ask_user")
     if args.shared:
-        selected = ("default", "narrow", "regular", "selectors", "turns", "long_tree", "session_filter")
+        selected = ("default", "narrow", "regular", "selectors", "turns", "long_tree", "session_filter", "live_tools", "retry", "selection")
     elif args.all:
         selected = choices
     else:
