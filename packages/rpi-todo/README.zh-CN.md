@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+[动态命令预览](../../docs/native-live-commands.md)支持 `/todo-0` 和 `/todo-0 status` 等只读快捷命令，需要单独授权。
+
 [原生服务预览](../../docs/native-plugin-services.md)允许用户单独授权 `/workflow-todo` 创建任务并返回任务 ID。
 
 [原生事件预览](../../docs/native-plugin-events.md)支持在明确授权后将任务完成数和总数显示在 Run Stats 中。常规安装保持原有行为。

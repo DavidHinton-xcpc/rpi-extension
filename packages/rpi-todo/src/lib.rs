@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(rpi_live_commands)]
+mod commands;
 mod lifecycle;
 #[cfg(rpi_plugin_services)]
 mod service;
@@ -24,6 +26,8 @@ const TODO_ENTRY: &str = "todo-state";
 
 struct Registration {
     runtime: PluginApi,
+    #[cfg(rpi_live_commands)]
+    commands: Option<i64>,
     #[cfg(rpi_plugin_events)]
     changes: Option<i64>,
     store: Mutex<Store>,
@@ -36,6 +40,8 @@ struct Registration {
 impl Registration {
     fn new(runtime: PluginApi) -> Self {
         Self {
+            #[cfg(rpi_live_commands)]
+            commands: commands::install(&runtime),
             #[cfg(rpi_plugin_events)]
             changes: rpi_plugin_sdk::plugin_events::publisher(&runtime, "todo.changed").ok(),
             runtime,
@@ -183,6 +189,8 @@ impl Registration {
         let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         match restored {
             Ok((restored, value)) => {
+                #[cfg(rpi_live_commands)]
+                self.sync_commands(&restored);
                 store.committed = restored;
                 store.recovery = Recovery::Ready;
                 Ok(value)
@@ -191,6 +199,8 @@ impl Registration {
                 let error = format!(
                     "todo restore failed: {error}; explicitly reload the session before retrying"
                 );
+                #[cfg(rpi_live_commands)]
+                self.sync_commands(&TodoState::default());
                 store.recovery = Recovery::Blocked(error.clone());
                 Err(error)
             }
@@ -276,6 +286,8 @@ impl Registration {
                 json!({"total":next.todos.len(),"completed":completed}),
             )
         });
+        #[cfg(rpi_live_commands)]
+        self.sync_commands(&next);
         self.store
             .lock()
             .unwrap_or_else(|p| p.into_inner())

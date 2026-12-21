@@ -8,6 +8,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('native', type=Path)
 parser.add_argument('output', type=Path)
 parser.add_argument('--services', action='store_true', help='also build the Workflow to Todo service preview')
+parser.add_argument('--commands', action='store_true', help='enable dynamic Todo commands')
 args = parser.parse_args()
 sdk = (args.native / 'crates/rpi-plugin-sdk').resolve(strict=True)
 if not (sdk / 'src/plugin_events.rs').is_file():
@@ -17,7 +18,11 @@ root = args.output.resolve()
 root.mkdir(parents=True, exist_ok=False)
 names = ['rpi-todo', 'rpi-run-stats']
 flags = ['--check-cfg', 'cfg(rpi_plugin_events)', '--cfg', 'rpi_plugin_events',
-         '--check-cfg', 'cfg(rpi_plugin_services)']
+         '--check-cfg', 'cfg(rpi_plugin_services)', '--check-cfg', 'cfg(rpi_live_commands)']
+if args.commands:
+    if not (sdk / 'src/live_commands.rs').is_file():
+        parser.error('expected a pi-rust checkout with live commands')
+    flags.extend(['--cfg', 'rpi_live_commands'])
 if args.services:
     if not (sdk / 'src/plugin_services.rs').is_file():
         parser.error('expected a pi-rust checkout with native plugin services')
