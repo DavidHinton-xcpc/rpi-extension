@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md)
 
+The [live commands preview](../../docs/native-live-commands.md) adds separately authorized read-only shortcuts such as `/todo-0` and `/todo-0 status`.
+
 The [native service preview](../../docs/native-plugin-services.md) adds a separately authorized `/workflow-todo` command that creates a task and returns its ID.
 
 The [native events preview](../../docs/native-plugin-events.md) can show Todo counts in Run Stats with an explicit user grant. Standard installs are unchanged.
