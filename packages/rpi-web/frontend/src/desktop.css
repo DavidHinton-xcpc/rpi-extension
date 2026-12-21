@@ -570,9 +570,22 @@
   align-items: center;
   justify-content: center;
 }
-.session-select-checkbox[aria-checked="true"] {
+.session-select-checkbox[aria-checked="true"],
+.workspace .session-select-checkbox[aria-checked="true"] {
   background: var(--text);
   border-color: var(--text);
+  color: var(--bg);
+}
+/* A selected checkbox keeps its checked surface while hovered. The generic
+   `button:hover` rule has the same two-class weight as the checked state and
+   would otherwise repaint the last clicked box with the light hover fill
+   under its light check mark. */
+@media (hover: hover) {
+  .workspace .session-select-checkbox[aria-checked="true"]:hover:not(:disabled) {
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--bg);
+  }
 }
 .project-session.selected {
   background: var(--hover);

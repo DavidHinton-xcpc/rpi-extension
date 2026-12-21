@@ -2128,6 +2128,36 @@ test("multi-select session actions pin and archive in bulk", async ({
   ).toBeVisible();
 });
 
+test("a hovered selected checkbox keeps its checked styling like the earlier rows", async ({
+  page,
+}) => {
+  await mockHost(page, { additionalSessions: 2 });
+  await page.goto("/");
+  await clickRowAction(page, "Session actions: Mock session");
+  await page
+    .getByRole("menuitem", { name: "Multi-select", exact: true })
+    .first()
+    .click();
+  const first = page.getByRole("checkbox", {
+    name: "Select session: Mock session",
+  });
+  const last = page.getByRole("checkbox", {
+    name: "Select session: Recent session 2",
+  });
+  await last.click();
+  const background = (locator: typeof first) =>
+    locator.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const settled = await background(first);
+  await expect(last).toHaveAttribute("aria-checked", "true");
+  // The last clicked row is still under the pointer; its checked fill must not
+  // flip to the generic light button hover color while its check mark stays
+  // light.
+  await last.hover();
+  await expect
+    .poll(() => background(last))
+    .toBe(settled);
+});
+
 test("multi-select session actions delete sessions in bulk", async ({
   page,
 }) => {
