@@ -5060,3 +5060,41 @@ details[open] > summary:before {
 :root[data-theme="dark"] .rpi-logo {
   filter: invert(1);
 }
+
+/* Released history blocks: collapsed strip keeps scroll height, click to restore. */
+.history-block-collapsed {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.35em;
+  cursor: pointer;
+  user-select: none;
+}
+@media (hover: hover) {
+  .history-block-collapsed:hover {
+    color: var(--blue-text);
+  }
+}
+.image-cold-entry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--bg);
+}
+.image-cold-entry:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.image-cold-entry svg {
+  opacity: 0.8;
+}

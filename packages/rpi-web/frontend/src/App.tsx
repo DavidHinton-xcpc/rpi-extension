@@ -37,6 +37,7 @@ import {
   ListOrdered,
   ListTodo,
   Loader2,
+  Image,
   LogOut,
   Maximize2,
   Minimize2,
@@ -125,6 +126,10 @@ import { ResourcePanel } from "./ResourcePanel";
 import { useTheme } from "./useTheme";
 import { useComposerRuntimeLabels } from "./useComposerRuntimeLabels";
 import { useHistoricalMessages } from "./useHistoricalMessages";
+import {
+  segmentBlocks,
+  stripReleasedImages,
+} from "./historyBlocks";
 import { AskCard } from "./AskCard";
 import { askInfo, isAskTool } from "./ask";
 import { DelegationCard } from "./DelegationCard";
@@ -1223,6 +1228,14 @@ export default function App() {
   const followingRef = useRef(true);
   const [following, setFollowing] = useState(true);
   const [liveRows, setRows] = useState<Row[]>([]);
+  const [blockStarts, setBlockStarts] = useState<string[]>([]);
+  const [releasedBlocks, setReleasedBlocks] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [coldImageLoading, setColdImageLoading] = useState("");
+  const blocksSession = useRef("");
+  const blockActivity = useRef(0);
+  const blockScanFrame = useRef(0);
   const [bufferedAssistant, setBufferedAssistant] = useState<
     (BufferedAssistantView & { binding: string }) | null
   >(null);
@@ -1508,6 +1521,105 @@ export default function App() {
     () => groupConsecutiveGoalWaits(transcriptRows),
     [transcriptRows],
   );
+  useEffect(() => {
+    if (blocksSession.current !== sessionId) {
+      blocksSession.current = sessionId;
+      setBlockStarts([]);
+      setReleasedBlocks(new Set());
+    }
+  }, [sessionId]);
+  const blocks = useMemo(
+    () => segmentBlocks(displayedRows, blockStarts),
+    [displayedRows, blockStarts],
+  );
+  const renderedBlocks = useMemo(
+    () =>
+      blocks.map((block) =>
+        releasedBlocks.has(block.cursor)
+          ? { ...block, rows: stripReleasedImages(block.rows) }
+          : block,
+      ),
+    [blocks, releasedBlocks],
+  );
+  const expandBlock = useCallback((cursor: string) => {
+    setReleasedBlocks((previous) => {
+      if (!previous.has(cursor)) return previous;
+      const next = new Set(previous);
+      next.delete(cursor);
+      return next;
+    });
+  }, []);
+  const loadColdImage = useCallback(
+    async (row: Extract<Row, { kind: "image" }>) => {
+      const entryId = row.id.replace(/:(image|b)\d+$/, "");
+      if (!entryId || coldImageLoading === row.id || !sessionId) return;
+      setColdImageLoading(row.id);
+      try {
+        const page = await api.messageWindow(sessionId, {
+          anchorId: entryId,
+          limit: 1,
+        });
+        const loaded = rowsFromMessages(page.messages);
+        const image = loaded.find((candidate) => candidate.kind === "image");
+        if (image) {
+          setRows((previous) =>
+            previous.map((candidate) =>
+              candidate.kind === "image" && candidate.id === row.id
+                ? { ...candidate, image: image.image, released: false }
+                : candidate,
+            ),
+          );
+        }
+      } finally {
+        setColdImageLoading("");
+      }
+    },
+    [sessionId, coldImageLoading],
+  );
+  const scanBlocks = useCallback(() => {
+    const idle = performance.now() - blockActivity.current >= 25_000;
+    blockActivity.current = performance.now();
+    const node = transcriptRef.current;
+    if (!node || !renderedBlocks.length) return;
+    const box = node.getBoundingClientRect();
+    const margin = Math.max(box.height, 240);
+    const releaseOutside = following || idle;
+    const rects: { cursor: string; top: number; bottom: number }[] = [];
+    node.querySelectorAll<HTMLElement>("[data-block-top]").forEach((element) => {
+      const cursor = element.dataset.blockTop;
+      if (!cursor) return;
+      const rect = element.getBoundingClientRect();
+      rects.push({ cursor, top: rect.top, bottom: rect.bottom });
+    });
+    if (!rects.length) return;
+    const tailCursor = renderedBlocks[renderedBlocks.length - 1]?.cursor ?? "";
+    const next = new Set(releasedBlocks);
+    let changed = false;
+    for (const rect of rects) {
+      const outside =
+        rect.bottom < box.top - margin || rect.top > box.bottom + margin;
+      if (!outside && next.has(rect.cursor)) {
+        next.delete(rect.cursor);
+        changed = true;
+      } else if (
+        outside &&
+        rect.cursor !== tailCursor &&
+        releaseOutside &&
+        !next.has(rect.cursor)
+      ) {
+        next.add(rect.cursor);
+        changed = true;
+      }
+    }
+    if (changed) setReleasedBlocks(next);
+  }, [following, renderedBlocks, releasedBlocks]);
+  useEffect(() => {
+    if (!blocks.length) return;
+    const timer = window.setInterval(() => {
+      if (performance.now() - blockActivity.current >= 30_000) scanBlocks();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [blocks.length, scanBlocks]);
   // The footer totals every finished native run in the session. Per-row timing
   // queries are bounded by the visible transcript window and can exclude older
   // rounds after pagination or a history jump.
@@ -4305,6 +4417,12 @@ export default function App() {
         streamingAssistant.current = null;
         setAssistantStreamRevision((revision) => revision + 1);
         const restored = installTranscriptWindow(snapshot);
+        setBlockStarts((previous) => {
+          const firstRestored = restored[0]?.id ?? "";
+          return previous.includes(firstRestored) || !firstRestored
+            ? previous
+            : [firstRestored, ...previous];
+        });
         setRows((previous) =>
           retainDelegationProgress(
             restoreRowsWithNotes(restored, previous),
@@ -5790,6 +5908,12 @@ export default function App() {
         autoEarlierRetries.current.delete(cursor);
         const older = rowsFromMessages(page.messages);
         const nextId = page.firstId ?? "";
+        const blockStart = older[0]?.id ?? nextId;
+        setBlockStarts((previous) =>
+          previous.includes(blockStart)
+            ? previous
+            : [blockStart, ...previous],
+        );
         const more = Boolean(
           ("hasMoreBefore" in page ? page.hasMoreBefore : page.hasMore) &&
           nextId &&
@@ -7956,6 +8080,11 @@ export default function App() {
                 }}
                 onScroll={(event) => {
                   const node = event.currentTarget;
+                  if (!blockScanFrame.current)
+                    blockScanFrame.current = requestAnimationFrame(() => {
+                      blockScanFrame.current = 0;
+                      scanBlocks();
+                    });
                   if (historical.active) {
                     followingRef.current = false;
                     setFollowing(false);
@@ -8172,7 +8301,22 @@ export default function App() {
                       sessionId={sessionId}
                       enabled={!desktopAttached && !loadingSession && !connectionFailed}
                     >
-                      {displayedRows.map((row) => {
+                      {renderedBlocks.map((block) => {
+                        if (releasedBlocks.has(block.cursor))
+                          return (
+                            <button
+                              key={block.cursor}
+                              type="button"
+                              className="history-block-collapsed"
+                              data-block-top={block.cursor}
+                              onClick={() => expandBlock(block.cursor)}
+                              aria-label={t("historyBlockExpand")}
+                              title={t("historyBlockExpand")}
+                            >
+                              <span aria-hidden="true">···</span>
+                            </button>
+                          );
+                        return block.rows.map((row, index) => {
                         // A historical window may begin mid-run, without all run
                         // boundaries. Keep every update visible instead of folding
                         // separate executions into an apparently current todo card.
@@ -8185,6 +8329,9 @@ export default function App() {
                           <div
                             className="transcript-row"
                             data-transcript-row={row.id}
+                            data-block-top={
+                              index === 0 ? block.cursor : undefined
+                            }
                             key={row.id}
                           >
                             {group !== null && !foldedTool && (
@@ -8228,6 +8375,10 @@ export default function App() {
                                     `${streamingAssistant.current}:`,
                                   )
                                 }
+                                onLoadColdImage={loadColdImage}
+                                coldImagePending={
+                                  coldImageLoading === row.id
+                                }
                               />
                             )}
                             {!desktopAttached && group !== null && !foldedTool &&
@@ -8248,6 +8399,7 @@ export default function App() {
                             ))}
                           </div>
                         );
+                      });
                       })}
                     </ToolProgramProvider>
                     {visibleBufferedAssistant?.rows.map((row) => (
@@ -8298,7 +8450,7 @@ export default function App() {
                     followingRef.current = false;
                     setFollowing(false);
                     continueEarlier.current = null;
-                    historical.open(target);
+                    historical.open(target, true);
                   }}
                   rows={displayedRows}
                   transcript={transcriptRef}
@@ -9400,6 +9552,38 @@ function ImagePreview({
   );
 }
 
+function ImageColdEntry({
+  row,
+  language,
+  onLoad,
+  pending,
+}: {
+  row: Extract<Row, { kind: "image" }>;
+  language: Language;
+  onLoad?: (row: Extract<Row, { kind: "image" }>) => void;
+  pending?: boolean;
+}) {
+  const t = (key: MessageKey) => translate(language, key);
+  return (
+    <figure className="transcript-image image-cold">
+      <button
+        type="button"
+        className="image-cold-entry"
+        onClick={() => void onLoad?.(row)}
+        disabled={pending || !onLoad}
+        aria-label={t("imageColdLoad")}
+        title={t("imageColdLoad")}
+      >
+        {pending ? (
+          <Loader2 size={14} className="spin" aria-hidden="true" />
+        ) : (
+          <Image size={14} aria-hidden="true" />
+        )}
+      </button>
+    </figure>
+  );
+}
+
 const RowView = memo(function RowView({
   row,
   language,
@@ -9415,6 +9599,8 @@ const RowView = memo(function RowView({
   rewindPending,
   assistantStreamRevision,
   thinkingStreaming,
+  onLoadColdImage,
+  coldImagePending,
 }: {
   row: Row;
   language: Language;
@@ -9431,6 +9617,8 @@ const RowView = memo(function RowView({
   /** Changes when a streaming assistant turn starts or ends. */
   assistantStreamRevision?: number;
   thinkingStreaming?: boolean;
+  onLoadColdImage?: (row: Extract<Row, { kind: "image" }>) => void;
+  coldImagePending?: boolean;
 }) {
   const t = (key: MessageKey) => translate(language, key);
   if (row.kind === "boundary") return null;
@@ -9484,6 +9672,15 @@ const RowView = memo(function RowView({
   }
 
   if (row.kind === "image") {
+    if (row.released || (!row.image.url && !row.image.data))
+      return (
+        <ImageColdEntry
+          row={row}
+          language={language}
+          onLoad={onLoadColdImage}
+          pending={coldImagePending}
+        />
+      );
     return <ImagePreview image={row.image} language={language} />;
   }
   if (row.kind === "thinking") {
