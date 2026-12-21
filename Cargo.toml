@@ -75,6 +75,7 @@ async-trait = "0.1"
 sha2 = "0.10"
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rpi_plugin_events)'] }
 unsafe_code = "forbid"
 
 [profile.release]

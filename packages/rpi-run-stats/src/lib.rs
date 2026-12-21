@@ -111,6 +111,8 @@ extern "C" fn finish_shutdown(owner: *mut c_void) -> i32 {
 }
 
 struct Stats {
+    #[cfg(rpi_plugin_events)]
+    todo_progress: Option<(u64, u64)>,
     publish_attempted: bool,
     last_publication: Option<String>,
     last_visibility: Option<bool>,
@@ -138,6 +140,8 @@ struct Stats {
 impl Default for Stats {
     fn default() -> Self {
         Self {
+            #[cfg(rpi_plugin_events)]
+            todo_progress: None,
             publish_attempted: false,
             last_publication: None,
             last_visibility: None,
@@ -183,6 +187,8 @@ impl Stats {
                 self.enabled = enabled;
                 self.anchor = anchor;
             }
+            #[cfg(rpi_plugin_events)]
+            EventTag::SessionTree => self.todo_progress = None,
             EventTag::AgentStart => {
                 self.rounds += 1;
                 self.running = true;
@@ -399,6 +405,13 @@ fn publish(runtime: &PluginApi, stats: &mut Stats) {
 
     let value = panel(&stats.snapshot(now), &stats.anchor);
     let mut args = json!({"op":"update","id":KEY,"text":value["lines"][0]});
+    #[cfg(rpi_plugin_events)]
+    if let Some((done, total)) = stats.todo_progress {
+        args["text"] = json!(format!(
+            "{} │ Todo: {done}/{total}",
+            value["lines"][0].as_str().unwrap_or_default()
+        ));
+    }
     if stats.supports_highlights != Some(false) {
         args["highlights"] = value["highlights"].clone();
     }
@@ -508,6 +521,14 @@ fn command(args, out, owner) {
     };
     let mut stats = registration.stats.lock().unwrap_or_else(|p| p.into_inner());
     let envelope: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+    #[cfg(rpi_plugin_events)]
+    if envelope["args"].as_str().is_some_and(|s| s.trim() == "todos") {
+        let text = stats.todo_progress
+            .map(|(done, total)| format!("Todo: {done}/{total}"))
+            .unwrap_or_else(|| "尚未收到任务进度".into());
+        out.write(json!({"kind":"message", "text":text}).to_string());
+        return 0;
+    }
     let text = match envelope
         .get("args")
         .and_then(Value::as_str)
@@ -540,12 +561,29 @@ fn command(args, out, owner) {
     0
 }
 }
+#[cfg(rpi_plugin_events)]
+rpi_plugin_sdk::plugin_event_handler! {
+    fn todo_changed(input, owner) {
+        let Some(registration) = Registration::lookup(owner) else { return 1; };
+        let Ok(event) = serde_json::from_str::<Value>(input) else { return 1; };
+        let data = &event["data"];
+        let (Some(total), Some(done)) = (data["total"].as_u64(), data["completed"].as_u64())
+            else { return 1; };
+        if event["topic"] != "todo.changed" || done > total { return 1; }
+        // The existing timer refreshes the footer. No host calls in a listener.
+        registration.stats.lock().unwrap_or_else(|p| p.into_inner()).todo_progress = Some((done, total));
+        0
+    }
+}
+
 fn register(api: &PluginApi, cleanup: Option<lifecycle::Register>) -> i32 {
     let Some(register) = api.register_event_handler else {
         return 1;
     };
     for tag in [
         EventTag::SessionStart,
+        #[cfg(rpi_plugin_events)]
+        EventTag::SessionTree,
         EventTag::SessionShutdown,
         EventTag::AgentStart,
         EventTag::AgentEnd,
@@ -606,6 +644,8 @@ fn register(api: &PluginApi, cleanup: Option<lifecycle::Register>) -> i32 {
             return rc;
         }
     }
+    #[cfg(rpi_plugin_events)]
+    let _ = rpi_plugin_sdk::plugin_events::subscribe(api, "todo.changed", todo_changed);
     if registration.start_timer().is_err() {
         if cleanup.is_none() {
             Registration::remove(api.user_data);
@@ -922,7 +962,10 @@ mod tests {
             .iter()
             .filter(|(owner, args)| *owner == 2 && args["op"] == "update")
             .count();
-        assert_eq!(hidden_updates, 0, "the hidden monitor still sent UI updates");
+        assert_eq!(
+            hidden_updates, 0,
+            "the hidden monitor still sent UI updates"
+        );
         assert!(!ui
             .iter()
             .any(|(owner, args)| *owner == 2 && args["op"] == "show"));

@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md)
 
+The [native events preview](../../docs/native-plugin-events.md) can show Todo counts in Run Stats with an explicit user grant. Standard installs are unchanged.
+
 Pi-compatible session todo extension for the rpi Rust agent.
 
 An interactive user can open the same branch state with `/todos`. Use `includeDone: true` when checking completed items alongside pending work.
