@@ -128,6 +128,15 @@ def exercise(proc, policy, grant, commands):
         stale('todo-0', first)
         assert 'New task' in call('execute_command', command='todo-0')['text']
         token = catalog()['todo-0']['liveCommandId']
+        # Reuse the same numeric ID and status in a different snapshot. Even
+        # before a catalog refresh, an old callback must not show the new text.
+        call('append_entry', customType='todo-state', data={
+            'todos': [{'id': 0, 'text': 'alternate task', 'status': 'pending'}], 'nextId': 1})
+        refused = call('execute_command', command='todo-0', liveCommandId=token)
+        assert 'error' in refused and 'alternate task' not in str(refused), refused
+        stale('todo-0', token)
+        assert 'alternate task' in call('execute_command', command='todo-0')['text']
+        token = catalog()['todo-0']['liveCommandId']
         command_file.unlink()
         call('reload_resources')
         call('execute_command', command='todos')
