@@ -72,7 +72,7 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def run(root, server, runtime, plugin, legacy, restricted, deferred):
+def run(root, server, runtime, plugin, legacy, restricted, deferred, exact):
     server.requests, server.plan = [], []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     agent = root / 'agent'
@@ -87,6 +87,11 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred):
     env = dict(PATH=os.environ['PATH'], HOME=str(root), TMPDIR=str(root), RPI_CODING_AGENT_DIR=str(agent))
     cmd = [runtime, '--mode', 'rpc', '--local-only', '--no-session', '--no-context-files', '--no-skills',
            '--no-prompt-templates', '--no-approve', '--extension', plugin, '--provider', 'fixture', '--model', 'local']
+    if exact:
+        profile = root / 'resources.json'
+        profile.write_text(json.dumps({'version': 1, 'extensions': [str(plugin)], 'tools': {'mode': 'default'}}))
+        cmd = [runtime, '--mode', 'rpc', '--resource-config', profile, '--session-id', 'review-fixture',
+               '--provider', 'fixture', '--model', 'local']
     if restricted:
         cmd += ['--tools', 'mcp_list,mcp_call']
     with subprocess.Popen(cmd, cwd=root, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -96,7 +101,7 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred):
                 frames.put(json.loads(line))
         threading.Thread(target=collect, daemon=True).start()
 
-        def command(kind, **args):
+        def command(kind, *, success=True, **args):
             key = str(time.monotonic_ns())
             print(json.dumps(dict(type=kind, id=key, **args)), file=proc.stdin, flush=True)
             done, response = kind != 'prompt', None
@@ -104,7 +109,7 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred):
             while not done or response is None:
                 msg = frames.get(timeout=max(0, deadline - time.monotonic()))
                 if msg.get('id') == key:
-                    assert msg['success'], msg
+                    assert msg['success'] == success, msg
                     response = msg
                 elif msg['type'] == 'agent_settled':
                     done = True
@@ -147,10 +152,51 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred):
             return fn['parameters']['required']
 
         try:
-            assert frames.get(timeout=10)['type'] == 'ready'
+            ready = frames.get(timeout=10)
+            assert ready['type'] == 'ready'
             prompt('mcp_list', {'server': 'fixed'})
             tools([])
             prompt('mcp_list', {'server': 'demo'})
+            if exact:
+                tools([])
+                state = command('get_resource_state')
+                assert state['liveToolReview'] and state['hostId'] == ready['resourceState']['hostId']
+                scope = dict(hostId=state['hostId'], sessionId=state['sessionId'])
+                access = command('get_live_tool_access', **scope)
+                names = [item['name'] for item in access['requests']]
+                assert names == ['mcp__demo__echo', 'mcp__demo__old'], access
+                assert all(not r['allowed'] and not r['registered'] for r in access['requests'])
+                first = access['requests'][0]
+                assert first['extensionIndex'] == 0 and state['loadedExtensions'][0]['path'] == str(plugin)
+                change = dict(expectedRevision=access['revision'], ownerId=first['ownerId'], names=[names[0]], allow=True)
+                for invalid in (dict(scope, hostId='stale'), dict(scope, sessionId='other')):
+                    command('set_live_tool_access', success=False, change=change, **invalid)
+                for invalid in (dict(change, ownerId=0), dict(change, names=['read']), dict(change, names=['unseen'])):
+                    command('set_live_tool_access', success=False, change=invalid, **scope)
+                command('set_active_tools', success=False, tools=['read'])
+                granted = command('set_live_tool_access', change=change, **scope)
+                command('set_live_tool_access', success=False, change=change, **scope)
+                tools([])
+                prompt('mcp_list', {'server': 'demo'})
+                tools(names[:1])
+                assert names[0] in command('get_resource_state')['modelEffectiveTools']
+                _, result = discovered(names[0], {'first': 'permitted'})
+                assert result == 'called echo', result
+                revoke = dict(change, expectedRevision=granted['revision'], allow=False)
+                removed = command('set_live_tool_access', change=revoke, **scope)
+                tools([])
+                assert names[0] not in command('get_resource_state')['modelEffectiveTools']
+                _, error = prompt(names[0], {'first': 'revoked'})
+                assert 'not found' in error and len((root / 'calls').read_text().splitlines()) == 1
+                command('set_live_tool_access', change=dict(change, expectedRevision=removed['revision']), **scope)
+                prompt('mcp_list', {'server': 'demo'})
+                tools(names[:1])
+                _, result = discovered(names[0], {'first': 'again'})
+                assert result == 'called echo'
+                command('stop')
+                assert proc.wait(timeout=10) == 0
+                print('PASS exact', target['exposure'], 'default denial, owner, stale grants, subset, revoke and regrant')
+                return
             if legacy or restricted:
                 tools([])
                 _, result = prompt('mcp_call', {'server': 'demo', 'tool': 'echo', 'arguments': {'first': 'fixed'}})
@@ -225,7 +271,8 @@ if __name__ == '__main__':
         parser.add_argument('--legacy', action='store_true')
         parser.add_argument('--restricted', action='store_true')
         parser.add_argument('--deferred', action='store_true')
+        parser.add_argument('--exact', action='store_true')
         args = parser.parse_args()
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Model) as http:
             run(Path(tmp).resolve(), http, args.runtime.resolve(strict=True), args.plugin.resolve(strict=True),
-                args.legacy, args.restricted, args.deferred)
+                args.legacy, args.restricted, args.deferred, args.exact)

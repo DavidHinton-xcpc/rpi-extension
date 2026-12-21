@@ -372,6 +372,13 @@ A changed definition receives a fresh token. A stale call cannot reconnect
 or retry automatically. A failed host update retains the previous registration,
 and the adapter refuses calls if the remote signature no longer matches.
 
+In an exact `default` session with review support, targeted discovery proposes
+names to the host. Review the loaded extension and names in local WorkrPi,
+then repeat `mcp_list`. Only approved names are published. Revocation retires
+the token. A new host requires new grants. `only` and `none` remain sealed.
+The fixed dispatcher still enforces its own `toolPolicy`. Add `--exact` to
+either smoke command above to exercise review, revocation and reauthorization.
+
 ### Regression checks
 
 The guidance/schema regression tests consume the same metadata helper and JSON

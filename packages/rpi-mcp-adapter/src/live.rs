@@ -168,7 +168,43 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
     if live.stop.check().is_err() || control.check().is_err() {
         return;
     }
+    let mut wanted = BTreeMap::new();
+    if let Ok(Some((_, tools))) = &catalog {
+        for tool in tools {
+            if let Some(name) = public_name(&target.server, tool) {
+                wanted
+                    .entry(name)
+                    .and_modify(|old| *old = None)
+                    .or_insert(Some(tool));
+            }
+        }
+    }
+    // Ask only about this registration's own receipts. A partial grant can
+    // publish its permitted subset without granting the rest of the batch.
+    let proposed: Vec<_> = wanted
+        .iter()
+        .filter_map(|(name, t)| t.is_some().then_some(name))
+        .collect();
+    let scope = reg
+        .call_host(
+            rpi_plugin_sdk::RuntimeActionId::GetActiveTools.into(),
+            json!({"livePublication":proposed}),
+        )
+        .ok();
     let mut servers = live.servers.lock().unwrap();
+    if let Some(scope) = scope.filter(|scope| scope["reviewed"] == true) {
+        let (Some(allowed), Some(current)) =
+            (scope["allowed"].as_array(), scope["current"].as_array())
+        else {
+            return;
+        };
+        wanted.retain(|name, _| allowed.iter().any(|n| n == name.as_str()));
+        if let Some(server) = servers.get_mut(&target) {
+            server
+                .tools
+                .retain(|_, item| current.iter().any(|t| t == item.token));
+        }
+    }
     let old = servers.get(&target);
     let publish = |remove: &[i32], definitions: &[Value]| {
         replace_live_tools(
@@ -181,8 +217,8 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
             super::tool_destroy,
         )
     };
-    let (lease, tools) = match catalog {
-        Ok(Some((lease, tools))) => (lease, tools),
+    let lease = match &catalog {
+        Ok(Some((lease, _))) => lease.clone(),
         _ => {
             if let Some(old) = old {
                 let remove = old.tools.values().map(|e| e.token).collect::<Vec<_>>();
@@ -194,22 +230,12 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
         }
     };
     let same = old.is_some_and(|old| old.lease.same_connection(&lease));
-    let mut wanted = BTreeMap::new();
-    for tool in tools {
-        if let Some(name) = public_name(&target.server, &tool) {
-            // Ambiguous remote names cannot be dispatched reliably.
-            wanted
-                .entry(name)
-                .and_modify(|old| *old = None)
-                .or_insert(Some(tool));
-        }
-    }
     // Move only changed definitions. Stable tokens keep unrelated in-flight
     // calls valid. Retire the old connection's entire generation on reconnect.
     let mut remove = Vec::new();
     if let Some(old) = old {
         for (name, entry) in &old.tools {
-            if same && wanted.get(name).and_then(Option::as_ref) == Some(&entry.tool) {
+            if same && wanted.get(name).copied().flatten() == Some(&entry.tool) {
                 wanted.remove(name);
             } else {
                 remove.push(entry.token);
@@ -223,7 +249,7 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
     };
     let pending: Vec<_> = wanted
         .into_iter()
-        .filter_map(|(name, tool)| tool.map(|t| (name, t)))
+        .filter_map(|(name, tool)| tool.map(|t| (name, t.clone())))
         .collect();
     let definitions: Vec<_> = pending
         .iter()
