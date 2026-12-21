@@ -91,6 +91,11 @@ impl Completion {
         true
     }
 
+    /// A menu is up: Tab and Enter belong to it, never to the ghost.
+    pub fn is_visible(&self) -> bool {
+        self.menu.lock().unwrap().is_some()
+    }
+
     pub fn show(&self, draft: (String, usize), reply: &Value) {
         self.prepare(draft, reply);
         if let Some(menu) = self.menu.lock().unwrap().as_ref() {

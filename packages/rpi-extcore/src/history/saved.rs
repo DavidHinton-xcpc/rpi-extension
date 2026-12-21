@@ -8,16 +8,16 @@ use std::{
     time::{Duration, Instant},
 };
 pub(crate) const MAX_DISCOVERY_ENTRIES: usize = 32_768;
-pub(super) const MAX_DISCOVERY_DIRECTORIES: usize = 256;
+pub(crate) const MAX_DISCOVERY_DIRECTORIES: usize = 256;
 
-pub(super) struct DiscoveryBudget {
+pub(crate) struct DiscoveryBudget {
     deadline: Instant,
     entries: usize,
     directories: usize,
 }
 
 impl DiscoveryBudget {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             deadline: Instant::now() + Duration::from_secs(2),
             entries: 0,
@@ -25,7 +25,7 @@ impl DiscoveryBudget {
         }
     }
 
-    pub(super) fn record(&mut self, is_directory: bool) -> ResourceResult<()> {
+    pub(crate) fn record(&mut self, is_directory: bool) -> ResourceResult<()> {
         let (count, limit, message) = if is_directory {
             (
                 &mut self.directories,
@@ -49,7 +49,7 @@ impl DiscoveryBudget {
         Ok(())
     }
 
-    pub(super) fn check_deadline(&self) -> ResourceResult<()> {
+    pub(crate) fn check_deadline(&self) -> ResourceResult<()> {
         if Instant::now() >= self.deadline {
             return Err(ResourceError::new(
                 ResourceErrorKind::LimitExceeded,
