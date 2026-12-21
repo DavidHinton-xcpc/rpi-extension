@@ -78,6 +78,11 @@ impl Catalog {
             .map(|(_, id)| id)
             .or_else(|| self.live.get(name).map(|b| b.id.clone()))
     }
+    pub(crate) fn binding_id(&self, name: &str) -> Option<&str> {
+        self.live
+            .get(name.trim_start_matches('/'))
+            .map(|binding| binding.id.as_str())
+    }
     pub(crate) fn contains(&self, name: &str) -> bool {
         self.live.contains_key(name)
     }

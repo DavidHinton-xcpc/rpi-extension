@@ -3803,7 +3803,10 @@ impl ViewState {
         let items = matches
             .into_iter()
             .take(40)
-            .map(|(name, description)| json!({"text":name,"description":description,"space":false}))
+            .map(|(name, description)| {
+                json!({"text":name,"description":description,"space":false,
+                "liveCommandId":self.catalog.binding_id(&name)})
+            })
             .collect::<Vec<_>>();
         Some(json!({"start":0,"end":end,"items":items,"commandName":true}))
     }
