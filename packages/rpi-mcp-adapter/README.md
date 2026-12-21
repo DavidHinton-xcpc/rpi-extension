@@ -320,12 +320,137 @@ the original result, including structured content, is retained in result details
 
 ## Scope and validation
 
-The stable dispatcher avoids runtime tool registration. Prompts, sampling,
-elicitation, OAuth, and automatic dynamic tool registration are not implemented;
-resources are supported through `mcp_resource`, but resource updates over
-HTTP/SSE push are not wired yet. `exposure` is parsed for configuration
-compatibility; the stable dispatcher does not implement Pi's dynamic exposure
-modes.
+### Direct, deferred and CodeMode tools
+
+The normal workspace build uses the published SDK 0.31.0 and the five fixed
+tools. To try live tools before the live SDK ships, set `native` to a
+pi-rust checkout with `replace_live_tools`. Build the host and adapter together.
+The helper creates a separate Cargo manifest and lock file in a new directory.
+
+```sh
+cargo build --manifest-path "$native/Cargo.toml" -p rpi-cli
+out=$(mktemp -d "${TMPDIR%/}/mcp-live.XXXXXX")
+python3 packages/rpi-mcp-adapter/build-live.py "$native" "$out/plugin"
+plugin="$out/plugin/target/debug/librpi_mcp_adapter.dylib"
+python3 packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debug/rpi" "$plugin"
+python3 packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debug/rpi" "$plugin" --deferred
+```
+
+Use `.so` on Linux or `rpi_mcp_adapter.dll` on Windows. Load the resulting
+library with `--extension`. Set `"exposure":"direct"` on a trusted server
+in the host-selected MCP config. A targeted `mcp_list` or `mcp_call` opens
+the managed connection and publishes permitted tools for subsequent runs.
+For example, a server `demo` with an `echo` tool publishes `mcp__demo__echo`.
+The model passes the tool's own arguments. Background startup is off by default. Probes, arbitrary config paths and direct URLs cannot enable
+publication. Omitted exposure, `fixed` and `hidden` keep the fixed dispatcher.
+Use `toolPolicy` for access control.
+
+Set `"exposure":"deferred"` for on-demand schemas. After targeted discovery,
+the model can call `tool_search` with `{"query":"mcp__demo__echo","limit":1}`.
+The next provider request in that run includes matching schemas. Search again
+in a new run. Allow both `tool_search` and the desired tools when using a
+whitelist. Disabled or denied tools cannot be discovered through search.
+
+The host publishes each server's changes in one transaction. Unchanged tools
+keep their tokens. A rejected batch leaves the old catalog intact on the same
+connection. The host allows up to 128 live tools per session, with a 64 KiB
+per-tool and 512 KiB combined definition budget. Use the fixed dispatcher if
+the host lacks batch support or a catalog exceeds these limits.
+
+Only unambiguous object schemas with portable names (ASCII letters, digits,
+`_` and `-`, at most 64 bytes including the prefix) qualify. Server names
+containing `__` or ending in `_`, reserved `__rpi` properties and top-level
+`x-rpi-` keywords are skipped. Host selection, capacity and exact resource
+restrictions still apply. Older hosts keep the fixed tools.
+
+The adapter checks observed catalog changes every 250 ms. It refreshes on
+stdio notifications and notifications received in HTTP responses. Closing the
+connection or observing a failed transport withdraws its tools. Each call
+checks the current config, policy, connection generation and tool definition.
+A changed definition receives a fresh token. A stale call cannot reconnect
+or retry automatically. A failed host update retains the previous registration,
+and the adapter refuses calls if the remote signature no longer matches.
+
+In an exact `default` session with review support, targeted discovery proposes
+names to the host. Review the loaded extension and names in local WorkrPi,
+then repeat `mcp_list` for manual discovery. Only approved names are published. Revocation retires
+the token. A new host requires new grants. `only` and `none` remain sealed.
+The fixed dispatcher still enforces its own `toolPolicy`. Add `--exact` to
+either smoke command above to exercise review, revocation and reauthorization.
+
+### CodeMode-only tools
+
+Set `"exposure":"codemode"` explicitly and load the matching `rpi-codemode`
+native library alongside the live adapter. Older builds treated `codemode`
+as a compatibility setting. Review existing explicit values before upgrading.
+Remove `exposure` to keep the fixed dispatcher. The fixed `mcp_call` entry
+continues to follow `toolPolicy` independently.
+
+```json
+{"mcpServers":{"demo":{"command":"node","args":["server.js"],"exposure":"codemode"}}}
+```
+
+After discovery, the top-level `codemode` program can use `tools.list()`
+and `await tools.call('mcp__demo__echo', {value: 'hello'})`. These tools
+stay out of the provider schema list, tool search and other programs. Include
+both the entry and the target in any explicit allowlist. Each child call
+still requires host validation, approval and a current MCP binding.
+
+Run this from the extension checkout using the live build above. Adapt the
+library suffix for your platform. Add `--exact`, `--restricted`, `--mixed`
+or `--missing` to cover additional cases. `--automatic` exercises startup.
+
+```sh
+cargo build --locked -p rpi-codemode --lib
+python3 -B packages/rpi-mcp-adapter/tests/codemode_smoke.py "$native/target/debug/rpi" "$plugin" target/debug/librpi_codemode.dylib --exact --automatic
+```
+
+### Automatic discovery, recovery and configuration changes
+
+Opt in per trusted server in the selected `mcp.json`. This requires the live
+build above and a host supporting the `liveDiscovery` context. For example,
+
+```json
+{"mcpServers":{"docs":{"url":"https://docs.example/mcp","exposure":"deferred","autoDiscover":true}}}
+```
+
+`autoDiscover` must be the JSON boolean `true`. Only enabled `direct`, `deferred` and
+`codemode` servers qualify. CodeMode requires an active, compatible program entry. The session must allow `mcp_list`. A project
+configuration also needs explicit project approval via `--approve` or a saved
+trust decision. Arbitrary `configPath` arguments and direct URLs cannot opt
+in. Background discovery can launch local commands and send configured HTTP
+headers. Review the endpoint, command, working directory and environment first.
+
+Without explicit project approval, automatic stdio servers from the user
+configuration default to the configuration directory. An automatic launch
+inside the unapproved workspace is refused. Explicit foreground discovery
+retains the configured workspace behavior. Withdrawing `mcp_list` closes
+automatic connections on the next authorization check.
+
+Discovery starts asynchronously at session startup. The first model request
+may precede the catalog. Exact `default` sessions still require consent per
+tool. Automatic servers republish approved names after a review change.
+Exact `only` and `none` sessions keep their sealed catalogs. The standard SDK
+0.31.0 build keeps its five fixed tools.
+
+The observer rechecks the selected file about once per second between network
+operations (1 MiB maximum, up to 64 automatic servers per registration).
+Policy-only edits reuse the connection. Changes to connection settings or
+exposure refresh the catalog. Removing the file, invalid JSON, disabling a
+server or turning off automatic discovery retires the automatic connection.
+A manual `mcp_list` with `action: "close"` pauses automatic reconnection for
+that target until a successful targeted discovery or call, or a new host.
+
+After an observed disconnect, retries wait 1, 2, 4, 8, 16, 32 and then 60
+seconds. Thirty seconds of stable service resets the delay. Only connection
+setup and catalog discovery are retried. A failed `tools/call` can have side
+effects and is never replayed. Background startup and catalog reads each use
+at most five seconds. There is no periodic HTTP health probe.
+
+Run the smoke command above with `--automatic`, optionally adding `--deferred`,
+`--exact`, `--restricted`, or `--project-trust ambient` / `--project-trust approved`.
+
+### Regression checks
 
 The guidance/schema regression tests consume the same metadata helper and JSON
 files as tool registration, checking field descriptions/defaults, target

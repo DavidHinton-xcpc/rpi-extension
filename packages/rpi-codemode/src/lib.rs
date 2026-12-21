@@ -291,7 +291,7 @@ fn schema() -> rpi_plugin_sdk::StableToolSchema {
             "Use tools.call for a tool named release.",
         ).into()),
         parameters: StbString::from_string(json!({
-            "type":"object", "x-rpi-execution-mode":"sequential", "x-rpi-result-envelope":1, "properties": {
+            "type":"object", "x-rpi-execution-mode":"sequential", "x-rpi-result-envelope":1, "x-rpi-codemode":1, "properties": {
                 "action":{"type":"string","enum":["list","execute"],"default":"execute","description":"execute (default) runs code; list pages the effective invocation catalog without running code. Follow nextOffset until null."},
                 "code":{"type":"string","minLength":1,"description":"JavaScript async function body, not TypeScript; required for execute. 1..65536 UTF-8 bytes. Return a JSON-compatible value (up to 1 MiB)."},
                 "timeoutMs":{"type":"integer","minimum":1,"maximum":120000,"default":30000,"description":"Execute-only total deadline in milliseconds, including catalog discovery; default 30000, range 1..120000. Invalid values are rejected. Timeout does not undo tool effects."},

@@ -59,11 +59,19 @@ pub struct HttpServer {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Exposure {
+    /// Omitted exposure retains the historical fixed MCP dispatcher.
     #[default]
+    Fixed,
     Codemode,
     Deferred,
     Direct,
     Hidden,
+}
+
+impl Exposure {
+    pub fn publishes_tools(self) -> bool {
+        matches!(self, Self::Direct | Self::Deferred | Self::Codemode)
+    }
 }
 
 fn default_true() -> bool {
@@ -154,6 +162,33 @@ pub(crate) struct ServerControls {
     pub modern: bool,
 }
 
+fn tool_policy(config: &Value, server: &str) -> Result<(ToolPolicy, bool), String> {
+    let policy: ToolPolicy = match config.get("toolPolicy") {
+        Some(policy) => serde_json::from_value(policy.clone())
+            .map_err(|e| format!("invalid MCP toolPolicy for {server:?}: {e}"))?,
+        None => ToolPolicy::default(),
+    };
+    // Recognize the configured dbx binary without starting the server or
+    // guessing from model-controlled names. Other databases can be declared.
+    let database = config["kind"] == "database"
+        || config["command"]
+            .as_str()
+            .and_then(|command| command.rsplit(['/', '\\']).next())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("dbx-mcp") || name.eq_ignore_ascii_case("dbx-mcp.exe")
+            });
+    Ok((policy, database))
+}
+
+pub(crate) fn catalog_filter<'a>(
+    text: &str,
+    server: &'a str,
+) -> Result<impl Fn(&str) -> bool + 'a, String> {
+    let document: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let (policy, database) = tool_policy(&document["mcpServers"][server], server)?;
+    Ok(move |name: &str| policy.check(server, name, database).is_ok())
+}
+
 pub(crate) fn server_controls(
     text: &str,
     server: &str,
@@ -163,20 +198,7 @@ pub(crate) fn server_controls(
         serde_json::from_str(text).map_err(|e| format!("invalid mcp config: {e}"))?;
     let config = &document["mcpServers"][server];
     if let Some(tool) = tool {
-        let policy: ToolPolicy = match config.get("toolPolicy") {
-            Some(policy) => serde_json::from_value(policy.clone())
-                .map_err(|e| format!("invalid MCP toolPolicy for {server:?}: {e}"))?,
-            None => ToolPolicy::default(),
-        };
-        // Recognize the configured dbx binary without starting the server or
-        // guessing from model-controlled names. Other databases can be declared.
-        let database = config["kind"] == "database"
-            || config["command"]
-                .as_str()
-                .and_then(|command| command.rsplit(['/', '\\']).next())
-                .is_some_and(|name| {
-                    name.eq_ignore_ascii_case("dbx-mcp") || name.eq_ignore_ascii_case("dbx-mcp.exe")
-                });
+        let (policy, database) = tool_policy(config, server)?;
         policy.check(server, tool, database)?;
     }
     let startup = config
@@ -210,6 +232,21 @@ fn validate_name(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codemode_is_explicit_and_does_not_change_legacy_defaults() {
+        let config=McpConfig::parse(r#"{"mcpServers":{"old":{"command":"old"},"code":{"command":"code","exposure":"codemode"}}}"#).unwrap();
+        let McpServerConfig::Stdio(old) = &config.servers["old"] else {
+            panic!()
+        };
+        let McpServerConfig::Stdio(code) = &config.servers["code"] else {
+            panic!()
+        };
+        assert!(!old.exposure.publishes_tools());
+        assert_eq!(code.exposure, Exposure::Codemode);
+        assert!(code.exposure.publishes_tools());
+        assert!(!Exposure::Hidden.publishes_tools());
+    }
 
     #[test]
     fn parses_pi_mcp_servers_shape() {

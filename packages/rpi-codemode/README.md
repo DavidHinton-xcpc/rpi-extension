@@ -51,6 +51,17 @@ rpi --extension ./target/release/rpi_codemode.dll
 Use the artifact path from your Cargo build. When selecting tools with `--tools`,
 include `codemode` and the tools you want it to call, as in `--tools read,codemode`.
 
+## Live CodeMode exposure
+
+The companion host recognizes this static, sequential entry through
+`x-rpi-codemode: 1`. It can include active tools registered with
+`exposure: "codemode"` in a top-level program. These tools are omitted from
+ordinary model schemas and `tool_search`. Their names cannot be guessed to
+call them directly. A nested program cannot inherit the extra catalog.
+Each child keeps the normal validation, approval and cancellation path.
+Revocation blocks new calls even inside a program with a cached list.
+See [MCP setup and tests](../rpi-mcp-adapter/README.md#codemode-only-tools).
+
 ## Public API
 
 ```json

@@ -47,7 +47,7 @@ pub(super) fn run(
     }
 }
 
-fn dialog(
+pub(super) fn dialog(
     reg: &Registration,
     scope: &str,
     tool_call: &str,
@@ -90,7 +90,7 @@ fn dialog(
     result
 }
 
-fn form(
+pub(super) fn form(
     name: &str,
     request: &Value,
     ask: &mut impl FnMut(Value) -> Result<Option<String>, String>,

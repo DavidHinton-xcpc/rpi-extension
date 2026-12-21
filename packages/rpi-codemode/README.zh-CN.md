@@ -12,6 +12,10 @@ rpi install rpi-codemode
 
 协议协商由宿主和扩展负责，不属于面向模型的工具说明。宿主需提供 ToolProgram action 30、协议 v1，以及 `resultEnvelope`、`hostAccounting`、`parentProgress`、`losslessValues`、`resultReferences` 和 `contentAttachments`。六项能力的值都须是整数 `1`。宿主在调用时注入绑定信息。使用 `--tools` 时，同时启用 `codemode` 和要调用的工具，例如 `--tools read,codemode`。
 
+## 动态工具
+
+配套宿主通过 `x-rpi-codemode: 1` 识别静态注册的顺序执行入口。顶层程序可用 `tools.list()` 查询已启用的 `exposure: "codemode"` 工具。这类工具不会作为模型的独立工具声明，`tool_search` 和其他嵌套程序也不能加载它们。每次子调用照常经过校验、审批和取消流程。即使程序缓存了目录，撤销授权也会阻止新调用。详见 [MCP 配置与测试](../rpi-mcp-adapter/README.zh-CN.md#只通过-codemode-调用动态工具)。
+
 ## 查询目录与执行代码
 
 先用 `list` 查询本次调用可见的工具和参数。返回的 `nextOffset` 可用于下一页，直到它为 `null`。`offset` 默认 `0`，取值 `0–1024`。`limit` 默认 `32`，取值 `1–128`。
