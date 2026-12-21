@@ -24,7 +24,9 @@ fn slots() -> MutexGuard<'static, Slots> {
 
 pub(crate) struct Registration {
     id: usize,
-    api: PluginApi,
+    pub(crate) api: PluginApi,
+    #[cfg(rpi_live_tools)]
+    pub(crate) live: crate::live::Live,
     pub(crate) runtime: McpRuntime,
     pub(crate) workers: Workers,
     legacy_scope: Option<Mutex<Option<String>>>,
@@ -86,6 +88,8 @@ impl Registration {
 
     pub(crate) fn shutdown(&self) {
         self.workers.stop();
+        #[cfg(rpi_live_tools)]
+        self.live.stop();
         self.workers.join();
         self.runtime.shutdown_connections();
     }
@@ -113,6 +117,8 @@ pub(crate) fn install(
         let registration = Arc::new(Registration {
             id,
             api,
+            #[cfg(rpi_live_tools)]
+            live: crate::live::Live::new(crate::EXECUTORS[slot].direct),
             runtime: runtime::new_runtime(),
             workers: Workers::default(),
             legacy_scope: lifecycle.is_none().then(Mutex::default),
@@ -158,6 +164,8 @@ fn release(id: usize) {
 extern "C" fn begin(cookie: *mut c_void) {
     if let Some(registration) = for_event(cookie) {
         registration.workers.stop();
+        #[cfg(rpi_live_tools)]
+        registration.live.cancel();
     }
 }
 

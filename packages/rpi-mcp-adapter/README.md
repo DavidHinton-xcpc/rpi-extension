@@ -320,12 +320,46 @@ the original result, including structured content, is retained in result details
 
 ## Scope and validation
 
-The stable dispatcher avoids runtime tool registration. Prompts, sampling,
-elicitation, OAuth, and automatic dynamic tool registration are not implemented;
-resources are supported through `mcp_resource`, but resource updates over
-HTTP/SSE push are not wired yet. `exposure` is parsed for configuration
-compatibility; the stable dispatcher does not implement Pi's dynamic exposure
-modes.
+### Optional direct tools
+
+The normal workspace build uses the published SDK 0.31.0 and the five fixed
+tools. To try direct tools before the live SDK ships, set `native` to a
+pi-rust checkout with `update_tool_live`. Build the host and adapter together.
+The helper creates a separate Cargo manifest and lock file in a new directory.
+
+```sh
+cargo build --manifest-path "$native/Cargo.toml" -p rpi-cli
+out=$(mktemp -d "${TMPDIR%/}/mcp-live.XXXXXX")
+python3 packages/rpi-mcp-adapter/build-live.py "$native" "$out/plugin"
+plugin="$out/plugin/target/debug/librpi_mcp_adapter.dylib"
+python3 packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debug/rpi" "$plugin"
+```
+
+Use `.so` on Linux or `rpi_mcp_adapter.dll` on Windows. Load the resulting
+library with `--extension`. Set `"exposure":"direct"` on a trusted server
+in the host-selected MCP config. A targeted `mcp_list` or `mcp_call` opens
+the managed connection and publishes permitted tools for subsequent runs.
+For example, a server `demo` with an `echo` tool publishes `mcp__demo__echo`.
+The model passes the tool's own arguments. No MCP server starts merely because
+the adapter loads. Probes, arbitrary config paths and direct URLs cannot enable
+publication. `codemode` (default), `deferred` and `hidden` keep the fixed
+dispatcher. Use `toolPolicy` for access control.
+
+Only unambiguous object schemas with portable names (ASCII letters, digits,
+`_` and `-`, at most 64 bytes including the prefix) qualify. Server names
+containing `__` or ending in `_`, reserved `__rpi` properties and top-level
+`x-rpi-` keywords are skipped. Host selection, capacity and exact resource
+restrictions still apply. Older hosts keep the fixed tools.
+
+The adapter checks observed catalog changes every 250 ms. It refreshes on
+stdio notifications and notifications received in HTTP responses. Closing the
+connection or observing a failed transport withdraws its tools. Each call
+checks the current config, policy, connection generation and tool definition.
+A changed definition receives a fresh token. A stale call cannot reconnect
+or retry automatically. A failed host update retains the previous registration,
+and the adapter refuses calls if the remote signature no longer matches.
+
+### Regression checks
 
 The guidance/schema regression tests consume the same metadata helper and JSON
 files as tool registration, checking field descriptions/defaults, target

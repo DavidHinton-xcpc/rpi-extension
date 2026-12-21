@@ -7,6 +7,8 @@ mod elicitation;
 mod jsonrpc;
 mod kit;
 mod lifecycle;
+#[cfg(rpi_live_tools)]
+mod live;
 mod probe;
 mod registration;
 mod runtime;
@@ -219,25 +221,26 @@ macro_rules! tool_entry {
         }
     };
 }
-macro_rules! managed_tool_entry {
-    ($execute:ident, $builder:ident) => {
-        tool_entry!($execute, |registration: &Registration,
-                               params,
-                               control,
-                               _| {
-            $builder(
-                &registration.runtime,
-                &registration.context(params),
-                params,
-                control,
-            )
-        });
-    };
-}
-tool_entry!(call_execute, |reg, params, control, id| elicitation::run(
-    reg, id, params, control, false
-));
-managed_tool_entry!(list_execute, mcp_list);
+tool_entry!(call_execute, |reg: &std::sync::Arc<Registration>,
+                           params,
+                           control,
+                           id| {
+    let result = elicitation::run(reg, id, params, control, false);
+    #[cfg(rpi_live_tools)]
+    live::observe(reg, params, control);
+    result
+});
+tool_entry!(list_execute, |reg: &std::sync::Arc<Registration>,
+                           params,
+                           control,
+                           _| {
+    let result = mcp_list(&reg.runtime, &reg.context(params), params, control);
+    #[cfg(rpi_live_tools)]
+    live::observe(reg, params, control);
+    result
+});
+#[cfg(rpi_live_tools)]
+tool_entry!(direct_execute, live::execute);
 tool_entry!(forget_execute, |_, params, control, _| mcp_forget(
     params, control
 ));
@@ -285,20 +288,29 @@ fn tool_schemas() -> [(&'static str, &'static str, &'static str); 5] {
     ]
 }
 
-const fn executors<const SLOT: usize>() -> [ToolExecuteFn; 5] {
-    [
-        request_execute::<SLOT>,
-        call_execute::<SLOT>,
-        list_execute::<SLOT>,
-        resource_execute::<SLOT>,
-        forget_execute::<SLOT>,
-    ]
+struct Executors {
+    fixed: [ToolExecuteFn; 5],
+    #[cfg(rpi_live_tools)]
+    direct: ToolExecuteFn,
+}
+const fn executors<const SLOT: usize>() -> Executors {
+    Executors {
+        #[cfg(rpi_live_tools)]
+        direct: direct_execute::<SLOT>,
+        fixed: [
+            request_execute::<SLOT>,
+            call_execute::<SLOT>,
+            list_execute::<SLOT>,
+            resource_execute::<SLOT>,
+            forget_execute::<SLOT>,
+        ],
+    }
 }
 
 // ABI v4 execute has no registration cookie. The loader keeps callbacks alive
 // until finish; only then can a shared registration's execute slot be reused.
 #[rustfmt::skip]
-static EXECUTORS: [[ToolExecuteFn; 5]; registration::SLOT_COUNT] = [
+static EXECUTORS: [Executors; registration::SLOT_COUNT] = [
         executors::<0>(), executors::<1>(), executors::<2>(), executors::<3>(),
         executors::<4>(), executors::<5>(), executors::<6>(), executors::<7>(),
         executors::<8>(), executors::<9>(), executors::<10>(), executors::<11>(),
@@ -354,7 +366,7 @@ fn register_callbacks(api: &PluginApi, slot: usize, cookie: *mut c_void) -> i32 
         .register_tool
         .expect("tool registrar checked before slot installation");
     for ((name, description, parameters), execute) in
-        tool_schemas().into_iter().zip(EXECUTORS[slot])
+        tool_schemas().into_iter().zip(EXECUTORS[slot].fixed)
     {
         let schema = kit::schema(name, description, parameters);
         let rc = register_tool(

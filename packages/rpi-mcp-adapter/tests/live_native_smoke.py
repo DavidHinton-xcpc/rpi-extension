@@ -1,0 +1,190 @@
+"""Exercise a real native host and live adapter with loopback model and stdio MCP fixtures."""
+import argparse
+import json
+import os
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+def fixture(root):
+    def send(frame):
+        print(json.dumps(dict(jsonrpc='2.0', **frame)), flush=True)
+
+    def notify():
+        while not (root / 'change').exists():
+            time.sleep(.02)
+        send({'method': 'notifications/tools/list_changed'})
+        while not (root / 'disconnect').exists():
+            time.sleep(.02)
+        os._exit(0)
+
+    threading.Thread(target=notify, daemon=True).start()
+    for line in sys.stdin:
+        req = json.loads(line)
+        if 'id' not in req:
+            continue
+        if req['method'] == 'initialize':
+            result = {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {'listChanged': True}},
+                      'serverInfo': {'name': 'fixture', 'version': '1'}}
+        elif req['method'] == 'tools/list':
+            changed = (root / 'change').exists()
+            names = ['echo', 'new' if changed else 'old', 'denied']
+            key = 'second' if changed else 'first'
+            result = {'tools': [{'name': name, 'description': 'Echo a string', 'inputSchema': {
+                'type': 'object', 'additionalProperties': False, 'required': [key],
+                'properties': {key: {'type': 'string'}}}} for name in names]}
+        elif req['method'] == 'tools/call':
+            with (root / 'calls').open('a') as log:
+                print(json.dumps(req['params']), file=log)
+            result = {'content': [{'type': 'text', 'text': 'called ' + req['params']['name']}]}
+        else:
+            raise AssertionError(req['method'])
+        send({'id': req['id'], 'result': result})
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.requests.append(req)
+        delta, reason = {'role': 'assistant', 'content': 'ok'}, 'stop'
+        if self.server.plan:
+            name, args = self.server.plan.pop()
+            delta = {'role': 'assistant', 'tool_calls': [{'index': 0, 'type': 'function',
+                     'id': 'call_' + str(len(self.server.requests)),
+                     'function': {'name': name, 'arguments': json.dumps(args)}}]}
+            reason = 'tool_calls'
+        frame = {'id': 'f', 'object': 'chat.completion.chunk', 'model': 'local',
+                 'choices': [{'index': 0, 'delta': delta, 'finish_reason': reason}]}
+        body = ('data: ' + json.dumps(frame) + '\n\ndata: [DONE]\n\n').encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def run(root, server, runtime, plugin, legacy, restricted):
+    server.requests, server.plan = [], []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    agent = root / 'agent'
+    agent.mkdir()
+    target = {'command': sys.executable, 'args': [str(Path(__file__).resolve()), '--fixture', str(root)],
+              'exposure': 'direct', 'toolPolicy': {'deny': ['denied']}}
+    config = agent / 'mcp.json'
+    config.write_text(json.dumps({'mcpServers': {'demo': target, 'fixed': dict(target, exposure='codemode')}}))
+    (agent / 'models.json').write_text(json.dumps({'providers': {'fixture': {
+        'api': 'openai-completions', 'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
+        'apiKey': 'fixture', 'models': [{'id': 'local', 'name': 'local'}]}}}))
+    env = dict(PATH=os.environ['PATH'], HOME=str(root), TMPDIR=str(root), RPI_CODING_AGENT_DIR=str(agent))
+    cmd = [runtime, '--mode', 'rpc', '--local-only', '--no-session', '--no-context-files', '--no-skills',
+           '--no-prompt-templates', '--no-approve', '--extension', plugin, '--provider', 'fixture', '--model', 'local']
+    if restricted:
+        cmd += ['--tools', 'mcp_list,mcp_call']
+    with subprocess.Popen(cmd, cwd=root, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        frames = queue.Queue()
+        def collect():
+            for line in proc.stdout:
+                frames.put(json.loads(line))
+        threading.Thread(target=collect, daemon=True).start()
+
+        def command(kind, **args):
+            key = str(time.monotonic_ns())
+            print(json.dumps(dict(type=kind, id=key, **args)), file=proc.stdin, flush=True)
+            done, response = kind != 'prompt', None
+            deadline = time.monotonic() + 12
+            while not done or response is None:
+                msg = frames.get(timeout=max(0, deadline - time.monotonic()))
+                if msg.get('id') == key:
+                    assert msg['success'], msg
+                    response = msg
+                elif msg['type'] == 'agent_settled':
+                    done = True
+            return response.get('data')
+
+        def tools(expected):
+            deadline = time.monotonic() + 5
+            while True:
+                names = command('get_available_tools')['effectiveActiveTools']
+                actual = sorted(n for n in names if n.startswith('mcp__'))
+                if actual == expected:
+                    return
+                assert time.monotonic() < deadline, (actual, expected)
+                time.sleep(.04)
+
+        def prompt(name, args):
+            start = len(server.requests)
+            server.plan.append((name, args))
+            command('prompt', message='run fixture')
+            assert len(server.requests) == start + 2, len(server.requests)
+            return server.requests[start], server.requests[-1]['messages'][-1]['content']
+
+        def required(req):
+            fn = next(t['function'] for t in req['tools'] if t['function']['name'] == 'mcp__demo__echo')
+            return fn['parameters']['required']
+
+        try:
+            assert frames.get(timeout=10)['type'] == 'ready'
+            prompt('mcp_list', {'server': 'fixed'})
+            tools([])
+            prompt('mcp_list', {'server': 'demo'})
+            if legacy or restricted:
+                tools([])
+                _, result = prompt('mcp_call', {'server': 'demo', 'tool': 'echo', 'arguments': {'first': 'fixed'}})
+                assert result == 'called echo', result
+                tools([])
+                command('stop')
+                assert proc.wait(timeout=10) == 0
+                print('PASS fixed dispatcher on legacy or restricted host')
+                return
+            tools(['mcp__demo__echo', 'mcp__demo__old'])
+            first, result = prompt('mcp__demo__echo', {'first': 'hello'})
+            assert required(first) == ['first'] and result == 'called echo', result
+            (root / 'change').touch()
+            tools(['mcp__demo__echo', 'mcp__demo__new'])
+            second, result = prompt('mcp__demo__new', {'second': 'world'})
+            assert required(second) == ['second'] and result == 'called new', result
+            target['toolPolicy']['deny'].append('echo')
+            config.write_text(json.dumps({'mcpServers': {'demo': target}}))
+            _, result = prompt('mcp__demo__echo', {'second': 'blocked'})
+            assert 'denied by toolPolicy' in result, result
+            tools(['mcp__demo__new'])
+            prompt('mcp_list', {'server': 'demo', 'action': 'close'})
+            tools([])
+            prompt('mcp_list', {'server': 'demo'})
+            tools(['mcp__demo__new'])
+            (root / 'disconnect').touch()
+            tools([])
+            assert [json.loads(line) for line in (root / 'calls').read_text().splitlines()] == [
+                {'name': 'echo', 'arguments': {'first': 'hello'}},
+                {'name': 'new', 'arguments': {'second': 'world'}}]
+            command('stop')
+            assert proc.wait(timeout=10) == 0
+            print('PASS direct discovery, idle list_changed, schema replacement, policy, routing and close')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            server.shutdown()
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--fixture']:
+        fixture(Path(sys.argv[2]))
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument('runtime', type=Path)
+        parser.add_argument('plugin', type=Path)
+        parser.add_argument('--legacy', action='store_true')
+        parser.add_argument('--restricted', action='store_true')
+        args = parser.parse_args()
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Model) as http:
+            run(Path(tmp).resolve(), http, args.runtime.resolve(strict=True), args.plugin.resolve(strict=True),
+                args.legacy, args.restricted)

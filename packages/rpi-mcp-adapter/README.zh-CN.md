@@ -31,3 +31,23 @@
 示例中的工具名需替换为服务实际公开的名称。`mcp_resource` 管理 `list`、`read`、`subscribe` 和 `unsubscribe`。受支持的宿主可用 `mcp_forget` 让先前的工具 schema 从当前模型上下文中过期。`mcp_request` 用于兼容或诊断，直接发送 HTTP JSON-RPC。
 
 [连接库](../rpi-mcp-core/README.zh-CN.md) · [配置搜索顺序](README.md#configuration-and-discovery)
+
+## 按服务启用动态工具
+
+普通工作区构建仍使用 SDK 0.31.0 和五个固定工具。试用动态注册时，将 `native` 指向含 `update_tool_live` 的 pi-rust 源码目录，从扩展仓库根目录构建配套宿主和插件。构建脚本在新目录中生成独立清单和锁文件。
+
+```sh
+cargo build --manifest-path "$native/Cargo.toml" -p rpi-cli
+out=$(mktemp -d "${TMPDIR%/}/mcp-live.XXXXXX")
+python3 packages/rpi-mcp-adapter/build-live.py "$native" "$out/plugin"
+plugin="$out/plugin/target/debug/librpi_mcp_adapter.dylib"
+python3 packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debug/rpi" "$plugin"
+```
+
+Linux 使用 `.so`，Windows 使用 `rpi_mcp_adapter.dll`。用 `--extension` 加载产物。在宿主选定的 MCP 配置中为可信服务设置 `"exposure":"direct"`。例如 `demo` 服务提供 `echo`，用 `mcp_list` 或 `mcp_call` 指定 `server` 完成发现后，后续运行可直接调用 `mcp__demo__echo`，只需传入原工具的参数。
+
+加载插件本身不会启动服务。临时探测、其他配置文件和直接 URL 不触发发布。默认 `codemode`、`deferred` 和 `hidden` 继续使用固定入口。工具授权用 `toolPolicy` 控制。旧宿主、精确资源会话和工具白名单沿用原有限制。
+
+只发布名称无歧义且参数为对象的工具。完整名称最多 64 字节，只含英文字母、数字、下划线和连字符。跳过包含双下划线或以下划线结尾的服务名，以及声明 `__rpi` 参数或顶层 `x-rpi-` 字段的工具。
+
+插件每 250 毫秒检查一次已观察到的目录变化，处理 stdio 和 HTTP 响应中的 `list_changed`。关闭连接或检测到断线后撤销工具。每次调用会核对配置、策略、连接实例和签名。更新成功后旧令牌失效。宿主拒绝更新时保留原注册，远端签名已变的调用仍会被拒绝。过期调用不会自动重连或重试。
