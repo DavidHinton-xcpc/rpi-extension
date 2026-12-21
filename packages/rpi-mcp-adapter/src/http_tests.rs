@@ -427,3 +427,78 @@ fn forget_matches_discovery_for_equivalent_urls() {
         forgot["details"]["rpi.providerContext"]["target"]
     );
 }
+
+#[test]
+fn direct_http_catalog_tracks_policy_and_rejects_retired_connections() {
+    let fixture = managed_fixture(true);
+    let config = std::env::temp_dir().join(format!("mcp-direct-http-{}.json", std::process::id()));
+    let write = |exposure: &str| {
+        std::fs::write(
+            &config,
+            json!({"mcpServers":{"remote":{
+                "url":fixture.url, "exposure":exposure, "toolPolicy":{"deny":["fail"]}
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write("direct");
+    let runtime = runtime::new_runtime();
+    let mut params = json!({"configPath":config,"server":"remote","arguments":{}});
+    let context = runtime::context(&params);
+    let control = Control::default();
+    assert!(runtime
+        .direct_catalog(&context, &params, &control)
+        .unwrap()
+        .is_none());
+    assert!(fixture.seen.lock().unwrap().is_empty());
+    runtime.list(&context, &params, &control).unwrap();
+    let (lease, tools) = runtime
+        .direct_catalog(&context, &params, &control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "image");
+    let call = |p: &Value| {
+        runtime.call_direct(
+            &context,
+            p,
+            &control,
+            &lease,
+            &tools[0],
+            &mut |_, _| unreachable!(),
+        )
+    };
+    assert_eq!(call(&params).unwrap()["structuredContent"]["count"], 1);
+    write("hidden");
+    assert!(call(&params).is_err());
+    assert!(runtime
+        .direct_catalog(&context, &params, &control)
+        .unwrap()
+        .is_none());
+    write("direct");
+    params["action"] = json!("close");
+    runtime.list(&context, &params, &control).unwrap();
+    assert!(lease.changed());
+    params["action"] = json!("list");
+    assert!(call(&params).is_err());
+    runtime.list(&context, &params, &control).unwrap();
+    let (new, _) = runtime
+        .direct_catalog(&context, &params, &control)
+        .unwrap()
+        .unwrap();
+    assert!(!new.same_connection(&lease));
+    assert!(call(&params).is_err());
+    runtime.shutdown_connections();
+    assert_eq!(
+        fixture
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, _, v)| v["method"] == "tools/call")
+            .count(),
+        1
+    );
+    std::fs::remove_file(config).unwrap();
+}

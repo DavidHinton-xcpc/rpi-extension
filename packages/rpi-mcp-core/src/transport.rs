@@ -152,6 +152,11 @@ impl StdioTransport {
                                 continue;
                             }
                             if value.get("method").is_some() && validate_message(&value).is_ok() {
+                                if value.get("id").is_none()
+                                    && value["method"] == "notifications/tools/list_changed"
+                                {
+                                    reader_revision.fetch_add(1, Ordering::Release);
+                                }
                                 if reader_modern.load(Ordering::Acquire) {
                                     if value.get("id").is_some() {
                                         let _ = sender.send(Err(
@@ -185,9 +190,6 @@ impl StdioTransport {
                                     // full queue drops the notification rather than stalling
                                     // every response behind it.
                                     None => {
-                                        if value["method"] == "notifications/tools/list_changed" {
-                                            reader_revision.fetch_add(1, Ordering::Release);
-                                        }
                                         if let Some(notifications) = &notifications {
                                             let _ = notifications.try_send(value);
                                         }
@@ -207,6 +209,8 @@ impl StdioTransport {
                     }
                 }
             }
+            // Wake catalog observers on EOF, even when no request is pending.
+            reader_revision.fetch_add(1, Ordering::Release);
         });
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let tail = stderr.clone();

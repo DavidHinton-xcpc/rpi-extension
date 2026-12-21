@@ -1,4 +1,6 @@
 //! Persistent connections scoped to the host session and configuration identity.
+mod catalog;
+pub use catalog::CatalogLease;
 pub(crate) mod listen;
 use crate::configured::{validate_tool_name, Catalog};
 use crate::connection::{
@@ -347,6 +349,8 @@ impl<'a> From<&'a ConfiguredHttp> for TypedTarget<'a> {
         }
     }
 }
+
+type ResolvedTarget = (String, String, McpServerConfig, SessionSettings);
 
 #[derive(Clone, Copy)]
 struct SessionSettings {
@@ -929,7 +933,7 @@ impl State {
             if action != "list" {
                 return Err("close requires a server or url".into());
             }
-            let (_, config, _) = self.load_config(context, params, None)?;
+            let (_, config, _, _) = self.load_config(context, params, None)?;
             let servers: Vec<Value> = config
                 .servers
                 .iter()
@@ -1049,7 +1053,19 @@ impl State {
         context: &CoreRequestContext,
         params: &Value,
         tool: Option<&str>,
-    ) -> Result<(String, String, McpServerConfig, SessionSettings), String> {
+    ) -> Result<ResolvedTarget, String> {
+        self.resolve_with_source(context, params, tool)
+            .map(|(target, _)| target)
+    }
+
+    // Discovery and filtering must use one read of the configuration file.
+    fn resolve_with_source(
+        self: &Arc<Self>,
+        context: &CoreRequestContext,
+        params: &Value,
+        tool: Option<&str>,
+    ) -> Result<(ResolvedTarget, Option<String>), String> {
+        let mut source = None;
         let scope = context.scope.clone();
         let (name, identity, mut config, config_path, controls) =
             if params.get("configPath").is_some() {
@@ -1057,8 +1073,9 @@ impl State {
                     return Err("specify configPath/server or url, not both".into());
                 }
                 let name = crate::kit::string_param(params, "server")?;
-                let (path, config, controls) =
+                let (path, config, controls, text) =
                     self.load_config(context, params, Some((&name, tool)))?;
+                source = Some(text);
                 let server = config
                     .servers
                     .get(&name)
@@ -1125,7 +1142,7 @@ impl State {
                 .filter(|v| (1..=300).contains(v))
                 .ok_or("timeoutSeconds must be an integer from 1 to 300")?,
         };
-        Ok((
+        let target = (
             key,
             name,
             config,
@@ -1134,7 +1151,8 @@ impl State {
                 modern: controls.modern,
                 request: timeout,
             },
-        ))
+        );
+        Ok((target, source))
     }
 
     fn load_config(
@@ -1142,7 +1160,7 @@ impl State {
         context: &CoreRequestContext,
         params: &Value,
         target: Option<(&str, Option<&str>)>,
-    ) -> Result<(PathBuf, McpConfig, crate::config::ServerControls), String> {
+    ) -> Result<(PathBuf, McpConfig, crate::config::ServerControls, String), String> {
         let path = self.config_file(context, params)?;
         let text = std::fs::read_to_string(&path).map_err(|e| format!("read MCP config: {e}"))?;
         let config = McpConfig::parse(&text)?;
@@ -1150,7 +1168,7 @@ impl State {
             Some((server, tool)) => crate::config::server_controls(&text, server, tool)?,
             None => Default::default(),
         };
-        Ok((path, config, controls))
+        Ok((path, config, controls, text))
     }
 
     fn config_file(

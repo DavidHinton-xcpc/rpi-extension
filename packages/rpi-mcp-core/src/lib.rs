@@ -28,8 +28,8 @@ pub use jsonrpc::{
     call_result_text, tool_list, ErrorObject, Notification, Request, Response, Tool,
 };
 pub use runtime::{
-    ClientIdentity, CoreRequestContext, DiscoveredServer, InputHandler, McpRuntime, ResourceUpdate,
-    ResourceUpdateBatch,
+    CatalogLease, ClientIdentity, CoreRequestContext, DiscoveredServer, InputHandler, McpRuntime,
+    ResourceUpdate, ResourceUpdateBatch,
 };
 pub use transport::{http_request, StdioTransport};
 
