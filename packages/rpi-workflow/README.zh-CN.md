@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+[原生服务预览](../../docs/native-plugin-services.md)允许用户单独授权 `/workflow-todo` 创建任务并返回任务 ID。
+
 把一组普通 rpi 工具调用保存为版本化的项目工作流，并通过 `workflow` 执行。定义保存在工作区的 `.rpi/workflows/`。运行固定所选版本，进度写入当前会话分支。
 
 ## 从示例开始

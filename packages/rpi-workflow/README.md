@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md)
 
+The [native service preview](../../docs/native-plugin-services.md) adds a separately authorized `/workflow-todo` command that creates a task and returns its ID.
+
 Create, revise, check, and run reusable project workflows in rpi. Each workflow calls ordinary rpi tools in order. Install from the repository root.
 
 Use `list` to find a project workflow, then `get` to inspect the exact revision. Run `check` with the intended inputs before calling `run` and pass that revision when execution must use the reviewed definition.

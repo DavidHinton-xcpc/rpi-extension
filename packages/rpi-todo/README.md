@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md)
 
+The [native service preview](../../docs/native-plugin-services.md) adds a separately authorized `/workflow-todo` command that creates a task and returns its ID.
+
 The [native events preview](../../docs/native-plugin-events.md) can show Todo counts in Run Stats with an explicit user grant. Standard installs are unchanged.
 
 Pi-compatible session todo extension for the rpi Rust agent.

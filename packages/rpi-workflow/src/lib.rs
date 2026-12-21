@@ -7,6 +7,8 @@ mod run;
 mod schema;
 #[cfg(test)]
 mod tests;
+#[cfg(rpi_plugin_services)]
+mod todo_service;
 
 use crate::definition::{Definition, Result, Template, SCHEMA_VERSION};
 use crate::host::{Budget, Invocation, RuntimeFns};
@@ -327,6 +329,10 @@ rpi_plugin_sdk::export_plugin!(|api| {
     let Some(register) = api.register_tool else {
         return 1;
     };
+    #[cfg(rpi_plugin_services)]
+    if let Err(code) = todo_service::install(api) {
+        return code;
+    }
     *HOST.lock().unwrap_or_else(|error| error.into_inner()) = Some(RuntimeFns {
         action: api.runtime_action,
         free: api.free_string,

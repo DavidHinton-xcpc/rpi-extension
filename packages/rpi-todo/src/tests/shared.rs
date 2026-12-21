@@ -174,13 +174,13 @@ fn shared_registration_isolates_duplicate_session_ids_through_teardown() {
     let (status, rejected) = register_preview(1, true, false);
     assert_eq!(status, 2);
     assert!(rejected.events.is_empty() && rejected.tool.is_none());
-    assert!(lifecycle::callback(1 as *mut c_void).is_none());
+    assert!(lifecycle::callback(std::ptr::without_provenance_mut(1)).is_none());
 
     let (status, partial) = register_preview(1, false, true);
     assert_eq!(status, 3);
     partial.begin();
     partial.finish();
-    assert!(lifecycle::callback(1 as *mut c_void).is_none());
+    assert!(lifecycle::callback(std::ptr::without_provenance_mut(1)).is_none());
 
     BRANCHES.with_borrow_mut(|branches| {
         *branches = (1..=3).map(|owner| (owner, Branch::default())).collect();
