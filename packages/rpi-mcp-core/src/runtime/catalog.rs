@@ -170,3 +170,72 @@ impl McpRuntime {
         )
     }
 }
+
+impl McpRuntime {
+    /// Open only the explicitly opted-in server from the configuration revision
+    /// the observer inspected. Configuration and effective command/URL must be
+    /// derived from the same read. Never send tools/call from this path.
+    pub fn discover_automatic(
+        &self,
+        context: &CoreRequestContext,
+        path: &Path,
+        name: &str,
+        expected: &Value,
+        control: &Control,
+    ) -> Result<(), String> {
+        control.check()?;
+        let params = json!({"server":name, "configPath":path});
+        let ((key, _, config, mut settings), text) =
+            self.state.resolve_with_source(context, &params, None)?;
+        let document: Value = serde_json::from_str(&text.ok_or("missing discovery source")?)
+            .map_err(|_| "invalid discovery source")?;
+        if expected["autoDiscover"] != true
+            || document["mcpServers"].get(name) != Some(expected)
+            || key != catalog_key(context, path, name)?
+            || !config.is_enabled()
+            || !matches!(exposure(&config), Exposure::Direct | Exposure::Deferred)
+        {
+            return Err("MCP background discovery disabled or configuration changed".into());
+        }
+        // Do not hold up other servers for an entire foreground request timeout.
+        settings.startup = settings.startup.min(5);
+        settings.request = settings.request.min(5);
+        self.state.with_session(
+            key,
+            config,
+            settings,
+            control,
+            None,
+            |session, control, _| {
+                let end = Instant::now() + Duration::from_secs(settings.request);
+                session.transport.operation_deadline(Some(end));
+                let result = session.refresh_catalog(control);
+                session.transport.operation_deadline(None);
+                result
+            },
+        )
+    }
+
+    /// Retire the original managed key even after the configuration file was
+    /// removed. Never resolve a replacement path or create a new entry here.
+    pub fn close_catalog(
+        &self,
+        context: &CoreRequestContext,
+        path: &Path,
+        name: &str,
+    ) -> Result<(), String> {
+        self.state.close_key(&catalog_key(context, path, name)?)
+    }
+}
+
+fn catalog_key(context: &CoreRequestContext, path: &Path, name: &str) -> Result<String, String> {
+    if !path.is_absolute() {
+        return Err("expected canonical MCP config path".into());
+    }
+    serde_json::to_string(&(
+        &context.scope,
+        path.to_str().ok_or("non-UTF8 config path")?,
+        name,
+    ))
+    .map_err(|e| e.to_string())
+}

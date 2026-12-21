@@ -47,7 +47,7 @@ python3 packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debu
 
 Linux 使用 `.so`，Windows 使用 `rpi_mcp_adapter.dll`。用 `--extension` 加载产物。在宿主选定的 MCP 配置中为可信服务设置 `"exposure":"direct"`。例如 `demo` 服务提供 `echo`，用 `mcp_list` 或 `mcp_call` 指定 `server` 完成发现后，后续运行可直接调用 `mcp__demo__echo`，只需传入原工具的参数。
 
-加载插件本身不会启动服务。临时探测、其他配置文件和直接 URL 不触发发布。默认 `codemode` 和 `hidden` 继续使用固定入口。工具授权用 `toolPolicy` 控制。旧宿主、精确资源会话和工具白名单沿用原有限制。
+默认按需启动服务。临时探测、其他配置文件和直接 URL 不触发发布。默认 `codemode` 和 `hidden` 继续使用固定入口。工具授权用 `toolPolicy` 控制。旧宿主、精确资源会话和工具白名单沿用原有限制。
 
 按需加载时设置 `"exposure":"deferred"`。指定服务完成发现后，模型可调用 `tool_search` 并传入 `{"query":"mcp__demo__echo","limit":1}`。匹配的参数定义从下一次模型请求起生效，本次运行结束后清空。工具白名单需同时允许搜索入口和目标工具。被停用或策略拒绝的工具不会出现在搜索结果中。
 
@@ -57,4 +57,22 @@ Linux 使用 `.so`，Windows 使用 `rpi_mcp_adapter.dll`。用 `--extension` �
 
 插件每 250 毫秒检查一次已观察到的目录变化，处理 stdio 和 HTTP 响应中的 `list_changed`。关闭连接或检测到断线后撤销工具。每次调用会核对配置、策略、连接实例和签名。更新成功后旧令牌失效。宿主拒绝更新时保留原注册，远端签名已变的调用仍会被拒绝。过期调用不会自动重连或重试。
 
-在支持临时授权的精确资源 `default` 会话中，首次指定服务发现会提交名称申请。到本机 WorkrPi 会话能力概览核对并允许所需名称，再次运行 `mcp_list`。插件仅发布获准的子集，撤销后旧令牌不能复用。`only` 和 `none` 保持封闭。撤销动态名称不改变固定调用入口的 `toolPolicy`。在上述回环脚本中添加 `--exact` 可分别验证直接和按需模式。
+在支持临时授权的精确资源 `default` 会话中，首次指定服务发现会提交名称申请。到本机 WorkrPi 会话能力概览核对并允许所需名称，手动模式下再次运行 `mcp_list`。插件仅发布获准的子集，撤销后旧令牌不能复用。`only` 和 `none` 保持封闭。撤销动态名称不改变固定调用入口的 `toolPolicy`。在上述回环脚本中添加 `--exact` 可分别验证直接和按需模式。
+
+## 自动发现、重连和配置热更新
+
+在宿主选定的 `mcp.json` 中为可信服务单独开启 `autoDiscover`，例如
+
+```json
+{"mcpServers":{"docs":{"url":"https://docs.example/mcp","exposure":"deferred","autoDiscover":true}}}
+```
+
+需要动态版插件和支持 `liveDiscovery` 的宿主。开关默认为关闭，仅布尔值 `true` 生效。服务须启用，模式须为 `direct` 或 `deferred`，且会话须允许 `mcp_list`。项目配置还需显式 `--approve` 或已保存的信任决定。模型传入的临时文件路径或 URL 不能开启后台发现。开启前请核对本地命令、工作目录、环境变量、HTTP 地址和请求头。
+
+发现在线程中异步执行，首轮模型请求可能早于工具目录就绪。精确资源 `default` 会话仍需逐项确认，自动模式会在授权更新后重新提交获准的工具。`only` 和 `none` 继续封闭。
+
+观察线程在网络操作之间约每秒检查一次配置，文件上限 1 MiB，每个插件实例最多自动管理 64 个服务。仅修改工具策略会复用连接。更新地址、启动参数或暴露方式时重新发现。删除配置、写入无效 JSON、停用服务或关闭自动发现都会退出相应自动连接。用 `mcp_list` 执行 `action: "close"` 后暂停自动重连，直到再次成功指定该服务发现或调用，或重启宿主。
+
+检测到断线后按 1、2、4、8、16、32、60 秒逐步延长重试间隔，稳定运行 30 秒后恢复初始间隔。仅恢复连接和工具目录，绝不重放可能已产生副作用的 `tools/call`。后台初始化和读目录各自最多等待 5 秒。HTTP 连接在收到错误时检测断线，不主动发送心跳。
+
+在上述回环脚本中加入 `--automatic`，可配合 `--deferred`、`--exact`、`--restricted` 或 `--project-trust ambient`、`--project-trust approved` 验证各场景。

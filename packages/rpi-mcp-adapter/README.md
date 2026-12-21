@@ -341,8 +341,7 @@ library with `--extension`. Set `"exposure":"direct"` on a trusted server
 in the host-selected MCP config. A targeted `mcp_list` or `mcp_call` opens
 the managed connection and publishes permitted tools for subsequent runs.
 For example, a server `demo` with an `echo` tool publishes `mcp__demo__echo`.
-The model passes the tool's own arguments. No MCP server starts merely because
-the adapter loads. Probes, arbitrary config paths and direct URLs cannot enable
+The model passes the tool's own arguments. Background startup is off by default. Probes, arbitrary config paths and direct URLs cannot enable
 publication. `codemode` (default) and `hidden` keep the fixed dispatcher.
 Use `toolPolicy` for access control.
 
@@ -374,10 +373,49 @@ and the adapter refuses calls if the remote signature no longer matches.
 
 In an exact `default` session with review support, targeted discovery proposes
 names to the host. Review the loaded extension and names in local WorkrPi,
-then repeat `mcp_list`. Only approved names are published. Revocation retires
+then repeat `mcp_list` for manual discovery. Only approved names are published. Revocation retires
 the token. A new host requires new grants. `only` and `none` remain sealed.
 The fixed dispatcher still enforces its own `toolPolicy`. Add `--exact` to
 either smoke command above to exercise review, revocation and reauthorization.
+
+### Automatic discovery, recovery and configuration changes
+
+Opt in per trusted server in the selected `mcp.json`. This requires the live
+build above and a host supporting the `liveDiscovery` context. For example,
+
+```json
+{"mcpServers":{"docs":{"url":"https://docs.example/mcp","exposure":"deferred","autoDiscover":true}}}
+```
+
+`autoDiscover` must be the JSON boolean `true`. Only enabled `direct` and
+`deferred` servers qualify. The session must allow `mcp_list`. A project
+configuration also needs explicit project approval via `--approve` or a saved
+trust decision. Arbitrary `configPath` arguments and direct URLs cannot opt
+in. Background discovery can launch local commands and send configured HTTP
+headers. Review the endpoint, command, working directory and environment first.
+
+Discovery starts asynchronously at session startup. The first model request
+may precede the catalog. Exact `default` sessions still require consent per
+tool. Automatic servers republish approved names after a review change.
+Exact `only` and `none` sessions keep their sealed catalogs. The standard SDK
+0.31.0 build keeps its five fixed tools.
+
+The observer rechecks the selected file about once per second between network
+operations (1 MiB maximum, up to 64 automatic servers per registration).
+Policy-only edits reuse the connection. Changes to connection settings or
+exposure refresh the catalog. Removing the file, invalid JSON, disabling a
+server or turning off automatic discovery retires the automatic connection.
+A manual `mcp_list` with `action: "close"` pauses automatic reconnection for
+that target until a successful targeted discovery or call, or a new host.
+
+After an observed disconnect, retries wait 1, 2, 4, 8, 16, 32 and then 60
+seconds. Thirty seconds of stable service resets the delay. Only connection
+setup and catalog discovery are retried. A failed `tools/call` can have side
+effects and is never replayed. Background startup and catalog reads each use
+at most five seconds. There is no periodic HTTP health probe.
+
+Run the smoke command above with `--automatic`, optionally adding `--deferred`,
+`--exact`, `--restricted`, or `--project-trust ambient` / `--project-trust approved`.
 
 ### Regression checks
 

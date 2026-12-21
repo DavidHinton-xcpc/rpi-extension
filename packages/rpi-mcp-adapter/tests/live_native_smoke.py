@@ -30,6 +30,13 @@ def fixture(root):
         if 'id' not in req:
             continue
         if req['method'] == 'initialize':
+            with (root / 'starts').open('a') as log:
+                print(os.getpid(), file=log)
+            if (root / 'unavailable').exists():
+                return
+            if (root / 'stalled').exists():
+                time.sleep(60)
+                return
             result = {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {'listChanged': True}},
                       'serverInfo': {'name': 'fixture', 'version': '1'}}
         elif req['method'] == 'tools/list':
@@ -42,6 +49,9 @@ def fixture(root):
         elif req['method'] == 'tools/call':
             with (root / 'calls').open('a') as log:
                 print(json.dumps(req['params']), file=log)
+            if (root / 'fail-after-call').exists():
+                (root / 'fail-after-call').unlink()
+                return
             result = {'content': [{'type': 'text', 'text': 'called ' + req['params']['name']}]}
         else:
             raise AssertionError(req['method'])
@@ -72,7 +82,7 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def run(root, server, runtime, plugin, legacy, restricted, deferred, exact):
+def run(root, server, runtime, plugin, legacy, restricted, deferred, exact, automatic, project_trust):
     server.requests, server.plan = [], []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     agent = root / 'agent'
@@ -94,7 +104,27 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred, exact):
                '--provider', 'fixture', '--model', 'local']
     if restricted:
         cmd += ['--tools', 'mcp_list,mcp_call']
-    with subprocess.Popen(cmd, cwd=root, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    cwd = root
+    if automatic:
+        cwd = root / 'project'
+        (cwd / '.rpi').mkdir(parents=True)
+        if project_trust:
+            config = cwd / '.rpi' / 'mcp.json'
+            cmd.remove('--no-approve')
+            if project_trust == 'approved':
+                cmd.append('--approve')
+        target['autoDiscover'] = True
+        def update(**changes):
+            target.update(changes)
+            tmp = config.with_suffix('.next')
+            tmp.write_text(json.dumps({'mcpServers': {
+                'demo': target, 'off': dict(target, enabled=False),
+                'hidden': dict(target, exposure='hidden'), 'manual': dict(target, autoDiscover=False)}}))
+            tmp.replace(config)
+        update()
+        if restricted:
+            cmd[-1] = 'read'
+    with subprocess.Popen(cmd, cwd=cwd, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         frames = queue.Queue()
         def collect():
             for line in proc.stdout:
@@ -154,6 +184,99 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred, exact):
         try:
             ready = frames.get(timeout=10)
             assert ready['type'] == 'ready'
+            if automatic:
+                def starts():
+                    path = root / 'starts'
+                    return path.read_text().splitlines() if path.exists() else []
+
+                def wait_for(predicate):
+                    deadline = time.monotonic() + 10
+                    while not predicate():
+                        assert time.monotonic() < deadline, starts()
+                        time.sleep(.05)
+
+                echo, old = 'mcp__demo__echo', 'mcp__demo__old'
+                if project_trust == 'approved':
+                    tools([echo, old])
+                    assert len(starts()) == 1 and not server.requests
+                elif restricted or legacy or project_trust == 'ambient':
+                    time.sleep(1.6)
+                    tools([])
+                    assert not starts(), starts()
+                elif exact:
+                    state = command('get_resource_state')
+                    scope = dict(hostId=state['hostId'], sessionId=state['sessionId'])
+                    get = lambda: command('get_live_tool_access', **scope)
+                    wait_for(lambda: len(get()['requests']) == 2)
+                    tools([])
+                    review = get()
+                    change = dict(expectedRevision=review['revision'], ownerId=review['requests'][0]['ownerId'],
+                                  names=[echo], allow=True)
+                    granted = command('set_live_tool_access', change=change, **scope)
+                    tools([echo])
+                    assert get()['requests'][0]['registered']
+                    _, result = discovered(echo, {'first': 'reviewed'})
+                    assert result == 'called echo'
+                    command('set_live_tool_access', change=dict(change, expectedRevision=granted['revision'], allow=False), **scope)
+                    time.sleep(1.4)
+                    tools([])
+                    assert len(starts()) == 1
+                else:
+                    tools([echo, old])
+                    assert not server.requests and len(starts()) == 1, starts()
+                    (root / 'fail-after-call').touch()
+                    (root / 'unavailable').touch()
+                    _, result = discovered(echo, {'first': 'once'})
+                    assert result != 'called echo', result
+                    tools([])
+                    wait_for(lambda: len(starts()) >= 2)
+                    (root / 'unavailable').unlink()
+                    wait_for(lambda: len(starts()) >= 3)
+                    tools([echo, old])
+                    assert len((root / 'calls').read_text().splitlines()) == 1
+                    _, result = discovered(old, {'first': 'restored'})
+                    assert result == 'called old', result
+                    count = len(starts())
+                    update(toolPolicy={'deny': ['old', 'denied']})
+                    tools([echo])
+                    assert len(starts()) == count
+                    update(autoDiscover=False)
+                    tools([])
+                    update(autoDiscover=True)
+                    tools([echo])
+                    update(enabled=False)
+                    tools([])
+                    update(enabled=True, exposure='deferred' if not deferred else 'direct')
+                    tools([echo])
+                    wait_for(lambda: len(starts()) > count)
+                    deferred = not deferred
+                    _, result = discovered(echo, {'first': 'switched'})
+                    assert result == 'called echo', result
+                    config.write_text('{broken')
+                    tools([])
+                    update()
+                    tools([echo])
+                    config.unlink()
+                    tools([])
+                    update()
+                    tools([echo])
+                    prompt('mcp_list', {'server': 'demo', 'action': 'close'})
+                    tools([])
+                    count = len(starts())
+                    time.sleep(2.2)
+                    assert len(starts()) == count
+                    tools([])
+                    prompt('mcp_list', {'server': 'demo'})
+                    tools([echo])
+                    assert len((root / 'calls').read_text().splitlines()) == 3
+                    (root / 'stalled').touch()
+                    count = len(starts())
+                    update(env={'CATALOG_GENERATION': 'last'})
+                    wait_for(lambda: len(starts()) > count)
+                command('stop')
+                assert proc.wait(timeout=8) == 0
+                print('PASS automatic', 'project', project_trust, 'exact', exact, 'restricted', restricted, 'legacy', legacy)
+                return
             prompt('mcp_list', {'server': 'fixed'})
             tools([])
             prompt('mcp_list', {'server': 'demo'})
@@ -272,7 +395,11 @@ if __name__ == '__main__':
         parser.add_argument('--restricted', action='store_true')
         parser.add_argument('--deferred', action='store_true')
         parser.add_argument('--exact', action='store_true')
+        parser.add_argument('--automatic', action='store_true')
+        parser.add_argument('--project-trust', choices=('approved', 'ambient'))
         args = parser.parse_args()
+        if args.project_trust and (not args.automatic or args.exact):
+            parser.error('--project-trust requires --automatic without --exact')
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Model) as http:
             run(Path(tmp).resolve(), http, args.runtime.resolve(strict=True), args.plugin.resolve(strict=True),
-                args.legacy, args.restricted, args.deferred, args.exact)
+                args.legacy, args.restricted, args.deferred, args.exact, args.automatic, args.project_trust)

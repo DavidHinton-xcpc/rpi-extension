@@ -15,10 +15,7 @@ pub(crate) fn with_config_path<'a>(
     if params.get("configPath").is_some() || params.get("url").is_some() {
         return Ok(Cow::Borrowed(params));
     }
-    let agent_dir = std::env::var_os("RPI_CODING_AGENT_DIR")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".rpi/agent")));
+    let agent_dir = agent_directory(params);
     let cwd = std::path::absolute(cwd).map_err(|e| format!("resolve MCP workspace: {e}"))?;
     let path = discover(
         &cwd,
@@ -34,6 +31,19 @@ pub(crate) fn with_config_path<'a>(
     let path = std::path::absolute(path).map_err(|e| format!("resolve MCP config: {e}"))?;
     params["configPath"] = json!(path.to_str().ok_or("MCP config path must be UTF-8")?);
     Ok(Cow::Owned(params))
+}
+
+pub(crate) fn agent_directory(params: &Value) -> Option<PathBuf> {
+    params[rpi_plugin_sdk::HOST_CONTEXT_KEY]["agentDir"]
+        .as_str()
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("RPI_CODING_AGENT_DIR")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| std::env::home_dir().map(|home| home.join(".rpi/agent")))
 }
 
 fn discover(

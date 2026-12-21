@@ -502,3 +502,52 @@ fn direct_http_catalog_tracks_policy_and_rejects_retired_connections() {
     );
     std::fs::remove_file(config).unwrap();
 }
+
+#[test]
+fn automatic_http_discovery_pins_the_opt_in_and_only_lists_tools() {
+    let fixture = managed_fixture(true);
+    let file = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("mcp-autostart-{}.json", std::process::id()));
+    let server = json!({"url":fixture.url,"autoDiscover":true,"exposure":"deferred","toolPolicy":{"deny":["fail"]}});
+    let runtime = runtime::new_runtime();
+    let context = runtime::context(&json!({}));
+    let discover = |expected: &Value| {
+        runtime.discover_automatic(&context, &file, "demo", expected, &Control::default())
+    };
+    for (field, value) in [
+        ("autoDiscover", json!(false)),
+        ("enabled", json!(false)),
+        ("exposure", json!("hidden")),
+        ("autoDiscover", json!("true")),
+    ] {
+        let mut disabled = server.clone();
+        disabled[field] = value;
+        std::fs::write(&file, json!({"mcpServers":{"demo":disabled}}).to_string()).unwrap();
+        assert!(discover(&disabled).is_err());
+        assert!(discover(&server).is_err());
+    }
+    assert!(fixture.seen.lock().unwrap().is_empty());
+    std::fs::write(&file, json!({"mcpServers":{"demo":server}}).to_string()).unwrap();
+    discover(&server).unwrap();
+    let (lease, items) = runtime
+        .direct_catalog(
+            &context,
+            &json!({"configPath":file,"server":"demo"}),
+            &Control::default(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "image");
+    std::fs::remove_file(&file).unwrap();
+    runtime.close_catalog(&context, &file, "demo").unwrap();
+    assert!(lease.changed());
+    assert!(!fixture
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, _, r)| r["method"] == "tools/call"));
+}

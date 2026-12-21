@@ -227,7 +227,7 @@ tool_entry!(call_execute, |reg: &std::sync::Arc<Registration>,
                            id| {
     let result = elicitation::run(reg, id, params, control, false);
     #[cfg(rpi_live_tools)]
-    live::observe(reg, params, control);
+    live::observe(reg, params, control, result.is_ok());
     result
 });
 tool_entry!(list_execute, |reg: &std::sync::Arc<Registration>,
@@ -236,7 +236,7 @@ tool_entry!(list_execute, |reg: &std::sync::Arc<Registration>,
                            _| {
     let result = mcp_list(&reg.runtime, &reg.context(params), params, control);
     #[cfg(rpi_live_tools)]
-    live::observe(reg, params, control);
+    live::observe(reg, params, control, result.is_ok());
     result
 });
 #[cfg(rpi_live_tools)]
@@ -390,6 +390,19 @@ fn register_callbacks(api: &PluginApi, slot: usize, cookie: *mut c_void) -> i32 
         );
         if rc != 0 {
             return rc;
+        }
+        #[cfg(rpi_live_tools)]
+        if api.replace_live_tools.is_some() {
+            // AgentStart also covers a fresh extension loaded by /reload.
+            for tag in [
+                rpi_plugin_sdk::EventTag::SessionStart,
+                rpi_plugin_sdk::EventTag::AgentStart,
+            ] {
+                let rc = register_event(tag, live::start, cookie);
+                if rc != 0 {
+                    return rc;
+                }
+            }
         }
         return register_event(rpi_plugin_sdk::EventTag::TurnEnd, turn_end, cookie);
     }

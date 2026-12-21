@@ -1,5 +1,6 @@
 //! Only publish tools from a managed, explicitly direct or deferred server. Each registration
 //! owns its observer, dispatch map and cancellation, including in shared images.
+mod monitor;
 use super::{
     config_path, discovery, elicitation, jsonrpc, Control, CoreRequestContext, Registration, Tool,
 };
@@ -39,6 +40,12 @@ impl Target {
             server: server.to_owned(),
         })
     }
+    fn context(&self) -> CoreRequestContext {
+        CoreRequestContext {
+            scope: self.scope.clone(),
+            cwd: self.cwd.clone(),
+        }
+    }
     fn params(&self) -> Value {
         json!({"configPath":self.config, "server":self.server})
     }
@@ -56,6 +63,7 @@ pub(crate) struct Live {
     execute: ToolExecuteFn,
     servers: Mutex<BTreeMap<Target, Server>>,
     refresh: Mutex<()>,
+    paused: Mutex<std::collections::BTreeSet<Target>>,
     stop: Control,
     observer: Mutex<Option<JoinHandle<()>>>,
 }
@@ -66,6 +74,7 @@ impl Live {
             execute,
             servers: Mutex::default(),
             refresh: Mutex::default(),
+            paused: Mutex::default(),
             stop: Control::default(),
             observer: Mutex::default(),
         }
@@ -82,7 +91,7 @@ impl Live {
     }
 }
 
-pub(super) fn observe(reg: &Arc<Registration>, params: &Value, control: &Control) {
+pub(super) fn observe(reg: &Arc<Registration>, params: &Value, control: &Control, succeeded: bool) {
     if reg.api.replace_live_tools.is_none() || params.get("url").is_some() {
         return;
     }
@@ -92,10 +101,31 @@ pub(super) fn observe(reg: &Arc<Registration>, params: &Value, control: &Control
     let Some(target) = Target::resolve(reg.context(params), params, server) else {
         return;
     };
-    sync(reg, target, control);
-    if reg.live.servers.lock().unwrap().is_empty() {
-        return;
+    if succeeded {
+        let mut paused = reg.live.paused.lock().unwrap();
+        if params["action"] == "close" {
+            paused.insert(target.clone());
+        } else {
+            paused.remove(&target);
+        }
     }
+    sync(reg, target, control);
+    ensure_observer(reg);
+}
+
+pub(super) extern "C" fn start(
+    _: rpi_plugin_sdk::StablePluginEvent,
+    cookie: *mut std::ffi::c_void,
+) -> i32 {
+    rpi_plugin_sdk::guard_or(1, || {
+        if let Some(reg) = crate::registration::for_event(cookie) {
+            ensure_observer(&reg);
+        }
+        0
+    })
+}
+
+fn ensure_observer(reg: &Arc<Registration>) {
     let mut observer = reg.live.observer.lock().unwrap();
     if observer.is_some() || reg.live.stop.check().is_err() {
         return;
@@ -103,23 +133,16 @@ pub(super) fn observe(reg: &Arc<Registration>, params: &Value, control: &Control
     let weak = Arc::downgrade(reg);
     *observer = std::thread::Builder::new()
         .name("mcp-catalog".into())
-        .spawn(move || loop {
-            std::thread::park_timeout(Duration::from_millis(250));
-            let Some(reg) = weak.upgrade() else { break };
-            if reg.live.stop.check().is_err() {
-                break;
-            }
-            let dirty: Vec<_> = reg
-                .live
-                .servers
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(_, s)| s.lease.changed())
-                .map(|(t, _)| t.clone())
-                .collect();
-            for target in dirty {
-                sync(&reg, target, &reg.live.stop);
+        .spawn(move || {
+            let mut monitor = monitor::Monitor::default();
+            loop {
+                let Some(reg) = weak.upgrade() else { break };
+                if reg.live.stop.check().is_err() {
+                    break;
+                }
+                monitor.tick(&reg);
+                drop(reg);
+                std::thread::park_timeout(Duration::from_millis(250));
             }
         })
         .ok();
@@ -158,10 +181,7 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
     if live.stop.check().is_err() || control.check().is_err() {
         return;
     }
-    let context = CoreRequestContext {
-        scope: target.scope.clone(),
-        cwd: target.cwd.clone(),
-    };
+    let context = target.context();
     let catalog = reg
         .runtime
         .direct_catalog(&context, &target.params(), control);
