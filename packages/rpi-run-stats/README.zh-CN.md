@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+[原生事件预览](../../docs/native-plugin-events.md)支持在明确授权后将任务完成数和总数显示在 Run Stats 中。常规安装保持原有行为。
+
 在 rpi 交互终端的内置用量栏下方显示一行实时监控。支持 `regular` 原生滚屏和全屏模式。宿主需支持 `UiComponent` action 22。
 
 ```sh

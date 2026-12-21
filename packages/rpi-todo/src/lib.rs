@@ -22,6 +22,8 @@ const TODO_ENTRY: &str = "todo-state";
 
 struct Registration {
     runtime: PluginApi,
+    #[cfg(rpi_plugin_events)]
+    changes: Option<i64>,
     store: Mutex<Store>,
     // Serialize restore and persistence without holding the store during host
     // calls. Only an explicit session reload can clear blocked recovery.
@@ -32,6 +34,8 @@ struct Registration {
 impl Registration {
     fn new(runtime: PluginApi) -> Self {
         Self {
+            #[cfg(rpi_plugin_events)]
+            changes: rpi_plugin_sdk::plugin_events::publisher(&runtime, "todo.changed").ok(),
             runtime,
             store: Mutex::new(Store::default()),
             commit_gate: Mutex::new(()),
@@ -246,10 +250,24 @@ impl Registration {
                 return Err(error);
             }
         }
+        #[cfg(rpi_plugin_events)]
+        let counts = self.changes.map(|token| {
+            let completed = next.todos.iter().filter(|item| item.done).count();
+            (
+                token,
+                json!({"total":next.todos.len(),"completed":completed}),
+            )
+        });
         self.store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .committed = next;
+        // Notification failure cannot undo the commit or trigger a retry.
+        #[cfg(rpi_plugin_events)]
+        if let Some((token, counts)) = counts {
+            let _ =
+                rpi_plugin_sdk::plugin_events::publish(&self.runtime, token, &counts.to_string());
+        }
         Ok(response)
     }
 }

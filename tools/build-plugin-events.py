@@ -1,0 +1,35 @@
+"""Build Todo and Run Stats against a local event-capable SDK in a new directory."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('native', type=Path)
+parser.add_argument('output', type=Path)
+args = parser.parse_args()
+sdk = (args.native / 'crates/rpi-plugin-sdk').resolve(strict=True)
+if not (sdk / 'src/plugin_events.rs').is_file():
+    parser.error('expected a pi-rust checkout with native plugin events')
+packages = Path(__file__).resolve().parents[1] / 'packages'
+root = args.output.resolve()
+root.mkdir(parents=True, exist_ok=False)
+for name in ('rpi-todo', 'rpi-run-stats'):
+    package = packages / name
+    target = root / name
+    target.mkdir()
+    version = next(line for line in (package / 'Cargo.toml').read_text().splitlines() if line.startswith('version ='))
+    (target / 'Cargo.toml').write_text(f'''[workspace]
+[package]
+name = "{name}"
+{version}
+edition = "2021"
+[lib]
+path = {json.dumps(str(package / 'src/lib.rs'))}
+crate-type = ["cdylib"]
+[dependencies]
+rpi-plugin-sdk = {{ path = {json.dumps(str(sdk))} }}
+serde_json = "1"
+''', encoding='utf-8')
+    subprocess.run(['cargo', 'rustc', '--lib', '--target-dir', str(root / 'target'), '--',
+                    '--check-cfg', 'cfg(rpi_plugin_events)', '--cfg', 'rpi_plugin_events'], cwd=target, check=True)

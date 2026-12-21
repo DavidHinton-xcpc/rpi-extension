@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md)
 
+The [native events preview](../../docs/native-plugin-events.md) can show Todo counts in Run Stats with an explicit user grant. Standard installs are unchanged.
+
 Live runtime monitor for rpi. It starts hidden. Enable it with `/stats on`.
 
 ```sh
