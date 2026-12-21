@@ -13,6 +13,7 @@ fn registration_schema_is_canonical_and_allows_host_injection() {
     let v: Value = serde_json::from_str(&rpi_plugin_sdk::stb_text!(schema.parameters)).unwrap();
     assert_eq!(v["type"], "object");
     assert_eq!(v["x-rpi-execution-mode"], "sequential");
+    assert_eq!(v["x-rpi-codemode"], 1);
     assert_eq!(v["x-rpi-result-envelope"], 1);
     assert_eq!(v["additionalProperties"], true);
     assert_eq!(v["properties"]["action"]["default"], "execute");

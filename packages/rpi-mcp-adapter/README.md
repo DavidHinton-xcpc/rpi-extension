@@ -320,7 +320,7 @@ the original result, including structured content, is retained in result details
 
 ## Scope and validation
 
-### Direct and deferred tools
+### Direct, deferred and CodeMode tools
 
 The normal workspace build uses the published SDK 0.31.0 and the five fixed
 tools. To try live tools before the live SDK ships, set `native` to a
@@ -342,7 +342,7 @@ in the host-selected MCP config. A targeted `mcp_list` or `mcp_call` opens
 the managed connection and publishes permitted tools for subsequent runs.
 For example, a server `demo` with an `echo` tool publishes `mcp__demo__echo`.
 The model passes the tool's own arguments. Background startup is off by default. Probes, arbitrary config paths and direct URLs cannot enable
-publication. `codemode` (default) and `hidden` keep the fixed dispatcher.
+publication. Omitted exposure, `fixed` and `hidden` keep the fixed dispatcher.
 Use `toolPolicy` for access control.
 
 Set `"exposure":"deferred"` for on-demand schemas. After targeted discovery,
@@ -378,6 +378,33 @@ the token. A new host requires new grants. `only` and `none` remain sealed.
 The fixed dispatcher still enforces its own `toolPolicy`. Add `--exact` to
 either smoke command above to exercise review, revocation and reauthorization.
 
+### CodeMode-only tools
+
+Set `"exposure":"codemode"` explicitly and load the matching `rpi-codemode`
+native library alongside the live adapter. Older builds treated `codemode`
+as a compatibility setting. Review existing explicit values before upgrading.
+Remove `exposure` to keep the fixed dispatcher. The fixed `mcp_call` entry
+continues to follow `toolPolicy` independently.
+
+```json
+{"mcpServers":{"demo":{"command":"node","args":["server.js"],"exposure":"codemode"}}}
+```
+
+After discovery, the top-level `codemode` program can use `tools.list()`
+and `await tools.call('mcp__demo__echo', {value: 'hello'})`. These tools
+stay out of the provider schema list, tool search and other programs. Include
+both the entry and the target in any explicit allowlist. Each child call
+still requires host validation, approval and a current MCP binding.
+
+Run this from the extension checkout using the live build above. Adapt the
+library suffix for your platform. Add `--exact`, `--restricted`, `--mixed`
+or `--missing` to cover additional cases. `--automatic` exercises startup.
+
+```sh
+cargo build --locked -p rpi-codemode --lib
+python3 -B packages/rpi-mcp-adapter/tests/codemode_smoke.py "$native/target/debug/rpi" "$plugin" target/debug/librpi_codemode.dylib --exact --automatic
+```
+
 ### Automatic discovery, recovery and configuration changes
 
 Opt in per trusted server in the selected `mcp.json`. This requires the live
@@ -387,8 +414,8 @@ build above and a host supporting the `liveDiscovery` context. For example,
 {"mcpServers":{"docs":{"url":"https://docs.example/mcp","exposure":"deferred","autoDiscover":true}}}
 ```
 
-`autoDiscover` must be the JSON boolean `true`. Only enabled `direct` and
-`deferred` servers qualify. The session must allow `mcp_list`. A project
+`autoDiscover` must be the JSON boolean `true`. Only enabled `direct`, `deferred` and
+`codemode` servers qualify. CodeMode requires an active, compatible program entry. The session must allow `mcp_list`. A project
 configuration also needs explicit project approval via `--approve` or a saved
 trust decision. Arbitrary `configPath` arguments and direct URLs cannot opt
 in. Background discovery can launch local commands and send configured HTTP

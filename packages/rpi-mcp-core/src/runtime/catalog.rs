@@ -49,7 +49,7 @@ fn exposure(config: &McpServerConfig) -> Exposure {
 }
 
 impl McpRuntime {
-    /// Return only permitted tools on an explicitly direct or deferred, already discovered
+    /// Return only permitted tools on an explicitly exposed, already discovered
     /// configured connection. Refresh a dirty catalog on that same connection.
     pub fn direct_catalog(
         &self,
@@ -59,9 +59,7 @@ impl McpRuntime {
     ) -> Result<Option<(CatalogLease, Vec<Tool>)>, String> {
         let ((key, name, config, settings), source) =
             self.state.resolve_with_source(context, params, None)?;
-        if !matches!(exposure(&config), Exposure::Direct | Exposure::Deferred)
-            || !config.is_enabled()
-        {
+        if !exposure(&config).publishes_tools() || !config.is_enabled() {
             return Ok(None);
         }
         let text = source.ok_or("direct exposure requires a configured server")?;
@@ -193,7 +191,7 @@ impl McpRuntime {
             || document["mcpServers"].get(name) != Some(expected)
             || key != catalog_key(context, path, name)?
             || !config.is_enabled()
-            || !matches!(exposure(&config), Exposure::Direct | Exposure::Deferred)
+            || !exposure(&config).publishes_tools()
         {
             return Err("MCP background discovery disabled or configuration changed".into());
         }

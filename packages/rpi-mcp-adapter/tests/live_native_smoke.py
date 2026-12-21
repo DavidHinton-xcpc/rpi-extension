@@ -49,6 +49,12 @@ def fixture(root):
         elif req['method'] == 'tools/call':
             with (root / 'calls').open('a') as log:
                 print(json.dumps(req['params']), file=log)
+            if (root / 'hold-child').exists():
+                (root / 'child-started').touch()
+                deadline = time.monotonic() + 12
+                while (root / 'hold-child').exists():
+                    assert time.monotonic() < deadline
+                    time.sleep(.02)
             if (root / 'fail-after-call').exists():
                 (root / 'fail-after-call').unlink()
                 return
@@ -90,7 +96,7 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred, exact, auto
     target = {'command': sys.executable, 'args': [str(Path(__file__).resolve()), '--fixture', str(root)],
               'exposure': 'deferred' if deferred else 'direct', 'toolPolicy': {'deny': ['denied']}}
     config = agent / 'mcp.json'
-    config.write_text(json.dumps({'mcpServers': {'demo': target, 'fixed': dict(target, exposure='codemode')}}))
+    config.write_text(json.dumps({'mcpServers': {'demo': target, 'fixed': {k: v for k, v in target.items() if k != 'exposure'}}}))
     (agent / 'models.json').write_text(json.dumps({'providers': {'fixture': {
         'api': 'openai-completions', 'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
         'apiKey': 'fixture', 'models': [{'id': 'local', 'name': 'local'}]}}}))

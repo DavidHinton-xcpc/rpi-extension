@@ -101,7 +101,7 @@ impl Plan {
                 crate::McpServerConfig::Stdio(s) => (s.enabled, s.exposure),
                 crate::McpServerConfig::Http(s) => (s.enabled, s.exposure),
             };
-            if !enabled || !matches!(mode, Exposure::Direct | Exposure::Deferred) {
+            if !enabled || !mode.publishes_tools() {
                 continue;
             }
             let value = entries.remove(&server)?;
@@ -111,7 +111,12 @@ impl Plan {
                 config: path.to_str()?.to_owned(),
                 server,
             };
-            if approved && value["autoDiscover"] == true && automatic.len() < MAX_SERVERS {
+            // Never start a server solely for a missing or disabled program entry.
+            if approved
+                && value["autoDiscover"] == true
+                && automatic.len() < MAX_SERVERS
+                && (mode != Exposure::Codemode || host["codeModeAvailable"] == true)
+            {
                 automatic.insert(target.clone());
             }
             targets.insert(target, value);

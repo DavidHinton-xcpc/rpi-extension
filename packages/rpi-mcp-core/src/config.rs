@@ -59,11 +59,19 @@ pub struct HttpServer {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Exposure {
+    /// Omitted exposure retains the historical fixed MCP dispatcher.
     #[default]
+    Fixed,
     Codemode,
     Deferred,
     Direct,
     Hidden,
+}
+
+impl Exposure {
+    pub fn publishes_tools(self) -> bool {
+        matches!(self, Self::Direct | Self::Deferred | Self::Codemode)
+    }
 }
 
 fn default_true() -> bool {
@@ -224,6 +232,21 @@ fn validate_name(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codemode_is_explicit_and_does_not_change_legacy_defaults() {
+        let config=McpConfig::parse(r#"{"mcpServers":{"old":{"command":"old"},"code":{"command":"code","exposure":"codemode"}}}"#).unwrap();
+        let McpServerConfig::Stdio(old) = &config.servers["old"] else {
+            panic!()
+        };
+        let McpServerConfig::Stdio(code) = &config.servers["code"] else {
+            panic!()
+        };
+        assert!(!old.exposure.publishes_tools());
+        assert_eq!(code.exposure, Exposure::Codemode);
+        assert!(code.exposure.publishes_tools());
+        assert!(!Exposure::Hidden.publishes_tools());
+    }
 
     #[test]
     fn parses_pi_mcp_servers_shape() {

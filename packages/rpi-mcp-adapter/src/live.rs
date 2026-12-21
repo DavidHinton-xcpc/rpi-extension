@@ -1,4 +1,4 @@
-//! Only publish tools from a managed, explicitly direct or deferred server. Each registration
+//! Only publish tools from an explicitly configured live server. Each registration
 //! owns its observer, dispatch map and cancellation, including in shared images.
 mod monitor;
 use super::{
@@ -263,6 +263,7 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
         }
     }
     let exposure = match lease.exposure() {
+        Exposure::Codemode => "codemode",
         Exposure::Direct => "direct",
         Exposure::Deferred => "deferred",
         _ => return,
