@@ -9,6 +9,7 @@ pub struct CatalogLease {
     generation: Arc<()>,
     saved: Instant,
     modern: bool,
+    exposure: Exposure,
 }
 
 impl CatalogLease {
@@ -31,20 +32,24 @@ impl CatalogLease {
         })
     }
 
+    pub fn exposure(&self) -> Exposure {
+        self.exposure
+    }
+
     pub fn same_connection(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.generation, &other.generation)
     }
 }
 
-fn direct(config: &McpServerConfig) -> bool {
+fn exposure(config: &McpServerConfig) -> Exposure {
     match config {
-        McpServerConfig::Stdio(s) => s.exposure == Exposure::Direct,
-        McpServerConfig::Http(s) => s.exposure == Exposure::Direct,
+        McpServerConfig::Stdio(s) => s.exposure,
+        McpServerConfig::Http(s) => s.exposure,
     }
 }
 
 impl McpRuntime {
-    /// Return only permitted tools on an explicitly direct, already discovered
+    /// Return only permitted tools on an explicitly direct or deferred, already discovered
     /// configured connection. Refresh a dirty catalog on that same connection.
     pub fn direct_catalog(
         &self,
@@ -54,7 +59,9 @@ impl McpRuntime {
     ) -> Result<Option<(CatalogLease, Vec<Tool>)>, String> {
         let ((key, name, config, settings), source) =
             self.state.resolve_with_source(context, params, None)?;
-        if !direct(&config) || !config.is_enabled() {
+        if !matches!(exposure(&config), Exposure::Direct | Exposure::Deferred)
+            || !config.is_enabled()
+        {
             return Ok(None);
         }
         let text = source.ok_or("direct exposure requires a configured server")?;
@@ -96,6 +103,7 @@ impl McpRuntime {
             generation: session.generation.clone(),
             saved: catalog.saved,
             modern: settings.modern,
+            exposure: exposure(&config),
         };
         let tools = catalog
             .tools
@@ -120,7 +128,10 @@ impl McpRuntime {
         let (key, _, config, settings) =
             self.state
                 .resolve_target(context, params, Some(&expected.name))?;
-        if !config.is_enabled() || !direct(&config) || settings.modern != lease.modern {
+        if !config.is_enabled()
+            || exposure(&config) != lease.exposure
+            || settings.modern != lease.modern
+        {
             return Err("MCP direct exposure disabled".into());
         }
         let arguments = params["arguments"].clone();

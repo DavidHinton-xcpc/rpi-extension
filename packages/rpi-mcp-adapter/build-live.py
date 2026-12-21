@@ -11,8 +11,8 @@ args = parser.parse_args()
 here = Path(__file__).resolve().parent
 sdk = (args.native / 'crates/rpi-plugin-sdk').resolve(strict=True)
 source = (sdk / 'src/lib.rs').read_text(encoding='utf-8')
-if 'pub fn update_tool_live(' not in source:
-    parser.error('the native checkout must support update_tool_live')
+if 'pub fn replace_live_tools(' not in source:
+    parser.error('the native checkout must support replace_live_tools')
 output = args.output.resolve()
 output.mkdir(parents=True, exist_ok=False)
 version = next(line for line in (here / 'Cargo.toml').read_text().splitlines() if line.startswith('version ='))

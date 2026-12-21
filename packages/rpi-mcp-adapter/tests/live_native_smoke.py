@@ -72,13 +72,13 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def run(root, server, runtime, plugin, legacy, restricted):
+def run(root, server, runtime, plugin, legacy, restricted, deferred):
     server.requests, server.plan = [], []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     agent = root / 'agent'
     agent.mkdir()
     target = {'command': sys.executable, 'args': [str(Path(__file__).resolve()), '--fixture', str(root)],
-              'exposure': 'direct', 'toolPolicy': {'deny': ['denied']}}
+              'exposure': 'deferred' if deferred else 'direct', 'toolPolicy': {'deny': ['denied']}}
     config = agent / 'mcp.json'
     config.write_text(json.dumps({'mcpServers': {'demo': target, 'fixed': dict(target, exposure='codemode')}}))
     (agent / 'models.json').write_text(json.dumps({'providers': {'fixture': {
@@ -127,6 +127,21 @@ def run(root, server, runtime, plugin, legacy, restricted):
             assert len(server.requests) == start + 2, len(server.requests)
             return server.requests[start], server.requests[-1]['messages'][-1]['content']
 
+        def model_tools(request):
+            return {t['function']['name']: t['function'] for t in request.get('tools', [])}
+
+        def discovered(name, args):
+            if not deferred:
+                return prompt(name, args)
+            start = len(server.requests)
+            server.plan.extend([(name, args), ('tool_search', {'query': name, 'limit': 1})])
+            command('prompt', message='search then run')
+            before, loaded, result = server.requests[start:]
+            initial = model_tools(before)
+            assert 'tool_search' in initial and not any(n.startswith('mcp__') for n in initial), list(initial)
+            assert [n for n in model_tools(loaded) if n.startswith('mcp__')] == [name]
+            return loaded, result['messages'][-1]['content']
+
         def required(req):
             fn = next(t['function'] for t in req['tools'] if t['function']['name'] == 'mcp__demo__echo')
             return fn['parameters']['required']
@@ -146,15 +161,40 @@ def run(root, server, runtime, plugin, legacy, restricted):
                 print('PASS fixed dispatcher on legacy or restricted host')
                 return
             tools(['mcp__demo__echo', 'mcp__demo__old'])
-            first, result = prompt('mcp__demo__echo', {'first': 'hello'})
+            assert 'catalog' not in command('get_available_tools')
+            catalog = command('get_available_tools', includeMetadata=True, liveOnly=True)['catalog']
+            assert sorted(t['name'] for t in catalog) == ['mcp__demo__echo', 'mcp__demo__old']
+            assert all(t['source'] == 'live' and t['active'] and t['defaultActive']
+                       and t['exposure'] == target['exposure'] and t['searchable'] == deferred
+                       and 'parameters' not in t for t in catalog)
+            if deferred:
+                before, error = prompt('mcp__demo__echo', {'first': 'not loaded'})
+                assert 'not found' in error and not (root / 'calls').exists(), error
+                assert 'mcp__demo__echo' not in model_tools(before)
+                _, miss = prompt('tool_search', {'query': 'denied'})
+                assert json.loads(miss)['matches'] == []
+                command('set_active_tools', tools=['mcp_list', 'tool_search', 'mcp__demo__old'])
+                _, hidden = prompt('tool_search', {'query': 'mcp__demo__echo'})
+                assert json.loads(hidden)['matches'] == []
+                command('set_active_tools', tools=['mcp_list', 'mcp__demo__echo'])
+                state = command('get_available_tools', includeMetadata=True, liveOnly=True)
+                assert not any(t['searchable'] for t in state['catalog'])
+                before, error = prompt('mcp__demo__echo', {'first': 'search disabled'})
+                assert 'not found' in error and 'tool_search' not in model_tools(before)
+                assert 'mcp__demo__echo' not in model_tools(before) and not (root / 'calls').exists()
+                command('set_active_tools', tools=[])
+            first, result = discovered('mcp__demo__echo', {'first': 'hello'})
             assert required(first) == ['first'] and result == 'called echo', result
             (root / 'change').touch()
             tools(['mcp__demo__echo', 'mcp__demo__new'])
-            second, result = prompt('mcp__demo__new', {'second': 'world'})
-            assert required(second) == ['second'] and result == 'called new', result
+            second, result = discovered('mcp__demo__new', {'second': 'world'})
+            assert model_tools(second)['mcp__demo__new']['parameters']['required'] == ['second']
+            assert result == 'called new', result
+            updated = command('get_available_tools', includeMetadata=True, liveOnly=True, includeSchemas=True)['catalog']
+            assert all(t['parameters']['required'] == ['second'] for t in updated)
             target['toolPolicy']['deny'].append('echo')
             config.write_text(json.dumps({'mcpServers': {'demo': target}}))
-            _, result = prompt('mcp__demo__echo', {'second': 'blocked'})
+            _, result = discovered('mcp__demo__echo', {'second': 'blocked'})
             assert 'denied by toolPolicy' in result, result
             tools(['mcp__demo__new'])
             prompt('mcp_list', {'server': 'demo', 'action': 'close'})
@@ -168,7 +208,7 @@ def run(root, server, runtime, plugin, legacy, restricted):
                 {'name': 'new', 'arguments': {'second': 'world'}}]
             command('stop')
             assert proc.wait(timeout=10) == 0
-            print('PASS direct discovery, idle list_changed, schema replacement, policy, routing and close')
+            print('PASS', target['exposure'], 'discovery, idle list_changed, schema replacement, policy, routing and close')
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -184,7 +224,8 @@ if __name__ == '__main__':
         parser.add_argument('plugin', type=Path)
         parser.add_argument('--legacy', action='store_true')
         parser.add_argument('--restricted', action='store_true')
+        parser.add_argument('--deferred', action='store_true')
         args = parser.parse_args()
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Model) as http:
             run(Path(tmp).resolve(), http, args.runtime.resolve(strict=True), args.plugin.resolve(strict=True),
-                args.legacy, args.restricted)
+                args.legacy, args.restricted, args.deferred)

@@ -1,13 +1,10 @@
-//! Only publish tools from a managed, explicitly direct server. Each registration
+//! Only publish tools from a managed, explicitly direct or deferred server. Each registration
 //! owns its observer, dispatch map and cancellation, including in shared images.
 use super::{
     config_path, discovery, elicitation, jsonrpc, Control, CoreRequestContext, Registration, Tool,
 };
-use rpi_mcp_core::CatalogLease;
-use rpi_plugin_sdk::{
-    register_tool_live, unregister_tool_live, update_tool_live, LiveToolSchema, ToolExecuteFn,
-    HOST_CONTEXT_KEY,
-};
+use rpi_mcp_core::{CatalogLease, Exposure};
+use rpi_plugin_sdk::{replace_live_tools, ToolExecuteFn, HOST_CONTEXT_KEY};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -86,11 +83,7 @@ impl Live {
 }
 
 pub(super) fn observe(reg: &Arc<Registration>, params: &Value, control: &Control) {
-    if reg.api.update_tool_live.is_none()
-        || reg.api.register_tool_live.is_none()
-        || reg.api.unregister_tool_live.is_none()
-        || params.get("url").is_some()
-    {
+    if reg.api.replace_live_tools.is_none() || params.get("url").is_some() {
         return;
     }
     let Some(server) = params["server"].as_str() else {
@@ -176,18 +169,31 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
         return;
     }
     let mut servers = live.servers.lock().unwrap();
-    let old = servers.remove(&target);
-    let same = matches!((&old, &catalog), (Some(old), Ok(Some((lease,_)))) if old.lease.same_connection(lease));
-    let mut entries = old.map(|s| s.tools).unwrap_or_default();
+    let old = servers.get(&target);
+    let publish = |remove: &[i32], definitions: &[Value]| {
+        replace_live_tools(
+            &reg.api,
+            remove,
+            definitions,
+            live.execute,
+            super::tool_poll,
+            super::tool_cancel,
+            super::tool_destroy,
+        )
+    };
     let (lease, tools) = match catalog {
         Ok(Some((lease, tools))) => (lease, tools),
         _ => {
-            for entry in entries.values() {
-                unregister_tool_live(&reg.api, entry.token);
+            if let Some(old) = old {
+                let remove = old.tools.values().map(|e| e.token).collect::<Vec<_>>();
+                if remove.is_empty() || publish(&remove, &[]).is_ok() {
+                    servers.remove(&target);
+                }
             }
             return;
         }
     };
+    let same = old.is_some_and(|old| old.lease.same_connection(&lease));
     let mut wanted = BTreeMap::new();
     for tool in tools {
         if let Some(name) = public_name(&target.server, &tool) {
@@ -198,49 +204,69 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
                 .or_insert(Some(tool));
         }
     }
-    entries.retain(|name, entry| {
-        let keep = same && matches!(wanted.get(name), Some(Some(_)));
-        if !keep {
-            unregister_tool_live(&reg.api, entry.token);
+    // Move only changed definitions. Stable tokens keep unrelated in-flight
+    // calls valid. Retire the old connection's entire generation on reconnect.
+    let mut remove = Vec::new();
+    if let Some(old) = old {
+        for (name, entry) in &old.tools {
+            if same && wanted.get(name).and_then(Option::as_ref) == Some(&entry.tool) {
+                wanted.remove(name);
+            } else {
+                remove.push(entry.token);
+            }
         }
-        keep
-    });
-    let mut full = false;
-    for (name, tool) in wanted {
-        let Some(tool) = tool else { continue };
-        let old = entries.get(&name);
-        if (full && old.is_none()) || old.is_some_and(|entry| entry.tool == tool) {
-            continue;
+    }
+    let exposure = match lease.exposure() {
+        Exposure::Direct => "direct",
+        Exposure::Deferred => "deferred",
+        _ => return,
+    };
+    let pending: Vec<_> = wanted
+        .into_iter()
+        .filter_map(|(name, tool)| tool.map(|t| (name, t)))
+        .collect();
+    let definitions: Vec<_> = pending
+        .iter()
+        .map(|(name, tool)| {
+            json!({
+                "name":name, "description":tool.description, "parameters":tool.input_schema,
+                "exposure":exposure
+            })
+        })
+        .collect();
+    let tokens = if remove.is_empty() && pending.is_empty() {
+        vec![]
+    } else {
+        match publish(&remove, &definitions) {
+            Ok(tokens) => tokens,
+            Err(code) => {
+                // A rejected delta cannot change the dispatch map. Stop watching
+                // a rejected revision until a fresh notification or discovery.
+                if let Some(old) = servers.get_mut(&target) {
+                    if same {
+                        old.lease = lease;
+                    } else {
+                        // Never bind a previous token to the replacement connection.
+                        let retired = old.tools.values().map(|e| e.token).collect::<Vec<_>>();
+                        if publish(&retired, &[]).is_ok() {
+                            servers.remove(&target);
+                        }
+                    }
+                }
+                if code != rpi_plugin_sdk::REGISTER_TOOL_LIVE_UNAVAILABLE {
+                    eprintln!(
+                        "MCP tool publication rejected for {} ({code})",
+                        target.server
+                    );
+                }
+                return;
+            }
         }
-        let parameters = tool.input_schema.to_string();
-        let schema = LiveToolSchema {
-            name: &name,
-            description: &tool.description,
-            parameters: &parameters,
-        };
-        let token = if let Some(old) = old {
-            update_tool_live(&reg.api, old.token, schema)
-        } else {
-            register_tool_live(
-                &reg.api,
-                schema,
-                live.execute,
-                super::tool_poll,
-                super::tool_cancel,
-                super::tool_destroy,
-            )
-        };
-        if token == rpi_plugin_sdk::REGISTER_TOOL_LIVE_UNAVAILABLE {
-            // Exact sessions and retired registrations cannot publish tools.
-            return;
-        }
-        if token == rpi_plugin_sdk::REGISTER_TOOL_LIVE_CAPACITY && old.is_none() {
-            // Existing tools can still change even when there are no free slots.
-            full = true;
-        }
-        if token > 0 {
-            entries.insert(name, Published { token, tool });
-        }
+    };
+    let mut entries = servers.remove(&target).map(|s| s.tools).unwrap_or_default();
+    entries.retain(|_, entry| !remove.contains(&entry.token));
+    for ((name, tool), token) in pending.into_iter().zip(tokens) {
+        entries.insert(name, Published { token, tool });
     }
     servers.insert(
         target,

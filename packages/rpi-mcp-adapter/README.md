@@ -320,11 +320,11 @@ the original result, including structured content, is retained in result details
 
 ## Scope and validation
 
-### Optional direct tools
+### Direct and deferred tools
 
 The normal workspace build uses the published SDK 0.31.0 and the five fixed
-tools. To try direct tools before the live SDK ships, set `native` to a
-pi-rust checkout with `update_tool_live`. Build the host and adapter together.
+tools. To try live tools before the live SDK ships, set `native` to a
+pi-rust checkout with `replace_live_tools`. Build the host and adapter together.
 The helper creates a separate Cargo manifest and lock file in a new directory.
 
 ```sh
@@ -333,6 +333,7 @@ out=$(mktemp -d "${TMPDIR%/}/mcp-live.XXXXXX")
 python3 packages/rpi-mcp-adapter/build-live.py "$native" "$out/plugin"
 plugin="$out/plugin/target/debug/librpi_mcp_adapter.dylib"
 python3 packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debug/rpi" "$plugin"
+python3 packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debug/rpi" "$plugin" --deferred
 ```
 
 Use `.so` on Linux or `rpi_mcp_adapter.dll` on Windows. Load the resulting
@@ -342,8 +343,20 @@ the managed connection and publishes permitted tools for subsequent runs.
 For example, a server `demo` with an `echo` tool publishes `mcp__demo__echo`.
 The model passes the tool's own arguments. No MCP server starts merely because
 the adapter loads. Probes, arbitrary config paths and direct URLs cannot enable
-publication. `codemode` (default), `deferred` and `hidden` keep the fixed
-dispatcher. Use `toolPolicy` for access control.
+publication. `codemode` (default) and `hidden` keep the fixed dispatcher.
+Use `toolPolicy` for access control.
+
+Set `"exposure":"deferred"` for on-demand schemas. After targeted discovery,
+the model can call `tool_search` with `{"query":"mcp__demo__echo","limit":1}`.
+The next provider request in that run includes matching schemas. Search again
+in a new run. Allow both `tool_search` and the desired tools when using a
+whitelist. Disabled or denied tools cannot be discovered through search.
+
+The host publishes each server's changes in one transaction. Unchanged tools
+keep their tokens. A rejected batch leaves the old catalog intact on the same
+connection. The host allows up to 128 live tools per session, with a 64 KiB
+per-tool and 512 KiB combined definition budget. Use the fixed dispatcher if
+the host lacks batch support or a catalog exceeds these limits.
 
 Only unambiguous object schemas with portable names (ASCII letters, digits,
 `_` and `-`, at most 64 bytes including the prefix) qualify. Server names

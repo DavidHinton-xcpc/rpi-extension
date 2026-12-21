@@ -34,7 +34,7 @@
 
 ## 按服务启用动态工具
 
-普通工作区构建仍使用 SDK 0.31.0 和五个固定工具。试用动态注册时，将 `native` 指向含 `update_tool_live` 的 pi-rust 源码目录，从扩展仓库根目录构建配套宿主和插件。构建脚本在新目录中生成独立清单和锁文件。
+普通工作区构建仍使用 SDK 0.31.0 和五个固定工具。试用动态注册时，将 `native` 指向含 `replace_live_tools` 的 pi-rust 源码目录，从扩展仓库根目录构建配套宿主和插件。构建脚本在新目录中生成独立清单和锁文件。
 
 ```sh
 cargo build --manifest-path "$native/Cargo.toml" -p rpi-cli
@@ -42,11 +42,16 @@ out=$(mktemp -d "${TMPDIR%/}/mcp-live.XXXXXX")
 python3 packages/rpi-mcp-adapter/build-live.py "$native" "$out/plugin"
 plugin="$out/plugin/target/debug/librpi_mcp_adapter.dylib"
 python3 packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debug/rpi" "$plugin"
+python3 packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debug/rpi" "$plugin" --deferred
 ```
 
 Linux 使用 `.so`，Windows 使用 `rpi_mcp_adapter.dll`。用 `--extension` 加载产物。在宿主选定的 MCP 配置中为可信服务设置 `"exposure":"direct"`。例如 `demo` 服务提供 `echo`，用 `mcp_list` 或 `mcp_call` 指定 `server` 完成发现后，后续运行可直接调用 `mcp__demo__echo`，只需传入原工具的参数。
 
-加载插件本身不会启动服务。临时探测、其他配置文件和直接 URL 不触发发布。默认 `codemode`、`deferred` 和 `hidden` 继续使用固定入口。工具授权用 `toolPolicy` 控制。旧宿主、精确资源会话和工具白名单沿用原有限制。
+加载插件本身不会启动服务。临时探测、其他配置文件和直接 URL 不触发发布。默认 `codemode` 和 `hidden` 继续使用固定入口。工具授权用 `toolPolicy` 控制。旧宿主、精确资源会话和工具白名单沿用原有限制。
+
+按需加载时设置 `"exposure":"deferred"`。指定服务完成发现后，模型可调用 `tool_search` 并传入 `{"query":"mcp__demo__echo","limit":1}`。匹配的参数定义从下一次模型请求起生效，本次运行结束后清空。工具白名单需同时允许搜索入口和目标工具。被停用或策略拒绝的工具不会出现在搜索结果中。
+
+每个服务的目录增删和修改作为一批提交，未变化的工具保留原令牌。每会话最多 128 个动态工具，定义单项最多 64 KiB、合计最多 512 KiB。超限会拒绝整批，同一连接的旧目录保持不变。旧宿主缺少批量接口时沿用固定入口。
 
 只发布名称无歧义且参数为对象的工具。完整名称最多 64 字节，只含英文字母、数字、下划线和连字符。跳过包含双下划线或以下划线结尾的服务名，以及声明 `__rpi` 参数或顶层 `x-rpi-` 字段的工具。
 
