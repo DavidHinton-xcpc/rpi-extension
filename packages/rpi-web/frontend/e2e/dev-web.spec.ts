@@ -2158,6 +2158,37 @@ test("a hovered selected checkbox keeps its checked styling like the earlier row
     .toBe(settled);
 });
 
+test("a bulk archive shows its spinner on the archive button, not on delete", async ({
+  page,
+}) => {
+  await mockHost(page, { additionalSessions: 2 });
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/v1/sessions/metadata/batch", async (route) => {
+    await pending;
+    return route.fallback();
+  });
+  await page.goto("/");
+  await clickRowAction(page, "Session actions: Mock session");
+  await page
+    .getByRole("menuitem", { name: "Multi-select", exact: true })
+    .first()
+    .click();
+  const archive = page.getByRole("button", { name: "Archive", exact: true });
+  const remove = page.getByRole("button", {
+    name: "Delete permanently",
+    exact: true,
+  });
+  await archive.click();
+  await expect(archive.locator(".spin")).toHaveCount(1);
+  await expect(remove.locator(".spin")).toHaveCount(0);
+  await expect(remove.locator(".lucide-x")).toHaveCount(1);
+  release();
+  await expect(page.locator(".session-selection-bar")).toHaveCount(0);
+});
+
 test("multi-select session actions delete sessions in bulk", async ({
   page,
 }) => {

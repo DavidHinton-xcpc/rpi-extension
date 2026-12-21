@@ -933,6 +933,8 @@ function useAutoHideScrollbar() {
   return { host, thumb };
 }
 
+type BulkAction = "pin" | "archive" | "delete";
+
 interface SidebarProps {
   projects: Project[];
   sessions: SessionSummary[];
@@ -1007,7 +1009,7 @@ export function ProjectSidebar({
   const [pending, setPending] = useState("");
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [bulkPending, setBulkPending] = useState(false);
+  const [bulkPending, setBulkPending] = useState<BulkAction | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   // The inline recent list is a shortcut; collapsing it gives the project tree
   // its height back without losing cross-project recency.
@@ -1115,24 +1117,27 @@ export function ProjectSidebar({
     setSelectMode(false);
     setSelected(new Set());
   }
-  async function bulkMetadata(patch: { pinned?: boolean; archived?: boolean }) {
+  async function bulkMetadata(
+    action: BulkAction,
+    patch: { pinned?: boolean; archived?: boolean },
+  ) {
     if (bulkPending || !selectedSessions.length) return;
-    setBulkPending(true);
+    setBulkPending(action);
     try {
       await onBulkMetadata(selectedSessions, patch);
       exitSelectMode();
     } finally {
-      setBulkPending(false);
+      setBulkPending(null);
     }
   }
   async function bulkDelete() {
     if (bulkPending || !selectedSessions.length) return;
-    setBulkPending(true);
+    setBulkPending("delete");
     try {
       await onBulkDelete(selectedSessions);
       exitSelectMode();
     } finally {
-      setBulkPending(false);
+      setBulkPending(null);
     }
   }
   async function projectMetadata(project: Project, archived: boolean) {
@@ -1704,27 +1709,35 @@ export function ProjectSidebar({
         <div className="session-bulk-actions" role="toolbar">
           <button
             type="button"
-            disabled={bulkPending || !selectedSessions.length}
-            onClick={() => void bulkMetadata({ pinned: true })}
+            disabled={bulkPending !== null || !selectedSessions.length}
+            onClick={() => void bulkMetadata("pin", { pinned: true })}
           >
-            <Pin size={14} />
+            {bulkPending === "pin" ? (
+              <LoaderCircle size={14} className="spin" />
+            ) : (
+              <Pin size={14} />
+            )}
             <span>{translate(language, "pin")}</span>
           </button>
           <button
             type="button"
-            disabled={bulkPending || !selectedSessions.length}
-            onClick={() => void bulkMetadata({ archived: true })}
+            disabled={bulkPending !== null || !selectedSessions.length}
+            onClick={() => void bulkMetadata("archive", { archived: true })}
           >
-            <Archive size={14} />
+            {bulkPending === "archive" ? (
+              <LoaderCircle size={14} className="spin" />
+            ) : (
+              <Archive size={14} />
+            )}
             <span>{translate(language, "archive")}</span>
           </button>
           <button
             type="button"
             className="danger"
-            disabled={bulkPending || !selectedSessions.length}
+            disabled={bulkPending !== null || !selectedSessions.length}
             onClick={() => void bulkDelete()}
           >
-            {bulkPending ? (
+            {bulkPending === "delete" ? (
               <LoaderCircle size={14} className="spin" />
             ) : (
               <X size={14} />
