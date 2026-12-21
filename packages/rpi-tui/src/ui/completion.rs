@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
 struct Candidate {
+    live_id: Option<String>,
     text: String,
     label: String,
     description: String,
@@ -49,8 +50,10 @@ struct Menu {
     items: Vec<Candidate>,
     path: bool,
     command_name: bool,
+    live_arguments: bool,
     selected: usize,
     navigated: bool,
+    selection_lost: bool,
 }
 
 pub(super) struct Completion {
@@ -132,6 +135,7 @@ impl Completion {
                 }
                 let single_line = |s: &str| safe_text(s).replace(['\n', '\t'], " ");
                 Some(Candidate {
+                    live_id: item["liveCommandId"].as_str().map(str::to_owned),
                     text: text.to_owned(),
                     label: single_line(item["label"].as_str().unwrap_or(text)),
                     description: single_line(item["description"].as_str().unwrap_or_default()),
@@ -148,7 +152,19 @@ impl Completion {
         let same = previous
             .as_ref()
             .filter(|old| old.draft == draft && old.start == start && old.end == end);
-        let selected = same.map_or(0, |old| old.selected.min(items.len() - 1));
+        // A catalog refresh can move a row or replace it under the same name.
+        // Never reinterpret the previously highlighted index as another action.
+        let previous_choice = same.filter(|old| old.command_name && reply["commandName"] == true);
+        let retained = previous_choice.and_then(|old| {
+            let choice = &old.items[old.selected];
+            items
+                .iter()
+                .position(|item| item.text == choice.text && item.live_id == choice.live_id)
+        });
+        let selection_lost =
+            previous_choice.is_some_and(|old| old.selection_lost || retained.is_none());
+        let selected =
+            retained.unwrap_or_else(|| same.map_or(0, |old| old.selected.min(items.len() - 1)));
         let menu = Menu {
             draft,
             start,
@@ -156,8 +172,10 @@ impl Completion {
             items,
             path: reply["path"] == true,
             command_name: reply["commandName"] == true,
+            live_arguments: reply["liveArguments"] == true,
             selected,
-            navigated: same.is_some_and(|old| old.navigated),
+            navigated: !selection_lost && same.is_some_and(|old| old.navigated),
+            selection_lost,
         };
         *slot = Some(menu);
     }
@@ -180,7 +198,7 @@ impl Completion {
             rows.resize_with(pad, || Arc::new(PopupRow(String::new())));
         }
         for (i, item) in menu.items.iter().enumerate().skip(first).take(self.visible) {
-            let (prefix, color) = if i == menu.selected {
+            let (prefix, color) = if !menu.selection_lost && i == menu.selected {
                 ("→ ", c.accent)
             } else {
                 ("  ", c.muted)
@@ -247,24 +265,35 @@ impl Completion {
             && menu.start == 0
             && menu.draft.0.starts_with('/')
             && !menu.draft.0[..menu.draft.1].contains(char::is_whitespace);
-        let argument = !menu.path
-            && menu.draft.0.starts_with('/')
-            && menu.draft.0.find(char::is_whitespace) == Some(menu.start)
-            && menu.draft.1 > menu.start;
+        let argument = menu.live_arguments
+            || !menu.path
+                && menu.draft.0.starts_with('/')
+                && menu.draft.0.find(char::is_whitespace) == Some(menu.start)
+                && menu.draft.1 > menu.start;
         if let Some(delta) = direction {
             if !(path || slash || argument) {
                 return false;
             }
-            menu.selected = menu
-                .selected
-                .saturating_add_signed(delta)
-                .min(menu.items.len() - 1);
+            menu.selected = if menu.selection_lost {
+                0
+            } else {
+                menu.selected
+                    .saturating_add_signed(delta)
+                    .min(menu.items.len() - 1)
+            };
+            menu.selection_lost = false;
             menu.navigated = true;
             self.paint(menu);
             return true;
         }
         match key.code {
             KeyCode::Tab | KeyCode::Enter | KeyCode::Char('\r' | '\n') => {
+                if menu.selection_lost {
+                    menu.selection_lost = false;
+                    menu.selected = 0;
+                    self.paint(menu);
+                    return true;
+                }
                 let enter = key.code != KeyCode::Tab;
                 if menu.path
                     && !menu.items[menu.selected].matches_token
@@ -371,6 +400,23 @@ impl Completion {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn refreshed_commands_follow_the_same_row_and_refuse_a_replacement() {
+        let editor = Editor::simple();
+        editor.set_text("/t");
+        editor.set_cursor(0, 2);
+        let popup = Completion::new(5);
+        let frame = |rows: Vec<(&str, &str)>| json!({"start":0,"end":2,"commandName":true,"items":rows.into_iter().map(|(text,id)|json!({"text":text,"liveCommandId":id})).collect::<Vec<_>>()});
+        let show = |rows| popup.show(editor_draft(&editor), &frame(rows));
+        show(vec![("/todo-0", "1"), ("/todo-1", "2"), ("/todo-2", "3")]);
+        assert!(popup.key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &editor));
+        show(vec![("/todo-1", "2"), ("/todo-2", "3")]);
+        assert_eq!(popup.menu.lock().unwrap().as_ref().unwrap().selected, 0);
+        show(vec![("/todo-1", "4"), ("/todo-2", "3")]);
+        assert!(popup.key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &editor));
+        assert_eq!(editor.get_text(), "/t");
+    }
 
     #[test]
     fn lookup_only_defers_uncached_explicit_completion_keys() {

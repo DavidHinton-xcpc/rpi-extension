@@ -321,8 +321,10 @@ async fn run_local(
     }
 }
 
+type CommandTasks = JoinSet<(String, Option<String>, Result<Value, String>)>;
+
 enum SlashTarget {
-    Command,
+    Command(Option<String>),
     Template,
     Prompt,
 }
@@ -442,7 +444,7 @@ enum Update {
 async fn run_session(
     session: &Session,
     screen: &mut Screen,
-    commands: &mut JoinSet<(String, Result<Value, String>)>,
+    commands: &mut CommandTasks,
     state: &mut ViewState,
     notice: Option<Result<String, String>>,
     mut initial: VecDeque<Value>,
@@ -631,11 +633,11 @@ async fn run_session(
             }
             output = commands.join_next(), if !commands.is_empty() => {
                 match output {
-                    Some(Ok((name, Err(error)))) if name == "durable_view" => screen.error(&error),
-                    Some(Ok((name, result))) if name == "oauth" => {
+                    Some(Ok((name, _, Err(error)))) if name == "durable_view" => screen.error(&error),
+                    Some(Ok((name, _, result))) if name == "oauth" => {
                         state.oauth_result(session, screen, commands, result);
                     }
-                    Some(Ok((name, Ok(result)))) if name == "/reload" => {
+                    Some(Ok((name, _, Ok(result)))) if name == "/reload" => {
                         if result["hadErrors"] != true && screen.discover_themes() {
                             screen.reconcile_theme(session.local_resources().await);
                         }
@@ -657,8 +659,8 @@ async fn run_session(
                             state.render_status(screen);
                         }
                     }
-                    Some(Ok((name, Ok(result)))) => state.command_result(screen, name, result),
-                    Some(Ok((_, Err(error)))) => screen.notice(&error),
+                    Some(Ok((name, id, Ok(result)))) => state.command_result(screen, name, id, result),
+                    Some(Ok((_, _, Err(error)))) => screen.notice(&error),
                     Some(Err(error)) => screen.notice(&error.to_string()),
                     None => {},
                 }
@@ -1204,6 +1206,7 @@ struct ViewState {
     history_starts: Vec<String>,
     live_assistant: Option<Value>,
     command_dialog: Option<CommandDialog>,
+    catalog: crate::live_commands::Catalog,
     tree: Option<Tree>,
     sessions: Option<SessionMenu>,
     reclaimed: VecDeque<Draft>,
@@ -1292,12 +1295,13 @@ impl ViewState {
 
     async fn configure_extension_ui(&mut self, session: &Session, screen: &Screen) {
         self.last_editor = None;
+        self.catalog.dirty = true;
         screen.configure_shortcuts(&Value::Null);
         screen.clear_completion();
         if session.supports("configure_extension_ui") {
             let editor = self.mode.can_switch() && matches!(session, Session::Local { .. });
             if let Ok(reply) = session
-                .command(json!({"type":"configure_extension_ui","status":true,"draft":editor,"workspace":editor}))
+                .command(json!({"type":"configure_extension_ui","status":true,"draft":editor,"workspace":editor,"commandChanges":editor}))
                 .await
             {
                 self.share_editor = editor && reply["draft"] == true;
@@ -1333,6 +1337,7 @@ impl ViewState {
             screen.clear_completion();
             return;
         }
+        self.catalog.observe_draft(&draft.0);
         let changed = self.last_editor.as_ref() != Some(&draft);
         if changed {
             self.completion_retries = 4;
@@ -1814,7 +1819,13 @@ impl ViewState {
         screen.sync_side();
     }
 
-    fn command_result(&mut self, screen: &mut Screen, name: String, result: Value) {
+    fn command_result(
+        &mut self,
+        screen: &mut Screen,
+        name: String,
+        live_id: Option<String>,
+        result: Value,
+    ) {
         let kind = result["kind"].as_str();
         if matches!(kind, None | Some("message")) && screen.command_plan(&result["details"]) {
             return;
@@ -1830,6 +1841,7 @@ impl ViewState {
                 None
             };
             self.command_dialog = Some(CommandDialog {
+                live_id,
                 selector,
                 name,
                 value: result,
@@ -2061,6 +2073,12 @@ impl ViewState {
 
     fn on_event(&mut self, screen: &mut Screen, event: &Value) {
         match event["type"].as_str() {
+            Some("extension_commands_changed") if self.share_editor => {
+                self.catalog.dirty = true;
+                if screen.editor_draft().0.starts_with('/') {
+                    self.completion_retries = 1;
+                }
+            }
             Some("extension_panels") if self.share_editor => {
                 self.footer_visibility =
                     crate::footer::AutoVisibility::read(&event["footerVisibility"]);
@@ -2352,7 +2370,7 @@ impl ViewState {
         session: &Session,
         screen: &mut Screen,
         input: Input,
-        commands: &mut JoinSet<(String, Result<Value, String>)>,
+        commands: &mut CommandTasks,
     ) -> Result<bool, String> {
         if matches!(&input, Input::Submit { .. }) {
             self.invalidate_suggestions();
@@ -2453,8 +2471,9 @@ impl ViewState {
         if let Some(dialog) = &self.command_dialog {
             let args = dialog.answer(input)?;
             let name = dialog.name.clone();
+            let live_id = dialog.live_id.clone();
             self.command_dialog = None;
-            spawn_command(commands, session, &name, &args.to_string());
+            spawn_command(commands, session, &name, &args.to_string(), live_id);
             self.render_status(screen);
             return Ok(false);
         }
@@ -2633,7 +2652,7 @@ impl ViewState {
             }
             Input::Escape => {
                 if self.document_active {
-                    spawn_command(commands, session, "/pet", "quiet");
+                    spawn_command(commands, session, "/pet", "quiet", None);
                     if !self.running {
                         return Ok(false);
                     }
@@ -2719,7 +2738,7 @@ impl ViewState {
                     let result = crate::durable::command(&session, &args)
                         .await
                         .map(Value::String);
-                    ("durable_view".to_owned(), result)
+                    ("durable_view".to_owned(), None, result)
                 });
             }
             "/compact" | "/resume-pending" => {
@@ -2866,7 +2885,7 @@ impl ViewState {
                 self.render_status(screen);
             }
             "/help" | "/commands" => {
-                let (commands, _) = Self::commands(session, word == "/help").await;
+                let (commands, _) = self.commands(session, word == "/help", None).await;
                 screen.help(&commands);
             }
             "/version" | "/v" => {
@@ -3292,7 +3311,7 @@ impl ViewState {
                         self.submit_prompt_or_restore(session, screen, &text, false)
                             .await?
                     }
-                    SlashTarget::Command => spawn_command(commands, session, word, args),
+                    SlashTarget::Command(id) => spawn_command(commands, session, word, args, id),
                 }
             }
             _ => {
@@ -3368,18 +3387,24 @@ impl ViewState {
             .await
     }
 
-    async fn slash_target(&self, session: &Session, name: &str) -> Result<SlashTarget, String> {
-        if name.is_empty() || !session.supports("get_context_inventory") {
-            return Ok(SlashTarget::Command);
+    async fn slash_target(&mut self, session: &Session, name: &str) -> Result<SlashTarget, String> {
+        if name.is_empty()
+            || (!session.supports("get_context_inventory") && !session.is_local_terminal())
+        {
+            return Ok(SlashTarget::Command(None));
         }
         // Only treat an unregistered slash line as chat when the owned native
         // host has explicitly identified both commands and loaded templates.
         // An absent catalog or RPC error must never turn a command into chat.
         let mut known_catalog = false;
+        let selected = self.catalog.take_selection(name);
         if session.supports("get_commands") {
             let data = session
-                .command(json!({"type":"get_commands","includeBuiltins":true}))
+                .command(json!({"type":"get_commands","includeBuiltins":true,"checkCommand":name}))
                 .await?;
+            if let Some(id) = self.catalog.resolve(&data, name, selected)? {
+                return Ok(SlashTarget::Command(Some(id)));
+            }
             known_catalog = data["commands"].is_array() && data["builtins"].is_array();
             for group in ["commands", "builtins"] {
                 if data[group]
@@ -3389,19 +3414,22 @@ impl ViewState {
                     .filter_map(|command| command["name"].as_str())
                     .any(|command| command.trim_start_matches('/') == name)
                 {
-                    return Ok(SlashTarget::Command);
+                    return Ok(SlashTarget::Command(None));
                 }
             }
         }
+        if !session.supports("get_context_inventory") {
+            return Ok(SlashTarget::Command(None));
+        }
         match ResourceBrowser::contains(session, Group::Templates, name).await {
-            Err(error) if error.contains("unknown command type") => Ok(SlashTarget::Command),
+            Err(error) if error.contains("unknown command type") => Ok(SlashTarget::Command(None)),
             Err(error) => Err(error),
             // Native completion offers /NAME, but the harness expands only
             // /template:NAME. Preserve the exact line for the owned host,
             // including an unregistered /skill:NAME or /template:NAME.
             Ok(_) if known_catalog && session.is_local_terminal() => Ok(SlashTarget::Prompt),
             Ok(true) => Ok(SlashTarget::Template),
-            Ok(false) => Ok(SlashTarget::Command),
+            Ok(false) => Ok(SlashTarget::Command(None)),
         }
     }
 
@@ -3596,8 +3624,10 @@ impl ViewState {
     }
 
     async fn commands(
+        &mut self,
         session: &Session,
         help: bool,
+        check: Option<&str>,
     ) -> (Vec<(String, Option<String>)>, HashSet<&'static str>) {
         const COMMANDS: &[&str] = &[
             "/changelog",
@@ -3640,10 +3670,19 @@ impl ViewState {
         // local catalog as a fallback for older hosts and frontend-only commands.
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
-        if let Ok(reply) = session
-            .command(json!({"type":"get_commands","includeBuiltins":true}))
-            .await
-        {
+        let mut request = json!({"type":"get_commands","includeBuiltins":true});
+        if let Some(name) = check {
+            request["checkCommand"] = json!(name);
+        }
+        if let Ok(reply) = session.command(request).await {
+            self.catalog.update(&reply);
+            if let Some(name) = check {
+                if self.catalog.withdrawn(name)
+                    || reply["wasLiveCommand"] == true && !self.catalog.contains(name)
+                {
+                    return (Vec::new(), HashSet::new());
+                }
+            }
             for group in ["builtins", "commands"] {
                 for row in reply[group].as_array().into_iter().flatten() {
                     if let Some(name) = row["name"].as_str() {
@@ -3699,9 +3738,16 @@ impl ViewState {
         (candidates, local)
     }
 
-    async fn command_matches(session: &Session, prefix: &str) -> Vec<(String, Option<String>)> {
-        let (mut candidates, local) = Self::commands(session, false).await;
+    async fn command_matches(
+        &mut self,
+        session: &Session,
+        prefix: &str,
+    ) -> Vec<(String, Option<String>)> {
         let query = prefix.strip_prefix('/').unwrap_or(prefix);
+        let (mut candidates, local) = self.commands(session, false, Some(query)).await;
+        if candidates.is_empty() {
+            return Vec::new();
+        }
         if session.supports("get_context_inventory") {
             // Keep the unqualified inventory query compatible with older hosts.
             let groups: &[(&str, &str, &str)] = if let Some(name) = query.strip_prefix("skill:") {
@@ -3738,26 +3784,55 @@ impl ViewState {
         matches
     }
 
-    async fn command_completion(session: &Session, draft: &str, cursor: usize) -> Option<Value> {
+    async fn command_completion(
+        &mut self,
+        session: &Session,
+        draft: &str,
+        cursor: usize,
+    ) -> Option<Value> {
         let prefix = draft.get(..cursor)?;
         if !prefix.starts_with('/') || prefix.contains(char::is_whitespace) {
             return None;
         }
         let end = draft.find(char::is_whitespace).unwrap_or(draft.len());
-        let items = Self::command_matches(session, prefix)
-            .await
+        let matches = self.command_matches(session, prefix).await;
+        self.catalog.observe_draft(draft);
+        if self.catalog.withdrawn(draft[1..end].trim()) {
+            return Some(Value::Null);
+        }
+        let items = matches
             .into_iter()
             .take(40)
-            .map(|(name, description)| json!({"text":name,"description":description,"space":false}))
+            .map(|(name, description)| {
+                json!({"text":name,"description":description,"space":false,
+                "liveCommandId":self.catalog.binding_id(&name)})
+            })
             .collect::<Vec<_>>();
         Some(json!({"start":0,"end":end,"items":items,"commandName":true}))
     }
 
     async fn completion_frame(
-        &self,
+        &mut self,
         session: &Session,
         draft: &(String, usize),
     ) -> Result<Value, String> {
+        self.catalog.observe_draft(&draft.0);
+        if let Some((name, _)) = draft
+            .0
+            .strip_prefix('/')
+            .and_then(|s| s.split_once(char::is_whitespace))
+        {
+            // A paste can skip the slash-name popup. Load the catalog only
+            // when necessary, and never include argument text in this query.
+            if name.contains('-') && self.catalog.dirty && session.supports("get_commands") {
+                let data = session.command(json!({"type":"get_commands"})).await?;
+                self.catalog.update(&data);
+                self.catalog.observe_draft(&draft.0);
+            }
+            if let Some(frame) = self.catalog.arguments(&draft.0, draft.1) {
+                return Ok(frame);
+            }
+        }
         let mut frame = Value::Null;
         if self.share_editor && session.supports("complete_editor") {
             frame = session
@@ -3780,14 +3855,18 @@ impl ViewState {
             }
         }
         if frame["items"].is_null() {
-            if let Some(commands) = Self::command_completion(session, &draft.0, draft.1).await {
+            if let Some(commands) = self.command_completion(session, &draft.0, draft.1).await {
                 return Ok(commands);
             }
         }
         Ok(frame)
     }
 
-    async fn lookup_completion(&self, session: &Session, screen: &Screen) -> Result<(), String> {
+    async fn lookup_completion(
+        &mut self,
+        session: &Session,
+        screen: &Screen,
+    ) -> Result<(), String> {
         let draft = screen.editor_draft();
         if draft.0.len() > 65_536 || provider_auth::login_args(&draft.0).is_some() {
             screen.clear_completion();
@@ -3869,7 +3948,7 @@ impl ViewState {
     fn check_provider_configuration(
         &self,
         session: &Session,
-        commands: &JoinSet<(String, Result<Value, String>)>,
+        commands: &CommandTasks,
         kind: &str,
     ) -> Result<(), String> {
         if !self.can_edit_providers(session) || !session.supports(kind) {
@@ -3908,7 +3987,7 @@ impl ViewState {
         &mut self,
         session: &Session,
         screen: &Screen,
-        commands: &mut JoinSet<(String, Result<Value, String>)>,
+        commands: &mut CommandTasks,
         provider: &str,
     ) -> Result<(), String> {
         self.check_provider_configuration(session, commands, "delete_provider_config")?;
@@ -3937,7 +4016,7 @@ impl ViewState {
         &mut self,
         session: &Session,
         screen: &Screen,
-        commands: &JoinSet<(String, Result<Value, String>)>,
+        commands: &CommandTasks,
     ) -> Result<(), String> {
         self.check_provider_configuration(session, commands, "set_provider_config")?;
         self.options = None;
@@ -3950,7 +4029,7 @@ impl ViewState {
         &mut self,
         session: &Session,
         screen: &Screen,
-        commands: &mut JoinSet<(String, Result<Value, String>)>,
+        commands: &mut CommandTasks,
         pick: Pick,
     ) -> Result<(), String> {
         self.options = None;
@@ -4001,7 +4080,7 @@ impl ViewState {
     fn start_oauth(
         &mut self,
         session: &Session,
-        commands: &mut JoinSet<(String, Result<Value, String>)>,
+        commands: &mut CommandTasks,
         provider: String,
         action: OAuthAction,
         value: &str,
@@ -4027,7 +4106,7 @@ impl ViewState {
         &mut self,
         session: &Session,
         screen: &Screen,
-        commands: &mut JoinSet<(String, Result<Value, String>)>,
+        commands: &mut CommandTasks,
         result: Result<Value, String>,
     ) {
         let Some(Login::Waiting {
@@ -4087,7 +4166,7 @@ impl ViewState {
         session: &Session,
         screen: &Screen,
         input: Input,
-        commands: &mut JoinSet<(String, Result<Value, String>)>,
+        commands: &mut CommandTasks,
     ) -> Result<(), String> {
         let setting_index = self.options.as_ref().and_then(|p| p.view.settings_index());
         let pick = match input {
@@ -4544,11 +4623,7 @@ fn ranked_commands(
     ranked.into_iter().map(|(_, item)| item).collect()
 }
 
-fn reload_resources(
-    commands: &mut JoinSet<(String, Result<Value, String>)>,
-    session: &Session,
-    screen: &Screen,
-) {
+fn reload_resources(commands: &mut CommandTasks, session: &Session, screen: &Screen) {
     if session.supports("reload_resources") {
         screen.notice("Reloading extensions + resources…");
         spawn_request(
@@ -4667,31 +4742,25 @@ fn page_cursor(data: &Value) -> Option<String> {
 }
 
 fn spawn_command(
-    commands: &mut JoinSet<(String, Result<Value, String>)>,
+    commands: &mut CommandTasks,
     session: &Session,
     name: &str,
     args: &str,
+    id: Option<String>,
 ) {
-    spawn_request(
-        commands,
-        session,
-        name,
-        json!({"type":"execute_command","command":name,"args":args}),
-    );
+    let request = crate::live_commands::execute(name, args, id.as_deref());
+    spawn_request(commands, session, name, request);
 }
 
-fn spawn_request(
-    commands: &mut JoinSet<(String, Result<Value, String>)>,
-    session: &Session,
-    name: &str,
-    request: Value,
-) {
+fn spawn_request(commands: &mut CommandTasks, session: &Session, name: &str, request: Value) {
     let session = session.clone();
     let name = name.to_owned();
-    commands.spawn(async move { (name, session.command(request).await) });
+    let id = request["liveCommandId"].as_str().map(str::to_owned);
+    commands.spawn(async move { (name, id, session.command(request).await) });
 }
 
 struct CommandDialog {
+    live_id: Option<String>,
     name: String,
     value: Value,
     selector: Option<Arc<crate::options_picker::PickerView>>,
