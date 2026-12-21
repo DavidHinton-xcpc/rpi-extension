@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.7-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.6...rpi-web-v0.2.7-preview) - 2026-12-21
+
+### Fixed
+
+- *(web)* show the bulk action spinner on the button being run instead of leaving it on the delete button during multi-select
+- *(web)* keep a selected checkbox's checked surface while hovered so the last clicked row matches the earlier selected rows
+
 ## [Unreleased]
 
 ### Added
