@@ -421,6 +421,12 @@ trust decision. Arbitrary `configPath` arguments and direct URLs cannot opt
 in. Background discovery can launch local commands and send configured HTTP
 headers. Review the endpoint, command, working directory and environment first.
 
+Without explicit project approval, automatic stdio servers from the user
+configuration default to the configuration directory. An automatic launch
+inside the unapproved workspace is refused. Explicit foreground discovery
+retains the configured workspace behavior. Withdrawing `mcp_list` closes
+automatic connections on the next authorization check.
+
 Discovery starts asynchronously at session startup. The first model request
 may precede the catalog. Exact `default` sessions still require consent per
 tool. Automatic servers republish approved names after a review change.

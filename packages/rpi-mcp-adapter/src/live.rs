@@ -56,6 +56,9 @@ struct Published {
     tool: Tool,
 }
 struct Server {
+    // The host identity stays rooted at the workspace. An automatic stdio
+    // connection can use a different, trusted launch directory.
+    context: CoreRequestContext,
     lease: CatalogLease,
     tools: BTreeMap<String, Published>,
 }
@@ -109,7 +112,7 @@ pub(super) fn observe(reg: &Arc<Registration>, params: &Value, control: &Control
             paused.remove(&target);
         }
     }
-    sync(reg, target, control);
+    sync(reg, target.context(), target, control);
     ensure_observer(reg);
 }
 
@@ -167,7 +170,7 @@ fn public_name(server: &str, tool: &Tool) -> Option<String> {
     Some(name)
 }
 
-fn sync(reg: &Registration, target: Target, control: &Control) {
+fn sync(reg: &Registration, context: CoreRequestContext, target: Target, control: &Control) {
     let live = &reg.live;
     // Never wait out another server's network timeout after cancellation.
     let _serial = loop {
@@ -181,15 +184,28 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
     if live.stop.check().is_err() || control.check().is_err() {
         return;
     }
-    let context = target.context();
     let catalog = reg
         .runtime
-        .direct_catalog(&context, &target.params(), control);
+        .direct_catalog(&context, &target.params(), control)
+        .ok()
+        .flatten();
+    reconcile(reg, target, context, catalog, control);
+}
+
+// Withdrawals never need the refresh lock or another catalog request.
+fn reconcile(
+    reg: &Registration,
+    target: Target,
+    context: CoreRequestContext,
+    catalog: Option<(CatalogLease, Vec<Tool>)>,
+    control: &Control,
+) {
+    let live = &reg.live;
     if live.stop.check().is_err() || control.check().is_err() {
         return;
     }
     let mut wanted = BTreeMap::new();
-    if let Ok(Some((_, tools))) = &catalog {
+    if let Some((_, tools)) = &catalog {
         for tool in tools {
             if let Some(name) = public_name(&target.server, tool) {
                 wanted
@@ -212,6 +228,9 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
         )
         .ok();
     let mut servers = live.servers.lock().unwrap();
+    if live.stop.check().is_err() || control.check().is_err() {
+        return;
+    }
     if let Some(scope) = scope.filter(|scope| scope["reviewed"] == true) {
         let (Some(allowed), Some(current)) =
             (scope["allowed"].as_array(), scope["current"].as_array())
@@ -238,7 +257,7 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
         )
     };
     let lease = match &catalog {
-        Ok(Some((lease, _))) => lease.clone(),
+        Some((lease, _)) => lease.clone(),
         _ => {
             if let Some(old) = old {
                 let remove = old.tools.values().map(|e| e.token).collect::<Vec<_>>();
@@ -318,6 +337,7 @@ fn sync(reg: &Registration, target: Target, control: &Control) {
     servers.insert(
         target,
         Server {
+            context,
             lease,
             tools: entries,
         },
@@ -335,7 +355,7 @@ pub(super) fn execute(
     let token = host["liveToolToken"]
         .as_i64()
         .ok_or("missing MCP tool token")?;
-    let (target, lease, tool) = reg
+    let (target, context, lease, tool) = reg
         .live
         .servers
         .lock()
@@ -343,13 +363,18 @@ pub(super) fn execute(
         .iter()
         .find_map(|(target, s)| {
             let item = s.tools.get(name)?;
-            (i64::from(item.token) == token)
-                .then(|| (target.clone(), s.lease.clone(), item.tool.clone()))
+            (i64::from(item.token) == token).then(|| {
+                (
+                    target.clone(),
+                    s.context.clone(),
+                    s.lease.clone(),
+                    item.tool.clone(),
+                )
+            })
         })
         .ok_or("retired MCP tool")?;
-    let context = reg.context(params);
     let identity = json!({HOST_CONTEXT_KEY:host});
-    if Target::resolve(context.clone(), &identity, &target.server).as_ref() != Some(&target) {
+    if Target::resolve(reg.context(params), &identity, &target.server).as_ref() != Some(&target) {
         return Err("MCP session or configuration changed".into());
     }
     let mut arguments = params.clone();
@@ -367,6 +392,6 @@ pub(super) fn execute(
     let result = reg
         .runtime
         .call_direct(&context, &request, control, &lease, &tool, &mut handler);
-    sync(reg, target, control);
+    sync(reg, context, target, control);
     jsonrpc::agent_tool_result(&result?)
 }

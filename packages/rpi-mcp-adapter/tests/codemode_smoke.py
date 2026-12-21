@@ -19,6 +19,8 @@ OLD = 'mcp__demo__old'
 
 def exercise(root, provider, args):
     provider.requests, provider.plan = [], []
+    workspace = root / 'project'
+    workspace.mkdir()
     agent = root / 'agent'
     agent.mkdir()
     target = {'command': sys.executable,
@@ -45,7 +47,7 @@ def exercise(root, provider, args):
             cmd += ['--extension', plugin]
         if args.restricted:
             cmd += ['--tools', f'mcp_list,codemode,{ECHO}']
-    with subprocess.Popen(cmd, cwd=root, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    with subprocess.Popen(cmd, cwd=workspace, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         responses = queue.Queue()
 
         def collect():

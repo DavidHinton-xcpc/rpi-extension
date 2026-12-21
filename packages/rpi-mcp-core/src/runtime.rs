@@ -181,9 +181,19 @@ impl Session {
     fn interactive(
         &mut self,
         method: &str,
+        params: Value,
+        control: &Control,
+        handler: Option<&mut InputHandler<'_>>,
+    ) -> Result<Response, String> {
+        self.interactive_checked(method, params, control, handler, || Ok(()))
+    }
+    fn interactive_checked(
+        &mut self,
+        method: &str,
         mut params: Value,
         control: &Control,
         mut handler: Option<&mut InputHandler<'_>>,
+        authorize: impl Fn() -> Result<(), String>,
     ) -> Result<Response, String> {
         if let Some(meta) = &self.metadata {
             if method == "tools/call" {
@@ -196,6 +206,8 @@ impl Session {
             }
         }
         for round in 0..=8 {
+            // Form input can suspend a call while the user revokes permission.
+            authorize()?;
             control.check()?;
             let id = self.next_id;
             self.next_id = id.checked_add(1).ok_or("MCP request ID exhausted")?;
@@ -352,7 +364,7 @@ impl<'a> From<&'a ConfiguredHttp> for TypedTarget<'a> {
 
 type ResolvedTarget = (String, String, McpServerConfig, SessionSettings);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct SessionSettings {
     modern: bool,
     startup: u64,

@@ -30,6 +30,7 @@ def fixture(root):
         if 'id' not in req:
             continue
         if req['method'] == 'initialize':
+            (root / 'launch-cwd').write_text(str(Path.cwd()))
             with (root / 'starts').open('a') as log:
                 print(os.getpid(), file=log)
             if (root / 'unavailable').exists():
@@ -40,6 +41,10 @@ def fixture(root):
             result = {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {'listChanged': True}},
                       'serverInfo': {'name': 'fixture', 'version': '1'}}
         elif req['method'] == 'tools/list':
+            if (root / 'stall-refresh').exists():
+                (root / 'refresh-started').touch()
+                time.sleep(60)
+                return
             changed = (root / 'change').exists()
             names = ['echo', 'new' if changed else 'old', 'denied']
             key = 'second' if changed else 'first'
@@ -205,6 +210,7 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred, exact, auto
                 if project_trust == 'approved':
                     tools([echo, old])
                     assert len(starts()) == 1 and not server.requests
+                    assert Path((root / 'launch-cwd').read_text()).samefile(cwd)
                 elif restricted or legacy or project_trust == 'ambient':
                     time.sleep(1.6)
                     tools([])
@@ -230,6 +236,7 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred, exact, auto
                 else:
                     tools([echo, old])
                     assert not server.requests and len(starts()) == 1, starts()
+                    assert Path((root / 'launch-cwd').read_text()).samefile(agent)
                     (root / 'fail-after-call').touch()
                     (root / 'unavailable').touch()
                     _, result = discovered(echo, {'first': 'once'})
@@ -275,9 +282,18 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred, exact, auto
                     prompt('mcp_list', {'server': 'demo'})
                     tools([echo])
                     assert len((root / 'calls').read_text().splitlines()) == 3
+                    # Explicit discovery still launches in the workspace.
+                    assert Path((root / 'launch-cwd').read_text()).samefile(cwd)
+                    (root / 'stall-refresh').touch()
+                    (root / 'change').touch()
+                    wait_for(lambda: (root / 'refresh-started').exists())
+                    start = time.monotonic()
+                    update(autoDiscover=False)
+                    tools([])
+                    assert time.monotonic() - start < 3, 'withdrawal waited for network timeout'
                     (root / 'stalled').touch()
                     count = len(starts())
-                    update(env={'CATALOG_GENERATION': 'last'})
+                    update(autoDiscover=True, env={'CATALOG_GENERATION': 'last'})
                     wait_for(lambda: len(starts()) > count)
                 command('stop')
                 assert proc.wait(timeout=8) == 0

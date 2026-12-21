@@ -551,3 +551,157 @@ fn automatic_http_discovery_pins_the_opt_in_and_only_lists_tools() {
         .iter()
         .any(|(_, _, r)| r["method"] == "tools/call"));
 }
+
+// The callback can block a list or send a list_changed notification before
+// its response. Both happen while the runtime owns the connection lock.
+fn live_fixture(list: impl Fn() -> (Value, bool) + Send + 'static) -> Server {
+    Server::start(move |_, _, request| {
+        let (result, changed) = match request["method"].as_str() {
+            Some("initialize") => (
+                json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}),
+                false,
+            ),
+            Some("tools/list") => list(),
+            Some("tools/call") => (json!({"content":[]}), false),
+            _ => return (202, String::new(), vec![]),
+        };
+        let response = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+        let change = if changed {
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\r\n\r\n"
+        } else {
+            ""
+        };
+        (
+            200,
+            "Content-Type: text/event-stream\r\n".into(),
+            format!("{change}data: {response}\r\n\r\n").into_bytes(),
+        )
+    })
+}
+
+#[test]
+fn queued_live_call_rechecks_policy_and_connection_settings_before_sending() {
+    use std::sync::mpsc;
+    let (entered, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let fixture = live_fixture(move || {
+        entered.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        (
+            json!({"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}),
+            false,
+        )
+    });
+    let config = std::env::temp_dir().join(format!("mcp-queued-{}.json", std::process::id()));
+    let params = json!({"configPath":config,"server":"demo","arguments":{}});
+    let context = runtime::context(&params);
+    let allowed = json!({"url":fixture.url,"exposure":"direct"});
+    let write = |server: &Value| {
+        std::fs::write(&config, json!({"mcpServers":{"demo":server}}).to_string()).unwrap()
+    };
+    for (field, value, error) in [
+        (
+            "toolPolicy",
+            json!({"deny":["echo"]}),
+            "denied by toolPolicy",
+        ),
+        (
+            "headers",
+            json!({"X-Generation":"new"}),
+            "configuration changed",
+        ),
+    ] {
+        write(&allowed);
+        let runtime = runtime::new_runtime();
+        let list = || {
+            runtime
+                .list(&context, &params, &Control::default())
+                .unwrap()
+        };
+        release.send(()).unwrap();
+        list();
+        waiting.recv().unwrap();
+        let (lease, tools) = runtime
+            .direct_catalog(&context, &params, &Control::default())
+            .unwrap()
+            .unwrap();
+        let control = Control::default();
+        std::thread::scope(|scope| {
+            let held = scope.spawn(list);
+            waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+            let queued = scope.spawn(|| {
+                runtime.call_direct(
+                    &context,
+                    &params,
+                    &control,
+                    &lease,
+                    &tools[0],
+                    &mut |_, _| unreachable!(),
+                )
+            });
+            // with_session_access links the control only after resolving the
+            // initial config. Wait for that point instead of guessing a delay.
+            let end = Instant::now() + Duration::from_secs(3);
+            while Arc::strong_count(&control.0) == 1 {
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut changed = allowed.clone();
+            changed[field] = value;
+            write(&changed);
+            release.send(()).unwrap();
+            held.join().unwrap();
+            assert!(queued.join().unwrap().unwrap_err().contains(error));
+        });
+    }
+    assert!(!fixture
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, _, request)| request["method"] == "tools/call"));
+    std::fs::remove_file(config).unwrap();
+}
+
+#[test]
+fn dirty_live_catalog_shares_one_deadline_across_pages() {
+    let page = std::sync::atomic::AtomicUsize::new(0);
+    let fixture = live_fixture(move || {
+        let index = page.fetch_add(1, Ordering::Relaxed);
+        if index == 0 {
+            return (json!({"tools":[]}), true);
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let mut result = json!({"tools":[]});
+        if index < 5 {
+            result["nextCursor"] = json!(index.to_string());
+        }
+        (result, false)
+    });
+    let config = std::env::temp_dir().join(format!("mcp-dirty-{}.json", std::process::id()));
+    std::fs::write(
+        &config,
+        json!({"mcpServers":{"demo":{"url":fixture.url,"timeout":1,"exposure":"direct"}}})
+            .to_string(),
+    )
+    .unwrap();
+    let params = json!({"configPath":config,"server":"demo"});
+    let context = runtime::context(&params);
+    let runtime = runtime::new_runtime();
+    let control = Control::default();
+    runtime.list(&context, &params, &control).unwrap();
+    let error = runtime
+        .direct_catalog(&context, &params, &control)
+        .err()
+        .unwrap();
+    assert!(error.contains("timed out"), "{error}");
+    let requests = fixture
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, _, request)| request["method"] == "tools/list")
+        .count();
+    assert!((3..=4).contains(&requests), "{requests}");
+    std::fs::remove_file(config).unwrap();
+}

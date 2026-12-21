@@ -123,7 +123,7 @@ impl Fixture {
         wait_until(
             || {
                 found = self.records().into_iter().find(|r| {
-                    r["event"] == event && method.map_or(true, |m| r["details"]["method"] == m)
+                    r["event"] == event && method.is_none_or(|m| r["details"]["method"] == m)
                 });
                 found.is_some()
             },
