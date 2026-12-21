@@ -49,6 +49,7 @@ struct Menu {
     items: Vec<Candidate>,
     path: bool,
     command_name: bool,
+    live_arguments: bool,
     selected: usize,
     navigated: bool,
 }
@@ -156,6 +157,7 @@ impl Completion {
             items,
             path: reply["path"] == true,
             command_name: reply["commandName"] == true,
+            live_arguments: reply["liveArguments"] == true,
             selected,
             navigated: same.is_some_and(|old| old.navigated),
         };
@@ -247,10 +249,11 @@ impl Completion {
             && menu.start == 0
             && menu.draft.0.starts_with('/')
             && !menu.draft.0[..menu.draft.1].contains(char::is_whitespace);
-        let argument = !menu.path
-            && menu.draft.0.starts_with('/')
-            && menu.draft.0.find(char::is_whitespace) == Some(menu.start)
-            && menu.draft.1 > menu.start;
+        let argument = menu.live_arguments
+            || !menu.path
+                && menu.draft.0.starts_with('/')
+                && menu.draft.0.find(char::is_whitespace) == Some(menu.start)
+                && menu.draft.1 > menu.start;
         if let Some(delta) = direction {
             if !(path || slash || argument) {
                 return false;

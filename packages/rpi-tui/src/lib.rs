@@ -8,6 +8,7 @@ mod durable;
 mod footer;
 mod initial;
 mod launch;
+mod live_commands;
 mod options_picker;
 mod plugin;
 mod provider_auth;
