@@ -62,6 +62,8 @@ impl Registration {
 
 #[derive(Default)]
 struct Store {
+    #[cfg(rpi_live_commands)]
+    commands: commands::Identities,
     committed: TodoState,
     recovery: Recovery,
 }
@@ -190,7 +192,12 @@ impl Registration {
         match restored {
             Ok((restored, value)) => {
                 #[cfg(rpi_live_commands)]
-                self.sync_commands(&restored);
+                {
+                    store
+                        .commands
+                        .restore(&restored, &value["entries"][0]["id"]);
+                    self.sync_commands(&restored, &store.commands);
+                }
                 store.committed = restored;
                 store.recovery = Recovery::Ready;
                 Ok(value)
@@ -200,7 +207,7 @@ impl Registration {
                     "todo restore failed: {error}; explicitly reload the session before retrying"
                 );
                 #[cfg(rpi_live_commands)]
-                self.sync_commands(&TodoState::default());
+                self.sync_commands(&TodoState::default(), &store.commands);
                 store.recovery = Recovery::Blocked(error.clone());
                 Err(error)
             }
@@ -257,7 +264,15 @@ impl Registration {
                     && value
                         .get("entryId")
                         .and_then(Value::as_str)
-                        .is_some_and(|id| !id.trim().is_empty()) => {}
+                        .is_some_and(|id| !id.trim().is_empty()) =>
+            {
+                #[cfg(rpi_live_commands)]
+                {
+                    let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                    store.commands.commit(&next, &value["entryId"]);
+                    self.sync_commands(&next, &store.commands);
+                }
+            }
             // A nonzero host return is a rejected append, not a commit. Keep the
             // previously committed state readable and do not consume an ID.
             Err(RuntimeFailure::Rejected(error)) => {
@@ -286,8 +301,6 @@ impl Registration {
                 json!({"total":next.todos.len(),"completed":completed}),
             )
         });
-        #[cfg(rpi_live_commands)]
-        self.sync_commands(&next);
         self.store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
