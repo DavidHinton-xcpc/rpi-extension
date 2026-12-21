@@ -2525,9 +2525,12 @@ def compare_interactions(host, frontend, port, sessions):
                 selection += ["--session", session_dir / journal]
             with Terminal([*command, *selection], root / "project", env) as terminal:
                 for name, keys, marker in steps:
-                    if name == "all projects":
-                        # Keep the project suffix visible under long macOS TMPDIRs.
-                        terminal.resize(38, max(116, len(str(root)) + 60))
+                    if name == "sessions":
+                        # Finish resizing before the session picker opens. In particular,
+                        # do not send a redundant SIGWINCH alongside the scope-toggle Tab.
+                        width = max(116, len(str(root)) + 60)
+                        if terminal.size[1] != width:
+                            terminal.resize(38, width)
                     check_frame(reference, label, terminal, name, keys, marker)
                 terminal.quit()
 
