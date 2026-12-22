@@ -7,14 +7,14 @@
 - 稳定协议：官方 [ACP v1 overview](https://agentclientprotocol.com/protocol/v1/overview)、[initialization](https://agentclientprotocol.com/protocol/v1/initialization)、[session setup](https://agentclientprotocol.com/protocol/v1/session-setup)、[cancellation](https://agentclientprotocol.com/protocol/v1/cancellation) 和官方 `schema/v1/schema.json`（官方 schema 页面：[v1/schema](https://agentclientprotocol.com/protocol/v1/schema)）。
 - v2：官方 [v2 overview](https://agentclientprotocol.com/protocol/v2/overview) 和 `schema/v2/schema.json`；官方导航当前将 v2 标为 Draft。v2 不能因 v1 的字段扩展而隐式启用。
 - 不稳定：官方 `schema.unstable.json` 及 [RFD index](https://agentclientprotocol.com/rfds/about)。不稳定和 Draft RFD 只记录为实验依赖，不计入稳定 capability。
-- 当前实现只选择并返回 **ACP v1**。收到 `protocolVersion: 2` 会返回 `-32602`，不会宣称 v2；未来 v2 必须增加显式版本协商、独立 schema 校验和兼容性测试。
+- 当前实现只选择并返回 **ACP v1**。按规范的版本协商：客户端请求更高的 `protocolVersion`（如 `2`）时回 v1，由客户端降级或断开，绝不因请求而宣称 v2；`protocolVersion` 缺失、为 0 或不是整数时返回 `-32602`。宣称 v2 之前必须增加独立 schema 校验和兼容性测试。
 
 ## 稳定 ACP v1
 
 | 能力 | 状态 | 当前实现/依赖/缺口 |
 | --- | --- | --- |
 | JSON-RPC 2.0 envelope、parse/request/params/method 错误 | **已完成（第一批）** | `rpi-acp/src/protocol.rs` 返回 `-32700/-32600/-32602/-32601`；合法 notification 没有响应；坏 prompt block 不再被 `filter_map` 丢弃。 |
-| initialize、v1 版本选择、capability 协商 | **已完成（v1）** | 只选择 v1；v2 明确拒绝而不作隐式声明。 |
+| initialize、v1 版本选择、capability 协商 | **已完成（v1）** | 只选择 v1；更高的请求版本协商回 v1，不作隐式声明。 |
 | `$/cancel_request` | **已完成（第一批）** | 跟踪 ACP client prompt request 和 agent→client dialog request；取消 native run 后等待 authoritative settlement，不直接 abort Rust task。 |
 | `session/new`、绝对 cwd、多工作目录 | **部分完成** | `session/new.cwd` 是绝对存在目录，并由 extcore host 作为 child cwd；additional workspace roots / 多根目录尚未实现，不能声称支持。 |
 | `session/prompt`、`session/cancel` | **已完成（现有 v1 + 第一批追踪）** | prompt task 有 owner；cancel 发 native abort 并保留 run lease 直到 settled。 |

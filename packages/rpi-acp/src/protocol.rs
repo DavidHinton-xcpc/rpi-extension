@@ -48,6 +48,9 @@ mod protocol_configuration_tests;
 #[path = "protocol_context_usage_tests.rs"]
 mod protocol_context_usage_tests;
 #[cfg(test)]
+#[path = "protocol_initialize_tests.rs"]
+mod protocol_initialize_tests;
+#[cfg(test)]
 #[path = "protocol_response_progress_tests.rs"]
 mod protocol_response_progress_tests;
 #[cfg(test)]
@@ -1232,16 +1235,27 @@ where
                         continue;
                     }
                 };
-                let version = params.get("protocolVersion").and_then(Value::as_u64);
-                if version != Some(PROTOCOL_VERSION) {
-                    writer
-                        .respond_error(
-                            &id,
-                            -32602,
-                            "unsupported protocol version; this agent speaks ACP v1",
-                        )
-                        .await;
-                    continue;
+                match params.get("protocolVersion").and_then(Value::as_u64) {
+                    Some(PROTOCOL_VERSION) => {}
+                    Some(requested) if requested > PROTOCOL_VERSION => {
+                        // ACP version negotiation: the client advertises the
+                        // highest version it supports. We do not speak it, so we
+                        // answer with the version we do speak; the client then
+                        // downgrades or disconnects. This never claims v2.
+                        diagln!(
+                            "[rpi-acp] client requested ACP v{requested}; answering with v{PROTOCOL_VERSION}"
+                        );
+                    }
+                    _ => {
+                        writer
+                            .respond_error(
+                                &id,
+                                -32602,
+                                "unsupported protocol version; this agent speaks ACP v1",
+                            )
+                            .await;
+                        continue;
+                    }
                 }
                 if let Some(capabilities) = params.get("clientCapabilities") {
                     if !capabilities.is_object() {
@@ -2627,15 +2641,15 @@ mod tests {
     }
 
     #[test]
-    fn initialize_rejects_unnegotiated_protocol_versions() {
-        let error = parse_rpc_message(json!({
+    fn initialize_never_advertises_a_version_newer_than_v1() {
+        let message = parse_rpc_message(json!({
             "jsonrpc":"2.0", "id":1, "method":"initialize",
             "params":{"protocolVersion":2}
         }))
         .unwrap();
-        assert!(matches!(error, RpcMessage::Request { .. }));
-        // The dispatcher performs the version selection; it never advertises
-        // v2 merely because a client requested it.
+        assert!(matches!(message, RpcMessage::Request { .. }));
+        // The dispatcher negotiates the version; it never advertises v2 merely
+        // because a client requested it.
         assert_eq!(initialize_result()["protocolVersion"], 1);
     }
 }
