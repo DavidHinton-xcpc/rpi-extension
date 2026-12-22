@@ -139,15 +139,23 @@ pub(crate) async fn run_until(
 }
 pub(crate) fn frontend(config: Option<AppConfig>) -> Router {
     let router = match &config {
-        Some(config) => {
-            let files = ServeDir::new(asset_root(config).join("assets"));
-            let files = if config.assets.is_none() {
-                files.fallback(get(crate::assets::asset))
-            } else {
-                files.fallback(get(|| async { StatusCode::NOT_FOUND }))
-            };
-            Router::new().nest_service("/assets", files)
-        }
+        Some(config) => match asset_root(config) {
+            // The bundle ships inside the extension (or beside a standalone
+            // binary): disk directories must not shadow the inventory the
+            // artifact was shipped with.
+            Some(root) => {
+                let files = ServeDir::new(root.join("assets"));
+                let files = if config.assets.is_none() {
+                    files.fallback(get(crate::assets::asset))
+                } else {
+                    files.fallback(get(|| async { StatusCode::NOT_FOUND }))
+                };
+                Router::new().nest_service("/assets", files)
+            }
+            None => {
+                Router::new().nest("/assets", Router::new().fallback(get(crate::assets::asset)))
+            }
+        },
         None => Router::new().nest("/assets", Router::new().fallback(get(crate::assets::asset))),
     };
     router
@@ -165,9 +173,21 @@ pub(crate) fn frontend(config: Option<AppConfig>) -> Router {
         })
 }
 
-fn asset_root(config: &AppConfig) -> PathBuf {
+/// External assets root, or `None` when the shipped artifact serves its
+/// embedded bundle.
+///
+/// A compiled artifact that embeds the frontend is authoritative: the
+/// compile-time `CARGO_MANIFEST_DIR` and the project working directory can
+/// hold a *stale* bundle from an earlier build, and serving it would keep an
+/// outdated UI after installing a newer extension. Disk candidates remain
+/// for source checkouts that never built the frontend, and for a binary
+/// shipped beside its own `assets/` directory.
+fn asset_root(config: &AppConfig) -> Option<PathBuf> {
     if let Some(path) = &config.assets {
-        return path.clone();
+        return Some(path.clone());
+    }
+    if crate::assets::has_frontend() {
+        return None;
     }
     let executable = std::env::current_exe()
         .ok()
@@ -182,16 +202,20 @@ fn asset_root(config: &AppConfig) -> PathBuf {
         .into_iter()
         .flatten()
         .find(|p| p.join("index.html").is_file())
-        .unwrap_or_else(|| config.project.join("packages/rpi-web/assets"))
+        .or_else(|| Some(config.project.join("packages/rpi-web/assets")))
 }
 async fn index(State(state): State<FrontendState>) -> axum::response::Response {
     // Read the bundle manifest on each request so a frontend rebuild does not
     // require recompiling the Rust server. The embedded copy is the fallback
     // for a binary shipped without its `assets/` directory.
     let html = match &state.config {
-        Some(config) => tokio::fs::read_to_string(asset_root(config).join("index.html"))
-            .await
-            .ok(),
+        Some(config) => match asset_root(config) {
+            Some(root) => tokio::fs::read_to_string(root.join("index.html"))
+                .await
+                .ok(),
+            // Embedded bundle is authoritative; never read a stale disk copy.
+            None => None,
+        },
         None => None,
     }
     .unwrap_or_else(|| crate::assets::index_html().to_owned());
@@ -213,10 +237,12 @@ async fn bundle_file(
     mime: &'static str,
 ) -> axum::response::Response {
     if let Some(config) = &state.config {
-        match tokio::fs::read(asset_root(config).join(name)).await {
-            Ok(bytes) => return ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
-            Err(_) if config.assets.is_some() => return StatusCode::NOT_FOUND.into_response(),
-            Err(_) => {}
+        if let Some(root) = asset_root(config) {
+            match tokio::fs::read(root.join(name)).await {
+                Ok(bytes) => return ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+                Err(_) if config.assets.is_some() => return StatusCode::NOT_FOUND.into_response(),
+                Err(_) => {}
+            }
         }
     }
     crate::assets::named(name, mime)
@@ -242,11 +268,41 @@ async fn manifest_icon_maskable(State(state): State<FrontendState>) -> axum::res
 
 async fn favicon(State(state): State<FrontendState>) -> axum::response::Response {
     if let Some(config) = &state.config {
-        match tokio::fs::read(asset_root(config).join("favicon.svg")).await {
-            Ok(bytes) => return ([(header::CONTENT_TYPE, "image/svg+xml")], bytes).into_response(),
-            Err(_) if config.assets.is_some() => return StatusCode::NOT_FOUND.into_response(),
-            Err(_) => {}
+        if let Some(root) = asset_root(config) {
+            match tokio::fs::read(root.join("favicon.svg")).await {
+                Ok(bytes) => {
+                    return ([(header::CONTENT_TYPE, "image/svg+xml")], bytes).into_response()
+                }
+                Err(_) if config.assets.is_some() => return StatusCode::NOT_FOUND.into_response(),
+                Err(_) => {}
+            }
         }
     }
     crate::assets::favicon().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_frontend_is_not_shadowed_by_stale_disk_directories() {
+        if !crate::assets::has_frontend() {
+            // A checkout that never built the bundle keeps the disk candidates.
+            return;
+        }
+        let config = AppConfig::default();
+        // The test binary never ships beside its own assets/ directory, so the
+        // embedded inventory must be authoritative; a stale compile-time or
+        // project bundle must not win over it.
+        assert_eq!(asset_root(&config), None);
+    }
+
+    #[test]
+    fn explicit_assets_override_the_embedded_bundle() {
+        let dir = std::env::temp_dir().join(format!("rpi-web-assets-{}", std::process::id()));
+        let mut config = AppConfig::default();
+        config.assets = Some(dir.clone());
+        assert_eq!(asset_root(&config), Some(dir));
+    }
 }
