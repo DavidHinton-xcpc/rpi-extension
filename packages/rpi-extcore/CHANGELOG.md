@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.28](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.27...rpi-extcore-v0.2.28) - 2026-12-22
+
+### Added
+
+- *(acp)* _rpi/steer adds a message to the running prompt turn ([#532](https://github.com/pi-rust/rpi-extension/pull/532))
+- *(intercom)* release v0.2.0 with project coordination and live collaboration ([#517](https://github.com/pi-rust/rpi-extension/pull/517))
+
+### Fixed
+
+- *(extcore)* use shared discovery budget for session deletion ([#567](https://github.com/pi-rust/rpi-extension/pull/567))
+- *(extcore)* find run timing transcripts in crowded session roots ([#553](https://github.com/pi-rust/rpi-extension/pull/553))
+- *(web)* preview external roots and list every related file ([#549](https://github.com/pi-rust/rpi-extension/pull/549))
+- *(tui)* stop forwarding the RPC child's stderr onto the terminal ([#521](https://github.com/pi-rust/rpi-extension/pull/521))
+- *(tui)* skip unreadable saved sessions and route Linux clipboard through OSC 52 ([#507](https://github.com/pi-rust/rpi-extension/pull/507))
+- *(extcore)* settle autonomous compaction outcomes normally ([#505](https://github.com/pi-rust/rpi-extension/pull/505))
+
+### Other
+
+- Fix empty final replies and Gemini retry delays ([#540](https://github.com/pi-rust/rpi-extension/pull/540))
+- deliver a final text that rewrites the streamed text instead of failing the turn ([#535](https://github.com/pi-rust/rpi-extension/pull/535))
+
 ## [0.2.27](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.26...rpi-extcore-v0.2.27) - 2026-12-15
 
 ### Changed

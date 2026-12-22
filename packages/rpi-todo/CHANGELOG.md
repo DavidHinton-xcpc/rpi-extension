@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.8](https://github.com/pi-rust/rpi-extension/compare/rpi-todo-v0.3.7...rpi-todo-v0.3.8) - 2026-12-22
+
+### Added
+
+- *(todo)* add prune action that removes only completed tasks ([#538](https://github.com/pi-rust/rpi-extension/pull/538))
+
+### Other
+
+- Bind Todo shortcuts to the task snapshot and reject stale cross-branch callbacks
+- Publish opt-in read-only Todo commands that track the current branch
+- Connect Workflow to Todo through an opt-in versioned creation service
+- Share committed Todo counts with Run Stats through opt-in native events
+
 ### Added
 
 - `prune` action removes only completed tasks while keeping the IDs of the remaining tasks and the next ID ([#536](https://github.com/pi-rust/rpi-extension/issues/536)).
