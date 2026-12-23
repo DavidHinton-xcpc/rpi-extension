@@ -1,23 +1,16 @@
 {
   "type": "object",
   "properties": {
-    "protocolVersion": {"type":"string", "enum":["2026-07-28","2025-06-18"], "description":"Direct url only. Use 2026-07-28 for stateless MCP. Configured servers use their own protocolVersion."},
+    "protocolVersion": {"type":"string", "description":"Direct url only. Use 2026-07-28 for stateless MCP or 2025-06-18 for legacy MCP. An empty string is treated as omission. Configured servers use their own protocolVersion."},
     "url": {"type": "string", "description": "Direct Streamable HTTP MCP endpoint (HTTP(S) with host, not legacy /sse); mutually exclusive with configPath/server. No embedded credentials or configured auth headers. Private/loopback hosts allowed, redirects disabled. Use a trusted endpoint; configPath+server supports configured headers."},
     "configPath": {"type": "string", "description": "Explicit MCP config path (relative to host workspace or absolute). Optional; defaults to automatic config discovery. Mutually exclusive with url. Use trusted configs."},
     "server": {"type": "string", "description": "Exact enabled mcpServers key. Supply it to list tools on one configured server."},
     "action": {"type": "string", "enum": ["list", "close"], "default": "list", "description": "list (default) lists server names or discovers tools. close requires server or url and releases its session connection and subscriptions."},
     "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 300, "description": "Per-request deadline in seconds (1-300) for targeted discovery. Defaults to the configured timeout or 60 for a direct URL. For probe, bounds the page (default 15 seconds)."},
-    "tools": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 200}, "minItems": 1, "maxItems": 20, "description": "Exact tool names to describe. Omit for a compact catalog. Only selected tools get projected schemas."},
+    "tools": {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 20, "description": "Exact tool names to describe. Omit for a compact catalog. Only selected tools get projected schemas."},
     "detail": {"type": "string", "enum": ["full"], "description": "Return original schemas for the requested tools or current page."},
     "offset": {"type": "integer", "minimum": 0, "maximum": 16384, "description": "Continue a tool catalog or probe using nextOffset."},
     "probe": {"type": "boolean", "description": "Probe for tool names, counts and failures. Defaults to true for an implicit config-only target. Set false to list server names without starting them."},
     "retainSchemaTurns": {"type": "integer", "minimum": 0, "maximum": 20, "default": 0, "description": "For selected or full schemas, keep them visible for this many extra model turns. The first model request can always use them."}
-  },
-  "oneOf": [
-    {"not": {"required": ["url"]}},
-    {"required": ["url"], "not": {"anyOf": [{"required": ["configPath"]}, {"required": ["server"]}]}}
-  ],
-  "allOf": [
-    {"if": {"properties": {"action": {"const": "close"}}, "required": ["action"]}, "then": {"anyOf": [{"required": ["server"]}, {"required": ["url"]}]}}
-  ]
+  }
 }

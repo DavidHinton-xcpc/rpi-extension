@@ -75,11 +75,11 @@ fn mcp_list(
     params: &Value,
     control: &Control,
 ) -> Result<Value, String> {
-    let discovery = discovery::Discovery::new(params)?;
     if params["action"] == "close" && params.get("server").is_none() && params.get("url").is_none()
     {
         return Err("close requires a server or url".into());
     }
+    let discovery = discovery::Discovery::new(params)?;
     let params = config_path::with_config_path(params, &context.cwd)?;
     let retain_schema_turns = discovery.retain_schema_turns;
     let result = if discovery.probe {
@@ -122,14 +122,17 @@ fn mcp_forget(params: &Value, control: &Control) -> Result<Value, String> {
             .transpose()
     };
     let server = field("server")?;
-    let url = field("url")?
+    let url = field("url")?;
+    let tool = field("tool")?;
+    if server.is_none() && url.is_none() && tool.is_none() {
+        return Err("specify server, url, or tool".into());
+    }
+    if server.is_some() && url.is_some() {
+        return Err("server and url are mutually exclusive".into());
+    }
+    let url = url
         .map(|url| http::validate_mcp_url(url).map(|url| url.to_string()))
         .transpose()?;
-    let tool = field("tool")?;
-    if (server.is_none() && url.is_none() && tool.is_none()) || (server.is_some() && url.is_some())
-    {
-        return Err("specify server, url, or tool; server and url are exclusive".into());
-    }
     let mut output = kit::text_result("MCP schema expiration requested.");
     output["details"]["rpi.providerContext"] = json!({
         "action":"forget", "group":"mcp-schema", "target":server.or(url.as_deref()), "item":tool
@@ -204,6 +207,9 @@ extern "C" fn turn_end(_: rpi_plugin_sdk::StablePluginEvent, cookie: *mut c_void
 
 macro_rules! tool_entry {
     ($execute:ident, $builder:expr) => {
+        tool_entry!($execute, $builder, kit::drop_blank_optionals);
+    };
+    ($execute:ident, $builder:expr, $normalize:path) => {
         extern "C" fn $execute<const SLOT: usize>(
             tool_call: rpi_plugin_sdk::StbStringRef,
             params: rpi_plugin_sdk::StbString,
@@ -215,9 +221,14 @@ macro_rules! tool_entry {
                 return std::ptr::null_mut();
             };
             let worker_registration = registration.clone();
-            kit::execute(params, &registration.workers, move |params, control| {
-                ($builder)(&worker_registration, params, control, call_id.as_str())
-            })
+            kit::execute(
+                params,
+                &registration.workers,
+                $normalize,
+                move |params, control| {
+                    ($builder)(&worker_registration, params, control, call_id.as_str())
+                },
+            )
         }
     };
 }
@@ -239,14 +250,17 @@ tool_entry!(list_execute, |reg: &std::sync::Arc<Registration>,
     live::observe(reg, params, control, result.is_ok());
     result
 });
+// Live tools take remote arguments, not the adapter's optional selectors.
 #[cfg(rpi_live_tools)]
-tool_entry!(direct_execute, live::execute);
+tool_entry!(direct_execute, live::execute, std::convert::identity);
 tool_entry!(forget_execute, |_, params, control, _| mcp_forget(
     params, control
 ));
-tool_entry!(request_execute, |_, params, control, _| mcp_request(
-    params, control
-));
+tool_entry!(
+    request_execute,
+    |_, params, control, _| mcp_request(params, control),
+    std::convert::identity
+);
 tool_entry!(resource_execute, |reg, params, control, id| {
     elicitation::run(reg, id, params, control, true)
 });
@@ -427,6 +441,22 @@ mod tests {
             let schema: Value = serde_json::from_str(parameters).unwrap();
             assert_eq!(schema["type"], "object");
             assert_ne!(schema["additionalProperties"], false);
+            let mut nodes = vec![&schema];
+            while let Some(node) = nodes.pop() {
+                match node {
+                    Value::Object(fields) => {
+                        if let Some(Value::Array(values)) = fields.get("enum") {
+                            assert!(
+                                !values.iter().any(|value| value == ""),
+                                "{name}: empty enum value"
+                            );
+                        }
+                        nodes.extend(fields.values());
+                    }
+                    Value::Array(items) => nodes.extend(items),
+                    _ => {}
+                }
+            }
             let fields = &schema["properties"];
             for (field, definition) in fields.as_object().unwrap() {
                 assert!(
@@ -450,6 +480,9 @@ mod tests {
                 assert_eq!(fields["id"]["type"], json!(["string", "integer"]));
             } else {
                 assert!(fields["timeoutSeconds"].get("default").is_none());
+                assert_eq!(fields["protocolVersion"]["type"], "string");
+                assert!(fields["protocolVersion"].get("enum").is_none());
+                assert!(fields["protocolVersion"].get("pattern").is_none());
             }
             if name == "mcp_call" || name == "mcp_request" {
                 let field = if name == "mcp_call" { "tool" } else { "method" };
@@ -466,55 +499,31 @@ mod tests {
     }
 
     #[test]
-    fn registered_schemas_keep_target_and_resource_action_conditions() {
-        let schemas = tool_schemas();
-        let target_only = json!({
-            "required": ["server"], "not": {"required": ["url"]}
-        });
-        let direct_only = json!({
-            "required": ["url"],
-            "not": {"anyOf": [{"required": ["configPath"]}, {"required": ["server"]}]}
-        });
-        for index in [1, 2, 3] {
-            let schema: Value = serde_json::from_str(schemas[index].2).unwrap();
-            let configured = if index == 2 {
-                json!({"not": {"required": ["url"]}})
-            } else {
-                target_only.clone()
-            };
-            assert_eq!(schema["oneOf"], json!([configured, direct_only]));
+    fn registered_schemas_have_no_top_level_combinators() {
+        // Validate target and action requirements after normalizing optional selectors.
+        for (name, _, parameters) in tool_schemas() {
+            let schema: Value = serde_json::from_str(parameters).unwrap();
+            for keyword in ["allOf", "oneOf", "anyOf", "not"] {
+                assert!(schema.get(keyword).is_none(), "{name}: top-level {keyword}");
+            }
+            assert_eq!(schema["type"], "object", "{name}");
         }
+    }
+
+    #[test]
+    fn registered_schemas_keep_action_defaults_and_enums() {
+        let schemas = tool_schemas();
         let list: Value = serde_json::from_str(schemas[2].2).unwrap();
         assert_eq!(list["properties"]["action"]["default"], "list");
         assert_eq!(
             list["properties"]["action"]["enum"],
             json!(["list", "close"])
         );
-        assert_eq!(
-            list["allOf"],
-            json!([{
-                "if": {"properties": {"action": {"const": "close"}}, "required": ["action"]},
-                "then": {"anyOf": [{"required": ["server"]}, {"required": ["url"]}]}
-            }])
-        );
         let resource: Value = serde_json::from_str(schemas[3].2).unwrap();
         assert_eq!(resource["properties"]["action"]["default"], "list");
         assert_eq!(
             resource["properties"]["action"]["enum"],
             json!(["list", "read", "subscribe", "unsubscribe"])
-        );
-        assert_eq!(
-            resource["allOf"],
-            json!([
-                {
-                    "if": {"properties": {"action": {"enum": ["read", "subscribe", "unsubscribe"]}}, "required": ["action"]},
-                    "then": {"required": ["uri"]}
-                },
-                {
-                    "if": {"properties": {"action": {"const": "subscribe"}}, "required": ["action"]},
-                    "then": {"anyOf":[{"required":["server"]},{"required":["url","protocolVersion"],"properties":{"protocolVersion":{"const":"2026-07-28"}}}]}
-                }
-            ])
         );
     }
 

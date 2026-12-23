@@ -18,7 +18,28 @@ pub(super) fn run(
     resource: bool,
 ) -> Result<Value, String> {
     let context = reg.context(params);
+    let has_url = params.get("url").is_some();
+    if !has_url && params.get("server").is_none() {
+        return Err("specify a server or url".into());
+    }
+    if let (true, Some(action @ ("read" | "subscribe" | "unsubscribe"))) =
+        (resource, params["action"].as_str())
+    {
+        if !params["uri"].is_string() {
+            return Err(format!("{action} requires a uri string"));
+        }
+    }
     let params = super::config_path::with_config_path(params, &context.cwd)?;
+    if resource
+        && has_url
+        && params["action"] == "subscribe"
+        && params["protocolVersion"] != rpi_mcp_core::MODERN_PROTOCOL_VERSION
+    {
+        return Err(format!(
+            "subscribe with a direct url requires protocolVersion {}",
+            rpi_mcp_core::MODERN_PROTOCOL_VERSION
+        ));
+    }
     let name = if let Some(url) = params["url"].as_str() {
         // Do not display URL query credentials.
         super::http::validate_mcp_url(url)?

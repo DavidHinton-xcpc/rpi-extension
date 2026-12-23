@@ -33,6 +33,7 @@ def main():
     parser.add_argument("rpi", type=Path)
     parser.add_argument("plugin", type=Path)
     parser.add_argument("fixture", type=Path)
+    parser.add_argument("--placeholders-only", action="store_true")
     options = parser.parse_args()
     binary, plugin, fixture = (p.resolve(strict=True) for p in (
         options.rpi, options.plugin, options.fixture
@@ -72,6 +73,15 @@ def main():
 
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/mcp":
+                response = json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                                       "result": request["params"]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", len(response))
+                self.end_headers()
+                self.wfile.write(response)
+                return
             index = len(requests)
             requests.append(request)
             if index < len(plan):
@@ -124,7 +134,8 @@ def main():
                 started = time.monotonic()
                 process = subprocess.run([
                     str(binary), "--local-only", "--extension", str(plugin), trust,
-                    *session_args, "--no-context-files", "--tools", "mcp_list,mcp_call,mcp_forget",
+                    *session_args, "--no-context-files", "--tools",
+                    "mcp_list,mcp_call,mcp_resource,mcp_forget,mcp_request",
                     "--provider", "fixture", "--model", "test", "--thinking", "off",
                     "--mode", "json", "-p", "Run the fixture MCP tools.",
                 ], cwd=root, env=env, capture_output=True, text=True, timeout=30)
@@ -147,6 +158,81 @@ def main():
             direct = ("mcp_call", {"server": "dbx", "tool": "dbx_list_connections"})
             assert run("agent-default", [direct])[-1] == ["[fixture-db]"]
             assert run("project-approved", [direct], "--approve")[-1] == ["[workspace-db]"]
+
+            # Use the real rpi host: it validates the registered schemas before calling the adapter.
+            managed = [("mcp_list", {"server": "dbx"}), direct,
+                       ("mcp_resource", {"server": "dbx"})]
+            expected = run("protocol-omitted", managed)[-1]
+            assert json.loads(expected[0])["server"] == "dbx", expected
+            assert expected[1] == "[fixture-db]", expected
+            assert json.loads(expected[2])["resources"][0]["uri"] == "mem://alpha", expected
+            offset = {"server": "dbx", "offset": 1}
+            numeric, coerced, read = run("preserved-arguments", [
+                ("mcp_list", offset), ("mcp_list", {**offset, "offset": "1"}),
+                ("mcp_resource", {"server": "dbx", "action": "read", "uri": ""}),
+            ])[-1]
+            assert coerced == numeric, (numeric, coerced)
+            assert json.loads(coerced)["tools"] == json.loads(expected[0])["tools"][1:], coerced
+            resource = json.loads(read)
+            assert resource["uri"] == "" and resource["text"].strip() == "value-of-", read
+
+            failures = {}
+
+            def compare_placeholders(label, steps, results):
+                actual = run(label, steps)[-1]
+                for (name, _), want, got in zip(steps, results, actual, strict=True):
+                    if got != want:
+                        failures[f"{name}/{label}"] = got
+
+            for label, blanks in [
+                ("empty-protocol", {"protocolVersion": ""}),
+                ("empty-targets", {"url": "", "configPath": ""}),
+                ("optional-nulls", {"protocolVersion": None, "url": None, "configPath": None}),
+            ]:
+                compare_placeholders(label, [(name, {**args, **blanks}) for name, args in managed],
+                                     expected)
+            list_args = managed[0][1]
+            for label, tools in [("empty-array", []), ("empty-item", [""]), ("null-array", None)]:
+                compare_placeholders(label, [("mcp_list", {**list_args, "tools": tools})],
+                                     expected[:1])
+            selected = {**list_args, "tools": ["dbx_describe_table"]}
+            selected_result = run("selected-tool", [("mcp_list", selected)])[-1]
+            for label, count in [("zero-integers", 0), ("null-integers", None)]:
+                compare_placeholders(label, [("mcp_list", {**selected, "offset": count,
+                                                           "retainSchemaTurns": count})], selected_result)
+            reported = {"detail": "full", "url": "", "configPath": "", "server": "",
+                        "action": "list", "timeoutSeconds": 15, "tools": ["list"],
+                        "offset": 0, "probe": False, "retainSchemaTurns": 0}
+            rejected = run("targetless-selection", [("mcp_list", reported)])[-1][0]
+            if "tools, detail and offset require tool discovery with server or url" not in rejected:
+                failures["mcp_list/targetless-selection"] = rejected
+            targeted = {**reported, **selected}
+            full = run("targeted-selection", [("mcp_list", targeted)])[-1][0]
+            if not full.startswith("{"):
+                failures["mcp_list/targeted-selection"] = full
+            else:
+                result = json.loads(full)
+                assert result["server"] == "dbx", result
+                assert [tool["name"] for tool in result["tools"]] == selected["tools"], result
+                assert isinstance(result["tools"][0]["inputSchema"], dict), result
+            assert not failures, failures
+            invalid_protocol = [(name, {**args, "protocolVersion": "wrong"})
+                                for name, args in managed]
+            denied = run("protocol-invalid", invalid_protocol)[-1]
+            assert len(denied) == len(managed) and all(
+                "unsupported MCP protocolVersion" in message for message in denied
+            ), denied
+            assert not trace.exists(), "an invalid protocol reached the MCP server"
+            raw_params = ["", None, []]
+            raw = ("mcp_request", {"url": f"http://127.0.0.1:{provider.server_port}/mcp",
+                                   "method": "echo", "params": raw_params, "id": ""})
+            result = run("raw-payload", [raw])[-1][0]
+            assert result.startswith("{"), result
+            assert json.loads(result) == {"jsonrpc": "2.0", "id": "", "result": raw_params}, result
+            if options.placeholders_only:
+                print("PASS: blank selectors and protocol placeholders behave like omission; "
+                      "unsupported protocol versions are rejected")
+                return
 
             probed = run("probe", [("mcp_list", {})])
             servers = {s["server"]: s for s in json.loads(probed[-1][-1])["servers"]}

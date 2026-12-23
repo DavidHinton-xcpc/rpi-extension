@@ -1,4 +1,5 @@
 //! Resolve the native adapter's implicit configuration against the tool call's cwd.
+use rpi_mcp_core::{MODERN_PROTOCOL_VERSION, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -11,6 +12,22 @@ pub(crate) fn with_config_path<'a>(
 ) -> Result<Cow<'a, Value>, String> {
     if !params.is_object() {
         return Err("MCP parameters must be an object".into());
+    }
+    if params.get("url").is_some()
+        && (params.get("server").is_some() || params.get("configPath").is_some())
+    {
+        return Err("url is mutually exclusive with server and configPath".into());
+    }
+    // The tool schema leaves version validation to the adapter, even for configured targets.
+    if params.get("protocolVersion").is_some_and(|version| {
+        !matches!(
+            version.as_str(),
+            Some(MODERN_PROTOCOL_VERSION | PROTOCOL_VERSION)
+        )
+    }) {
+        return Err(format!(
+            "unsupported MCP protocolVersion: expected {MODERN_PROTOCOL_VERSION} or {PROTOCOL_VERSION}"
+        ));
     }
     if params.get("configPath").is_some() || params.get("url").is_some() {
         return Ok(Cow::Borrowed(params));

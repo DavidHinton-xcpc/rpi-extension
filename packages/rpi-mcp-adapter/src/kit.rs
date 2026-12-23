@@ -64,9 +64,27 @@ impl Workers {
     }
 }
 
+/// Treat empty selectors of the declared type as omitted before checking for conflicts.
+pub(crate) fn drop_blank_optionals(mut params: Value) -> Value {
+    if let Some(map) = params.as_object_mut() {
+        map.retain(|key, value| match key.as_str() {
+            "url" | "configPath" | "server" | "tool" | "protocolVersion" => {
+                value.as_str() != Some("")
+            }
+            "offset" | "retainSchemaTurns" => value.as_u64() != Some(0),
+            "tools" => !value
+                .as_array()
+                .is_some_and(|tools| tools.iter().all(|tool| tool.as_str() == Some(""))),
+            _ => true,
+        });
+    }
+    params
+}
+
 pub fn execute(
     text: String,
     workers: &Workers,
+    normalize: fn(Value) -> Value,
     builder: impl FnOnce(&Value, &Control) -> Result<Value, String> + Send + 'static,
 ) -> StepHandle {
     let mut set = workers.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -84,6 +102,7 @@ pub fn execute(
             if !params.is_object() {
                 return Err("MCP tool parameters must be an object".into());
             }
+            let params = normalize(params);
             builder(&params, &worker_control)
         }))
         .unwrap_or_else(|_| Err("MCP worker panicked".into()));
@@ -176,6 +195,22 @@ pub fn string_param(params: &Value, name: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn placeholder_arguments_are_treated_as_omitted() {
+        use serde_json::json;
+        for tools in [json!([]), json!([""])] {
+            let listing = json!({"server":"fixture","url":"","configPath":"","tools":tools,
+                "offset":0,"retainSchemaTurns":0,"protocolVersion":"","probe":false});
+            assert_eq!(
+                super::drop_blank_optionals(listing),
+                json!({"server":"fixture","probe":false})
+            );
+        }
+        let explicit = json!({"server":"fixture","url":"http://localhost/mcp","uri":"",
+            "offset":1,"tools":["lookup"],"arguments":{"empty":["",null,[]]}});
+        assert_eq!(super::drop_blank_optionals(explicit.clone()), explicit);
+    }
+
     use super::*;
     use std::time::{Duration, Instant};
     #[test]
@@ -186,7 +221,12 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        let handle = execute("{}".into(), &Workers::default(), wait);
+        let handle = execute(
+            "{}".into(),
+            &Workers::default(),
+            std::convert::identity,
+            wait,
+        );
         let start = Instant::now();
         let result = poll(handle, None, std::ptr::null_mut());
         assert_eq!(result.tag, rpi_plugin_sdk::StepResultTag::Pending);

@@ -1,7 +1,7 @@
 {
   "type": "object",
   "properties": {
-    "protocolVersion": {"type":"string", "enum":["2026-07-28","2025-06-18"], "description":"Direct url only. Use 2026-07-28 for stateless MCP. Configured servers use their own protocolVersion."},
+    "protocolVersion": {"type":"string", "description":"Direct url only. Use 2026-07-28 for stateless MCP or 2025-06-18 for legacy MCP. An empty string is treated as omission. Configured servers use their own protocolVersion."},
     "url": {"type": "string", "description": "Direct Streamable HTTP MCP endpoint (HTTP(S) with host, usually /mcp, not legacy /sse). No embedded credentials or configured auth headers; use configPath+server for headers. Mutually exclusive with configPath/server. Private/loopback hosts allowed, redirects disabled; trust the target before connecting."},
     "configPath": {"type": "string", "description": "Explicit MCP config path (relative to host workspace or absolute). Optional; defaults to automatic config discovery. Mutually exclusive with url. Use trusted configs."},
     "server": {"type": "string", "description": "Exact enabled mcpServers key. Required for configured targets. List server names with mcp_list {}."},
@@ -9,9 +9,5 @@
     "arguments": {"type": "object", "default": {}, "description": "Tool arguments. Defaults to {}. Required fields, types and enum values are checked before tools/call."},
     "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 300, "description": "Per-request deadline in seconds, 1-300; omission uses configured timeout clamped to 1-300 (configuration default 60), or 60 for direct url. Each initialize/discovery/call request has its own deadline, not one total call budget. Does not override a remote tool's own timeout."}
   },
-  "required": ["tool"],
-  "oneOf": [
-    {"required": ["server"], "not": {"required": ["url"]}},
-    {"required": ["url"], "not": {"anyOf": [{"required": ["configPath"]}, {"required": ["server"]}]}}
-  ]
+  "required": ["tool"]
 }

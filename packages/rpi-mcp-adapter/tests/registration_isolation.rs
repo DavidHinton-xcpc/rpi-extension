@@ -317,6 +317,89 @@ fn duplicate_sessions_have_independent_tools_events_and_cleanup() {
 }
 
 #[test]
+fn managed_tool_rules_are_checked_after_normalizing_placeholders() {
+    let host = Host::new(true);
+    let rejected = |name: &str, params: Value, expected: &str| {
+        let error = host.start(name, params).result().unwrap_err();
+        assert!(error.contains(expected), "{name}: {error}");
+    };
+    rejected(
+        "mcp_list",
+        json!({"detail":"full","url":"","configPath":"","server":"","action":"list",
+            "timeoutSeconds":15,"tools":["list"],"offset":0,"probe":false,"retainSchemaTurns":0}),
+        "tools, detail and offset require tool discovery with server or url",
+    );
+    let url = "http://127.0.0.1:1/mcp";
+    for name in ["mcp_call", "mcp_list", "mcp_resource"] {
+        for (field, value) in [("server", "fixture"), ("configPath", "unused.json")] {
+            let mut params = json!({"url":url, "tool":"lookup"});
+            params[field] = json!(value);
+            rejected(
+                name,
+                params,
+                "url is mutually exclusive with server and configPath",
+            );
+        }
+        rejected(
+            name,
+            json!({"server":"fixture", "tool":"lookup", "protocolVersion":"invalid"}),
+            "unsupported MCP protocolVersion",
+        );
+    }
+    for name in ["mcp_call", "mcp_resource"] {
+        rejected(
+            name,
+            json!({"server":"", "url":"", "tool":"lookup"}),
+            "specify a server or url",
+        );
+    }
+    rejected(
+        "mcp_list",
+        json!({"action":"close", "configPath":"unused.json", "server":""}),
+        "close requires a server or url",
+    );
+    for action in ["read", "subscribe", "unsubscribe"] {
+        rejected(
+            "mcp_resource",
+            json!({"action":action, "server":"fixture"}),
+            &format!("{action} requires a uri string"),
+        );
+    }
+    rejected(
+        "mcp_resource",
+        json!({"action":"subscribe", "url":url, "uri":"mem://alpha", "protocolVersion":"invalid"}),
+        "unsupported MCP protocolVersion",
+    );
+    for version in ["2025-06-18", ""] {
+        rejected(
+            "mcp_resource",
+            json!({"action":"subscribe", "url":url, "uri":"mem://alpha", "protocolVersion":version}),
+            "subscribe with a direct url requires protocolVersion 2026-07-28",
+        );
+    }
+    rejected(
+        "mcp_resource",
+        json!({"action":"subscribe", "uri":"mem://alpha"}),
+        "specify a server or url",
+    );
+    rejected(
+        "mcp_forget",
+        json!({"server":"", "url":"", "tool":""}),
+        "specify server, url, or tool",
+    );
+    rejected(
+        "mcp_forget",
+        json!({"server":"fixture", "url":url, "tool":"lookup"}),
+        "server and url are mutually exclusive",
+    );
+    let forgot = host.run(
+        "mcp_forget",
+        json!({"server":"", "url":"", "tool":"lookup"}),
+    );
+    assert_eq!(forgot["details"]["rpi.providerContext"]["item"], "lookup");
+}
+
+#[test]
 fn compact_discovery_validation_and_policy_cross_plugin_abi() {
     struct Workspace(PathBuf);
     impl Drop for Workspace {
