@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/pi-rust/rpi-extension/compare/rpi-workflow-v0.1.1...rpi-workflow-v0.1.2) - 2026-12-22
+
+### Other
+
+- Connect Workflow to Todo through an opt-in versioned creation service
+
 ## [0.1.1](https://github.com/pi-rust/rpi-extension/compare/rpi-workflow-v0.1.0...rpi-workflow-v0.1.1) - 2026-12-04
 
 ### Fixed

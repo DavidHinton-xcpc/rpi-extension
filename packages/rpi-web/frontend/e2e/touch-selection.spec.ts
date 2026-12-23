@@ -284,19 +284,19 @@ test("mobile taps clear latched hover and active press highlights within 0.5s", 
       nodeId: doc.root.nodeId,
       selector: ".tool-card > summary",
     });
+    await cdp.send("CSS.forcePseudoState", {
+      nodeId: summaryNode.nodeId,
+      forcedPseudoClasses: ["hover", "active"],
+    });
     const summaryBaseline = await summary.evaluate(
       (element) => getComputedStyle(element).backgroundColor,
     );
     await cdp.send("CSS.forcePseudoState", {
       nodeId: summaryNode.nodeId,
-      forcedPseudoClasses: ["hover", "active"],
+      forcedPseudoClasses: [],
     });
     await summary.tap();
     await expect(summary).toHaveCSS("background-color", summaryBaseline);
-    await cdp.send("CSS.forcePseudoState", {
-      nodeId: summaryNode.nodeId,
-      forcedPseudoClasses: [],
-    });
     await expect.poll(() => focusedControl(page)).toBeNull();
     await expect.poll(() => focusVisibleCount(page)).toBe(0);
   } finally {

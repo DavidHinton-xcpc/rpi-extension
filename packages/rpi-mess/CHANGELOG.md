@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.7](https://github.com/pi-rust/rpi-extension/compare/rpi-mess-v0.1.6...rpi-mess-v0.1.7) - 2026-12-22
+
+### Added
+
+- *(intercom)* add conversational workers, Mess collaboration and isolated worktree checks ([#510](https://github.com/pi-rust/rpi-extension/pull/510))
+
 ## [0.1.6](https://github.com/pi-rust/rpi-extension/compare/rpi-mess-v0.1.5...rpi-mess-v0.1.6) - 2026-12-13
 
 ### Other

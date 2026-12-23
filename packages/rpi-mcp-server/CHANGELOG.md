@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.12](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-server-v0.1.11...rpi-mcp-server-v0.1.12) - 2026-12-22
+
+### Added
+
+- *(mcp)* support MCP 2026-07-28 on stdio and Streamable HTTP ([#506](https://github.com/pi-rust/rpi-extension/pull/506))
+
+### Other
+
+- Fix empty final replies and Gemini retry delays ([#540](https://github.com/pi-rust/rpi-extension/pull/540))
+- deliver a final text that rewrites the streamed text instead of failing the turn ([#535](https://github.com/pi-rust/rpi-extension/pull/535))
+
 ## [0.1.11](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-server-v0.1.10...rpi-mcp-server-v0.1.11) - 2026-12-13
 
 ### Other
