@@ -1,15 +1,18 @@
 /**
- * Touch taps must leave no pressed or focused residue on the activated
- * control. WebKit/Android WebView may keep focus, `:focus-visible` and
- * `:focus-within` row highlights until the user taps elsewhere, making a
- * collapsed folder or tool row look permanently pressed.
+ * Touch taps must leave no pressed, hover, or focused residue on the activated
+ * control. WebKit/Android WebView may latch `:hover` on the tapped row and keep
+ * focus, `:focus-visible` and `:focus-within` row highlights until the user
+ * taps elsewhere, making a collapsed folder or tool row look permanently
+ * pressed after expanding and collapsing it again.
  *
- * Track controls activated by a touch pointer and blur them after the browser
- * has applied its own focus. Blur from both pointerup and the compatibility
- * click, because WebViews differ on which synthesized event applies focus.
- * Mouse and keyboard focus on unrelated elements is untouched; an intentional
- * focus change made by a click handler (for example, focusing the composer)
- * is also kept.
+ * On touch, suppress `:hover` completely (see touchPress.css): CSS `:hover`
+ * rules are the persistent highlight, so pointer-device hover stays intact.
+ * This module additionally blurs controls activated by a touch pointer after
+ * the browser has applied its own focus. Blur from both pointerup and the
+ * compatibility click, because WebViews differ on which synthesized event
+ * applies focus. Mouse and keyboard focus on unrelated elements is untouched;
+ * an intentional focus change made by a click handler (for example, focusing
+ * the composer) is also kept.
  */
 export function installTouchFocusReset(): () => void {
   const touched = new Set<HTMLElement>();

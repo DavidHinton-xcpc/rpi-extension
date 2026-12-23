@@ -1,0 +1,15 @@
+/* Touch taps must not leave a latched `:hover` or `:active` highlight behind.
+   Android WebView / WebKit can keep CSS `:hover` on the tapped row after the
+   finger lifts, so expanding and then collapsing a project or tool row leaves
+   a grey press residue until the user taps somewhere else. Hover is meant for
+   pointer devices only; the remaining stylesheets already wrap their hover
+   rules in `@media (hover: hover)`, and this override covers the few rules
+   that do not. It only applies while the user is interacting by touch so a
+   mouse or stylus on a hybrid device keeps normal hover feedback. */
+@media (any-hover: none), (any-pointer: coarse) {
+  html.rpi-touch-input :hover,
+  html.rpi-touch-input :active {
+    background-color: transparent !important;
+    opacity: 1 !important;
+  }
+}
