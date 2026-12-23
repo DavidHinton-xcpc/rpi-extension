@@ -9,6 +9,44 @@
 
 ## [Unreleased]
 
+## [0.2.7](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.0...rpi-web-v0.2.7) - 2026-12-22
+
+### Added
+
+- *(web)* add download actions to the project file panel ([#490](https://github.com/pi-rust/rpi-extension/pull/490))
+
+### Fixed
+
+- *(web)* show bulk action spinner on the action being run ([#568](https://github.com/pi-rust/rpi-extension/pull/568))
+- *(web)* keep selected checkbox styling while hovered ([#566](https://github.com/pi-rust/rpi-extension/pull/566))
+- *(web)* preview external roots and list every related file ([#549](https://github.com/pi-rust/rpi-extension/pull/549))
+- *(web)* drop host/plugin update UI and duplicate settings chevron ([#546](https://github.com/pi-rust/rpi-extension/pull/546))
+- *(web)* apply new-session defaults on retired empty sessions ([#545](https://github.com/pi-rust/rpi-extension/pull/545))
+- *(web)* style the preview download anchor like the icon toolbar ([#544](https://github.com/pi-rust/rpi-extension/pull/544))
+- *(web)* restore default footer readouts from Settings ([#530](https://github.com/pi-rust/rpi-extension/pull/530))
+- *(web)* preserve the session directory in file-link guidance ([#518](https://github.com/pi-rust/rpi-extension/pull/518))
+- *(web)* make related files actionable ([#500](https://github.com/pi-rust/rpi-extension/pull/500))
+- *(web)* collapse streaming thinking by default ([#499](https://github.com/pi-rust/rpi-extension/pull/499))
+- *(web)* show footer status time in attached desktop composer ([#498](https://github.com/pi-rust/rpi-extension/pull/498))
+- *(web)* move clone action out of desktop toolbar ([#495](https://github.com/pi-rust/rpi-extension/pull/495))
+- *(web)* keep failed tool details collapsed ([#496](https://github.com/pi-rust/rpi-extension/pull/496))
+- *(web)* clean file rows and repair Android downloads ([#494](https://github.com/pi-rust/rpi-extension/pull/494))
+- *(web)* isolate image viewer zoom from page ([#489](https://github.com/pi-rust/rpi-extension/pull/489))
+- *(web)* make transcript copy actions actually copy ([#493](https://github.com/pi-rust/rpi-extension/pull/493))
+- *(web)* remove redundant history pagination ([#492](https://github.com/pi-rust/rpi-extension/pull/492))
+- *(web)* keep historical context contiguous ([#486](https://github.com/pi-rust/rpi-extension/pull/486))
+- *(web)* clear touch tap residue ([#484](https://github.com/pi-rust/rpi-extension/pull/484))
+- *(web)* keep chat search caret inside the input ([#483](https://github.com/pi-rust/rpi-extension/pull/483))
+
+### Other
+
+- *(web)* prepare 0.2.7-preview ([#570](https://github.com/pi-rust/rpi-extension/pull/570))
+- *(rpi-web)* bump to 0.2.6 ([#559](https://github.com/pi-rust/rpi-extension/pull/559))
+- *(rpi-web)* bump to 0.2.5 ([#557](https://github.com/pi-rust/rpi-extension/pull/557))
+- *(web)* prepare 0.2.4-preview ([#503](https://github.com/pi-rust/rpi-extension/pull/503))
+- *(android)* prepare 0.1.7 ([#480](https://github.com/pi-rust/rpi-extension/pull/480))
+- *(web)* prepare 0.2.1-preview ([#488](https://github.com/pi-rust/rpi-extension/pull/488))
+
 ### Added
 
 - *(web)* restore the default composer footer readouts from Settings while preserving explicitly saved selections on upgrade

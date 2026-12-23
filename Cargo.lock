@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-a2a"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "axum",
@@ -2980,7 +2980,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-acp"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "rpi-extcore",
  "rpi-plugin-sdk",
@@ -3046,7 +3046,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-background-tasks"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "rpi-plugin-sdk",
  "serde_json",
@@ -3070,7 +3070,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-codemode"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "rpi-plugin-sdk",
  "rquickjs",
@@ -3090,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-edit-diagnostics"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "getrandom 0.2.17",
  "rpi-plugin-sdk",
@@ -3101,7 +3101,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-extcore"
-version = "0.2.27"
+version = "0.2.28"
 dependencies = [
  "base64 0.22.1",
  "fs2",
@@ -3167,7 +3167,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-http"
-version = "0.2.16"
+version = "0.2.17"
 dependencies = [
  "rpi-httpcore",
  "rpi-plugin-sdk",
@@ -3177,7 +3177,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-httpcore"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "axum",
  "futures-util",
@@ -3249,7 +3249,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mcp-adapter"
-version = "0.2.17"
+version = "0.2.18"
 dependencies = [
  "rpi-abi-test-support",
  "rpi-mcp-core",
@@ -3259,7 +3259,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mcp-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "base64 0.22.1",
  "fs2",
@@ -3276,7 +3276,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mcp-server"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3295,7 +3295,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mess"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -3467,7 +3467,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-provider"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3493,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-run-stats"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "rpi-plugin-sdk",
  "serde_json",
@@ -3548,7 +3548,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-todo"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "rpi-plugin-sdk",
  "serde_json",
@@ -3643,7 +3643,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-web"
-version = "0.2.7-preview"
+version = "0.2.7"
 dependencies = [
  "axum",
  "rpi-httpcore",
@@ -3677,7 +3677,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-workflow"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "fs2",
  "rpi-plugin-sdk",

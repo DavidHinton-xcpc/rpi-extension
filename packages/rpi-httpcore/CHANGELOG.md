@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.37](https://github.com/pi-rust/rpi-extension/compare/rpi-httpcore-v0.1.36...rpi-httpcore-v0.1.37) - 2026-12-22
+
+### Fixed
+
+- *(web)* preview external roots and list every related file ([#549](https://github.com/pi-rust/rpi-extension/pull/549))
+- *(web)* show footer status time in attached desktop composer ([#498](https://github.com/pi-rust/rpi-extension/pull/498))
+
 ### Added
 
 - Proxy the read-only `run-timings/query` POST through the desktop attachment so an attached browser can show native session work time.
