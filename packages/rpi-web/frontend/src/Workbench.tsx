@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 import {
   ChevronRight,
   ChevronUp,
@@ -27,6 +33,13 @@ import type { Language } from "./i18n";
 import { attachmentName } from "./attachments";
 import { writeClipboardText } from "./clipboard";
 import { isMarkdownPath } from "./projectBase";
+import {
+  downloadErrorMessage,
+  downloadProjectFileAsBlob,
+  downloadsUseBlob,
+  projectDownloadName,
+  projectDownloadUrl,
+} from "./projectDownload";
 import { isRichPreviewPath } from "./projectFileKind";
 
 export function useStoredNumber(
@@ -170,6 +183,7 @@ export function Workbench({
     useState<RelatedFilesTruncation | null>(null);
   const [copiedPath, setCopiedPath] = useState("");
   const [contentError, setContentError] = useState("");
+  const [downloadError, setDownloadError] = useState("");
   const [loading, setLoading] = useState(false);
   const [listLoading, setListLoading] = useState(false);
   const [content, setContent] = useState("");
@@ -251,6 +265,7 @@ export function Workbench({
     setLoading(true);
     setContent("");
     setContentError("");
+    setDownloadError("");
     const job =
       active.mode === "file"
         ? api
@@ -274,6 +289,30 @@ export function Workbench({
     };
   }, [project.id, active, refresh, tick]);
 
+  /**
+   * iPadOS Safari mis-decodes non-ASCII attachment names when saved through
+   * Files, so fetch a blob there and let the anchor's `download` name win.
+   * Other browsers and the Android WebView keep the direct attachment URL.
+   */
+  function download(event: MouseEvent<HTMLAnchorElement>, view: View) {
+    if (
+      !downloadsUseBlob() ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    setDownloadError("");
+    void downloadProjectFileAsBlob(project.id, view.path, {
+      root: view.root,
+      fileName: projectDownloadName(view.path),
+    }).catch((cause: unknown) =>
+      setDownloadError(downloadErrorMessage(cause, zh)),
+    );
+  }
   function open(view: View) {
     setViews((current) =>
       current.some((item) => viewKey(item) === viewKey(view))
@@ -734,14 +773,20 @@ export function Workbench({
               <a
                 className="source-download"
                 aria-label={`${zh ? "下载" : "Download"} ${active.path}`}
-                href={`/api/v1/projects/${encodeURIComponent(project.id)}/download?${new URLSearchParams({ path: active.path, ...(active.root ? { root: active.root } : {}) })}`}
-                download={active.path.split("/").pop() || "download"}
+                href={projectDownloadUrl(project.id, active.path, active.root)}
+                download={projectDownloadName(active.path)}
                 rel="noopener"
+                onClick={(event) => download(event, active)}
               >
                 <Download size={14} aria-hidden="true" />
               </a>
             </div>
           </div>
+          {downloadError && (
+            <p className="workbench-error" role="alert">
+              {downloadError}
+            </p>
+          )}
           <div
             className="source-preview"
             tabIndex={0}

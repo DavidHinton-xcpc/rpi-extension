@@ -665,6 +665,95 @@ test("related files report which limit cut the list short", async ({
   );
 });
 
+test("the workbench downloads blob URLs with the exact Unicode name on iPadOS", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    userAgent:
+      "Mozilla/5.0 (iPad; CPU OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1",
+  });
+  const page = await context.newPage();
+  try {
+    await mockHost(page, {});
+    await page.route("**/api/v1/**", async (route: Route) => {
+      const url = new URL(route.request().url());
+      if (/\/projects\/[^/]+\/download$/.test(url.pathname)) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/octet-stream",
+          body: Buffer.from("# Rust project\n"),
+        });
+      }
+      return route.fallback();
+    });
+    await page.goto("/?session=session-1");
+    await expect(
+      page.getByRole("heading", { name: "Mock session" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Toggle project files" }).click();
+    const workbench = page.getByRole("complementary", {
+      name: "Project files and changes",
+    });
+    await workbench
+      .locator(".workbench-browser")
+      .getByRole("button", { name: "README.md", exact: true })
+      .click();
+    await expect(workbench.getByLabel("File contents")).toBeVisible();
+    const download = workbench
+      .locator(".source-heading")
+      .getByRole("link", { name: "Download README.md", exact: true });
+    const started = page.waitForEvent("download");
+    await download.click();
+    const file = await started;
+    expect(file.url()).toMatch(/^blob:/);
+    expect(file.suggestedFilename()).toBe("README.md");
+  } finally {
+    await context.close();
+  }
+});
+
+test("the workbench reports a failed iPadOS blob download", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    userAgent:
+      "Mozilla/5.0 (iPad; CPU OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1",
+  });
+  const page = await context.newPage();
+  try {
+    await mockHost(page, {});
+    await page.route("**/api/v1/**", async (route: Route) => {
+      const url = new URL(route.request().url());
+      if (/\/projects\/[^/]+\/download$/.test(url.pathname)) {
+        return route.fulfill({ status: 500, json: { error: "disk full" } });
+      }
+      return route.fallback();
+    });
+    await page.goto("/?session=session-1");
+    await expect(
+      page.getByRole("heading", { name: "Mock session" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Toggle project files" }).click();
+    const workbench = page.getByRole("complementary", {
+      name: "Project files and changes",
+    });
+    await workbench
+      .locator(".workbench-browser")
+      .getByRole("button", { name: "README.md", exact: true })
+      .click();
+    await expect(workbench.getByLabel("File contents")).toBeVisible();
+    await workbench
+      .locator(".source-heading")
+      .getByRole("link", { name: "Download README.md", exact: true })
+      .click();
+    await expect(workbench.getByRole("alert")).toHaveText(
+      "Download failed: disk full",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 test("the workbench downloads only from the active file toolbar", async ({
   page,
 }) => {
@@ -681,7 +770,7 @@ test("the workbench downloads only from the active file toolbar", async ({
       return route.fulfill({
         status: 200,
         contentType: "application/octet-stream",
-        body: bytes,
+        body: Buffer.from("# Rust project\n"),
       });
     }
     return route.fallback();

@@ -301,6 +301,9 @@ joined safely. Close or navigate away to cancel pending reads.
   and `.xlsx` files you already have.
 - Use **Download / 下载到本地** when the preview cannot display a file. The
   project download route streams eligible files as attachments up to 40 MiB.
+  On iOS and iPadOS, the browser fetches the attachment into a blob first so
+  Safari saves the exact Unicode filename through Files; other clients,
+  including the Android WebView, keep the direct attachment URL.
   Document reads enforce their own format and signature checks. Both routes
   enforce project, read-root and worktree containment and sensitive-path
   restrictions. A path outside every browsable root is still shown as a link

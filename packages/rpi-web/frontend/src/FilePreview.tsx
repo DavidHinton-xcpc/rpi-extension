@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   Code2,
@@ -25,6 +25,13 @@ import { projectFilePreviewKind } from "./projectFileKind";
 import { ProjectBaseContext, projectDirname } from "./projectBase";
 import { readPreviewLink, writePreviewLink } from "./previewLink";
 import { absoluteProjectPath } from "./projectPaths";
+import {
+  downloadErrorMessage,
+  downloadProjectFileAsBlob,
+  downloadsUseBlob,
+  projectDownloadName,
+  projectDownloadUrl,
+} from "./projectDownload";
 import { ZoomableImage } from "./ZoomableImage";
 import "./file-preview.css";
 
@@ -136,8 +143,34 @@ export function FilePreview({
   }
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  const [downloadNotice, setDownloadNotice] = useState("");
   /** Let the browser navigate the opaque attachment response directly. */
-  const downloadUrl = `/api/v1/projects/${encodeURIComponent(project.id)}/download?${new URLSearchParams({ path: shownPath, ...(targetRoot ? { root: targetRoot } : {}) })}`;
+  const downloadUrl = projectDownloadUrl(project.id, shownPath, targetRoot);
+  const downloadName = projectDownloadName(shownPath);
+  /**
+   * iPadOS Safari mis-decodes non-ASCII attachment names when saved through
+   * Files, so fetch a blob there and let the anchor's `download` name win.
+   * Other browsers and the Android WebView keep the direct attachment URL.
+   */
+  function download(event: MouseEvent<HTMLAnchorElement>) {
+    if (
+      !downloadsUseBlob() ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    setDownloadNotice("");
+    void downloadProjectFileAsBlob(project.id, shownPath, {
+      root: targetRoot,
+      fileName: downloadName,
+    }).catch((cause: unknown) =>
+      setDownloadNotice(downloadErrorMessage(cause, zh)),
+    );
+  }
   // A line deep link is only visible in the numbered source, so it wins over
   // the rendered reading view the first time the preview opens.
   const [source, setSource] = useState((!markdown && !html) || !!file.line);
@@ -209,6 +242,7 @@ export function FilePreview({
     setActiveSheet(0);
     setError("");
     setCopied("");
+    setDownloadNotice("");
     setSource((!markdown && !html) || !!file.line);
     const timer = window.setTimeout(() => {
       void (async () => {
@@ -406,8 +440,11 @@ export function FilePreview({
       <header className="file-preview-header">
         <h2>{zh ? "文件预览（只读）" : "File preview (read-only)"}</h2>
         <div className="file-preview-tools">
-          <span className="file-preview-note" role="status">
-            {copied && <>{copied}</>}
+          <span
+            className="file-preview-note"
+            role={downloadNotice ? "alert" : "status"}
+          >
+            {downloadNotice || copied}
           </span>
           <button
             type="button"
@@ -447,8 +484,9 @@ export function FilePreview({
             aria-label={zh ? "下载" : "Download"}
             title={zh ? "下载" : "Download"}
             href={downloadUrl}
-            download={shownPath.split("/").pop() || "download"}
+            download={downloadName}
             rel="noopener"
+            onClick={download}
           >
             <Download size={15} aria-hidden="true" />
           </a>
@@ -586,8 +624,9 @@ export function FilePreview({
           <div className="file-preview-status-actions">
             <a
               href={downloadUrl}
-              download={shownPath.split("/").pop() || "download"}
+              download={downloadName}
               rel="noopener"
+              onClick={download}
             >
               <Download size={14} aria-hidden="true" />
               {zh ? "下载到本地" : "Download"}
@@ -686,8 +725,9 @@ export function FilePreview({
             <a
               className="file-preview-download"
               href={downloadUrl}
-              download={shownPath.split("/").pop() || "download"}
+              download={downloadName}
               rel="noopener"
+              onClick={download}
             >
               <Download size={14} aria-hidden="true" />
               {zh ? "下载文件" : "Download"}

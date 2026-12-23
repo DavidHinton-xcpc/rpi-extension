@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { test, expect, type Page } from "@playwright/test";
 import {
   projectFileLink,
@@ -1706,6 +1707,119 @@ test("Office cards download the original document", async ({ page }) => {
   await download.click();
   expect((await downloadStarted).suggestedFilename()).toBe("spec.docx");
   expect(mock.unexpected).toEqual([]);
+});
+
+for (const ua of [
+  "Mozilla/5.0 (iPad; CPU OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1",
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+]) {
+  test(`Safari downloads blob URLs for the exact Unicode filename (${/iPad/.test(ua) ? "iPadOS" : "iPadOS desktop UA"})`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ userAgent: ua });
+    const page = await context.newPage();
+    try {
+      // iPadOS 13+ can report the macOS desktop UA; a touch-capable MacIntel
+      // platform must still take the blob path.
+      if (!/iPad/.test(ua))
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, "platform", {
+            configurable: true,
+            get: () => "MacIntel",
+          });
+          Object.defineProperty(navigator, "maxTouchPoints", {
+            configurable: true,
+            get: () => 5,
+          });
+        });
+      const mock = await host(
+        page,
+        "[预算](docs/%E9%A2%84%E7%AE%97%202026.txt)",
+        project.path,
+      );
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await page.getByRole("button", { name: "预算", exact: true }).click();
+      const dialog = preview(page);
+      const download = dialog.locator(
+        ".file-preview-icon[aria-label='Download']",
+      );
+      await expect(download).toHaveAttribute("download", "预算 2026.txt");
+      const downloadStarted = page.waitForEvent("download");
+      await download.click();
+      const file = await downloadStarted;
+      expect(file.url()).toMatch(/^blob:/);
+      expect(file.suggestedFilename()).toBe("预算 2026.txt");
+      await expect
+        .poll(async () => readFile(await file.path()))
+        .toEqual(Buffer.from([0x00, 0x01, 0x02]));
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test("iPadOS Safari reports a failed blob download instead of navigating", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    userAgent:
+      "Mozilla/5.0 (iPad; CPU OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1",
+  });
+  const page = await context.newPage();
+  try {
+    const mock = await host(page, "[Archive](assets/manual.bin)", project.path);
+    mock.unsupportedDownloads();
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Archive", exact: true }).click();
+    const dialog = preview(page);
+    const download = dialog.locator(
+      ".file-preview-icon[aria-label='Download']",
+    );
+    await download.click();
+    await expect(dialog.locator(".file-preview-note")).toHaveAttribute(
+      "role",
+      "alert",
+    );
+    await expect(dialog.locator(".file-preview-note")).toHaveText(
+      "This service version cannot download files",
+    );
+    // The dialog stays open on the same page instead of navigating.
+    expect(page.url()).not.toContain("/download");
+    expect(mock.unexpected).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("desktop Safari keeps the direct attachment URL", async ({ browser }) => {
+  const context = await browser.newContext({
+    userAgent:
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+  });
+  const page = await context.newPage();
+  try {
+    const mock = await host(
+      page,
+      "[预算](docs/%E9%A2%84%E7%AE%97%202026.txt)",
+      project.path,
+    );
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "预算", exact: true }).click();
+    const dialog = preview(page);
+    const download = dialog.locator(
+      ".file-preview-icon[aria-label='Download']",
+    );
+    await expect(download).toHaveAttribute("download", "预算 2026.txt");
+    const downloadStarted = page.waitForEvent("download");
+    await download.click();
+    const file = await downloadStarted;
+    expect(file.url()).toBe(
+      "http://127.0.0.1:4191/api/v1/projects/links-project/download?path=docs%2F%E9%A2%84%E7%AE%97+2026.txt",
+    );
+    expect(mock.unexpected).toEqual([]);
+  } finally {
+    await context.close();
+  }
 });
 
 test("an older host answers the direct download link with an error", async ({
