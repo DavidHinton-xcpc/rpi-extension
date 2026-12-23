@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn config_is_off_by_default_and_project_cannot_enable() {
         // No opt-in anywhere: default stays off.
-        let none = |key: &str| None;
+        let none = |_key: &str| None;
         let config = Config::from_parts(None, None, &none, false);
         assert!(!config.enabled);
         // An untrusted workspace asking for it stays off.
@@ -808,7 +808,7 @@ mod tests {
 
     #[test]
     fn config_home_opt_in_and_user_close_wins() {
-        let none = |key: &str| None;
+        let none = |_key: &str| None;
         // The user's home config opts in.
         let home = json!({"enabled": true, "rpiBin": "/trusted/rpi"});
         let config = Config::from_parts(Some(&home), None, &none, false);

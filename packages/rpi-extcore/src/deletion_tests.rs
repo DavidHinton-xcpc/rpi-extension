@@ -265,11 +265,26 @@ fn uuid_cwd_layout_keeps_other_uuid_directories() {
 #[test]
 fn directory_scan_is_finite_and_rejects_over_budget() {
     let f = Fixture::new();
-    for i in 0..MAX_DIR_ENTRIES {
+    // The flat entry budget is shared with the transcript and timing readers.
+    for i in 0..=crate::history::saved::MAX_DISCOVERY_ENTRIES {
         File::create(f.root.join(format!("unrelated-{i}"))).unwrap();
     }
-    // The preexisting encoded-cwd directory is the 10001st entry.
     code(prepare(&f.root, &f.id, &f.timings), "deletion_scan_limit");
+}
+
+#[test]
+fn a_crowded_session_root_remains_deletable() {
+    let f = Fixture::new();
+    f.populate();
+    // A long-lived project stores every session plus its sidecars in one root.
+    // More entries than the old flat 10000 cap must still reach the manifest.
+    for i in 0..10_001 {
+        File::create(f.root.join(format!("unrelated-{i}"))).unwrap();
+    }
+    let plan = f.plan();
+    execute(&plan).unwrap();
+    assert!(!f.main.exists());
+    assert!(f.root.is_dir());
 }
 
 #[test]

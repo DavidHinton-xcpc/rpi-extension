@@ -7,6 +7,7 @@
 //! sandbox: metadata/open/unlink are separate syscalls. Windows uses timestamps
 //! and length rather than a native file index. A registry is trusted storage, not
 //! a signed capability: its configured root bindings must remain trusted too.
+use crate::history::saved::DiscoveryBudget;
 use crate::reply::{ReplyKind, ServiceError, ServiceResult};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -16,11 +17,9 @@ use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::Read,
     path::{Component, Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::SystemTime,
 };
 
-const MAX_DIR_ENTRIES: usize = 10_000;
-const SCAN_TIME: Duration = Duration::from_secs(5);
 const HEADER_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,23 +366,19 @@ fn discover(
     if root.identity.is_none() {
         return Ok(None);
     }
-    let start = Instant::now();
-    let mut count = 0;
+    // Use the same bounded walk as the transcript and run-timing readers so a
+    // long-lived project root with more than ten thousand entries stays
+    // deletable instead of failing discovery on every session.
+    let mut budget = DiscoveryBudget::new();
     let mut dirs = VecDeque::from([(root.path.clone(), 0)]);
     let mut found = None;
     let mut orphans = Vec::new();
     while let Some((dir, depth)) = dirs.pop_front() {
-        if start.elapsed() >= SCAN_TIME {
-            return Err(bound());
-        }
         for entry in fs::read_dir(&dir).map_err(|_| unavailable())? {
-            count += 1;
-            if count > MAX_DIR_ENTRIES || start.elapsed() >= SCAN_TIME {
-                return Err(bound());
-            }
             let entry = entry.map_err(|_| unavailable())?;
             let path = entry.path();
             let m = metadata(&path)?.ok_or_else(changed)?;
+            budget.record(m.is_dir()).map_err(|_| bound())?;
             if m.is_dir() {
                 if depth == 0
                     || (depth == 1
@@ -425,6 +420,7 @@ fn discover(
             }
         }
     }
+    budget.check_deadline().map_err(|_| bound())?;
     // A sidecar for a different/missing primary is unknown, never silently swept.
     if orphans.iter().any(|p| {
         !retry_orphans.contains(p)

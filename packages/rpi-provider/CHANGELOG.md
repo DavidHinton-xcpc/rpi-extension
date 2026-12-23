@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.1.18](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.17...rpi-provider-v0.1.18) - 2026-12-22
+
+### Added
+
+- *(provider)* add Google Gemini developer API provider ([#516](https://github.com/pi-rust/rpi-extension/pull/516))
+
+### Other
+
+- Fix empty final replies and Gemini retry delays ([#540](https://github.com/pi-rust/rpi-extension/pull/540))
+
 ## [0.1.17] - 2026-12-11
 
 ### Added

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7](https://github.com/pi-rust/rpi-extension/compare/rpi-edit-diagnostics-v0.1.6...rpi-edit-diagnostics-v0.1.7) - 2026-12-22
+
+### Fixed
+
+- *(edit-diagnostics)* count candidate lines without splitting UTF-8 characters ([#504](https://github.com/pi-rust/rpi-extension/pull/504))
+
 ## [0.1.6](https://github.com/pi-rust/rpi-extension/compare/rpi-edit-diagnostics-v0.1.5...rpi-edit-diagnostics-v0.1.6) - 2026-12-04
 
 ### Other

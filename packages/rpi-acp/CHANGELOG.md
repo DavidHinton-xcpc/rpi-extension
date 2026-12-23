@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.30](https://github.com/pi-rust/rpi-extension/compare/rpi-acp-v0.2.29...rpi-acp-v0.2.30) - 2026-12-22
+
+### Added
+
+- *(acp)* _rpi/steer adds a message to the running prompt turn ([#532](https://github.com/pi-rust/rpi-extension/pull/532))
+- *(acp)* notify clients when an autonomous run starts and ends ([#528](https://github.com/pi-rust/rpi-extension/pull/528))
+- *(acp)* advertise session skills and dispatch native slash commands ([#509](https://github.com/pi-rust/rpi-extension/pull/509))
+
+### Fixed
+
+- *(acp)* negotiate down to ACP v1 instead of rejecting newer clients ([#580](https://github.com/pi-rust/rpi-extension/pull/580))
+- *(acp)* replay todo plans when a session is loaded ([#525](https://github.com/pi-rust/rpi-extension/pull/525))
+
+### Other
+
+- Fix empty final replies and Gemini retry delays ([#540](https://github.com/pi-rust/rpi-extension/pull/540))
+- deliver a final text that rewrites the streamed text instead of failing the turn ([#535](https://github.com/pi-rust/rpi-extension/pull/535))
+- fmt ([#527](https://github.com/pi-rust/rpi-extension/pull/527))
+- fmt ([#526](https://github.com/pi-rust/rpi-extension/pull/526))
+
 ## [0.2.29](https://github.com/pi-rust/rpi-extension/compare/rpi-acp-v0.2.28...rpi-acp-v0.2.29) - 2026-12-13
 
 ### Added

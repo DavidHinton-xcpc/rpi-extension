@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.18](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-adapter-v0.2.17...rpi-mcp-adapter-v0.2.18) - 2026-12-22
+
+### Added
+
+- *(mcp)* support MCP 2026-07-28 on stdio and Streamable HTTP ([#506](https://github.com/pi-rust/rpi-extension/pull/506))
+
+### Other
+
+- Recheck MCP policy at dispatch and retire automatic connections on permission loss
+- Expose opt-in MCP tools through CodeMode and verify native QuickJS isolation
+- Discover opted-in MCP servers, reconcile configuration and recover catalogs without replay
+- Publish only approved MCP names and reconcile revoked registrations
+- Expose deferred MCP tools through run-scoped search and publish catalog deltas atomically
+- Publish opt-in direct MCP tools through the live SDK and synchronize catalog changes
+- Track managed MCP catalogs and require the original connection for direct calls
+
 ## [0.2.17](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-adapter-v0.2.16...rpi-mcp-adapter-v0.2.17) - 2026-12-07
 
 ### Other

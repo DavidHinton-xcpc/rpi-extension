@@ -162,7 +162,11 @@ class ProtocolRegression(unittest.TestCase):
                 self.assertEqual(logout.get("result"), {}, logout)
                 self.assertFalse(any("__decode_error" in message for message in messages), messages)
                 self.assertEqual(result["result"]["agentCapabilities"]["sessionCapabilities"]["close"], {})
+                # A client advertising a newer protocol negotiates down: the
+                # bridge answers with the version it speaks instead of refusing.
                 result, _ = bridge.request("initialize", {"protocolVersion": 2})
+                self.assertEqual(result["result"]["protocolVersion"], 1, result)
+                result, _ = bridge.request("initialize", {"protocolVersion": 0})
                 self.assertEqual(result["error"]["code"], -32602)
 
                 result, _ = bridge.request("session/new", {"cwd": str(root), "mcpServers": []})
