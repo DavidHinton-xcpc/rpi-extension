@@ -178,6 +178,7 @@ fn managed_flow(sse: bool) {
     let first = mcp_call(&runtime, &context, &params, &Control::default()).unwrap();
     assert_eq!(first["content"][0]["type"], "image");
     assert_eq!(first["content"][0]["data"], "aGVsbG8=");
+    assert_eq!(first["structuredContent"], json!({"count":1}));
     assert_eq!(
         first["details"]["mcpResult"]["structuredContent"]["count"],
         1

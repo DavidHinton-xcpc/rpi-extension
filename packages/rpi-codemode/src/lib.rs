@@ -150,10 +150,15 @@ fn tool_result(mut value: Value) -> String {
         Some(content) => content,
         None => json!([{"type":"text","text":value.to_string()}]),
     };
-    // Exact native selection exposes only content/details and trusted isError.
+    // Exact selection carries the child payload and trusted error state.
     // Keep diagnostics in the internal summary, not in native selected details.
     let native = if let Some(exact) = exact.filter(|_| value["status"] == "completed") {
-        json!({"content":exact["content"],"details":exact["details"],"terminate":terminate})
+        let mut result =
+            json!({"content":exact["content"],"details":exact["details"],"terminate":terminate});
+        if let Some(output) = exact.get("structuredContent") {
+            result["structuredContent"] = output.clone();
+        }
+        result
     } else {
         json!({"content":content,"details":value,"terminate":terminate})
     };

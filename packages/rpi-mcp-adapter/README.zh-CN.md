@@ -4,6 +4,9 @@
 
 在原生 rpi 使用 MCP 服务公开的工具和资源。支持子进程 stdio 和 Streamable HTTP。扩展负责工具注册、会话上下文和结果呈现，连接与资源订阅由 `rpi-mcp-core` 管理。
 
+宿主支持结构化工具结果时，CodeMode 可以直接读取子工具的 `structuredContent`。
+适配器仍保留原有文本和 `details.mcpResult`。需要脱敏时，请分别检查这三处数据。
+
 ## 配置和调用
 
 在授权使用项目资源的工作区内创建 `.rpi/mcp.json`。也可用 `RPI_MCP_CONFIG` 指定文件，或在请求里传更优先的 `configPath`。

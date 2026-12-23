@@ -999,6 +999,34 @@ fn business_property_names_survive_schemas_arguments_results_and_guest_returns()
 }
 
 #[test]
+fn selected_results_preserve_optional_structured_output_without_inheriting_guest_properties() {
+    for output in [None, Some(Value::Null), Some(json!({"ids":[1,2]}))] {
+        let mut raw = json!({"content":[], "details":{"ui":true}});
+        if let Some(value) = &output {
+            raw["structuredContent"] = value.clone();
+        }
+        let summary = native_run(
+            "Object.prototype.structuredContent = 99; tools.result(await tools.read({}));",
+            raw,
+            false,
+        );
+        let encoded: Value = serde_json::from_str(&crate::tool_result(summary)).unwrap();
+        assert_eq!(encoded["result"].get("structuredContent"), output.as_ref());
+        assert_eq!(encoded["result"]["details"], json!({"ui":true}));
+    }
+}
+
+#[test]
+fn large_structured_output_uses_the_same_frozen_receipt_and_release_guard() {
+    let mut raw = large_result();
+    raw["structuredContent"] = json!({"ids":[42]});
+    let (action, events) = recorded_reference(raw, false);
+    let r = direct("const r = await tools.read({}); const ids = r.structuredContent.ids; return [ids[0], Object.isFrozen(ids)];", action);
+    assert_eq!(r["result"], json!([42, true]), "{r}");
+    assert!(count(&events, "read_result") > 0);
+}
+
+#[test]
 fn explicit_native_result_selects_exact_content_details_and_trusted_error_without_accounting() {
     for is_error in [false, true] {
         for content in [
@@ -1389,6 +1417,7 @@ fn releasing_large_receipts_supports_bounded_loops_and_small_release_is_noop() {
 #[test]
 fn release_invalidates_cached_reads_and_selection_and_identity_cannot_be_forged() {
     for tail in [
+        "void r.structuredContent; tools.release(r); try {r.structuredContent} catch(e){} return 1;",
         "tools.release(r); try {r.details} catch(e){} return 1;",
         "void r.details; tools.release(r); try {r.details} catch(e){} return 1;",
         "tools.release(r); try {tools.result(r)} catch(e){} return 1;",

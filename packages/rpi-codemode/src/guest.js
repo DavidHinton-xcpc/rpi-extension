@@ -9,6 +9,7 @@
   const isInteger = Number.isInteger;
   const freeze = Object.freeze, define = Object.defineProperty, setPrototypeOf = Object.setPrototypeOf;
   const keys = Object.keys, create = Object.create;
+  const owns = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
   const pending = new Map();
   const get = pending.get.bind(pending), set = pending.set.bind(pending);
   const remove = pending.delete.bind(pending);
@@ -40,17 +41,19 @@
   const receipt = token => {
     const value = create(null);
     let loaded;
-    const fields = ["content", "details", "usage", "addedToolNames", "terminate"];
+    const fields = ["content", "details", "usage", "addedToolNames", "terminate", "structuredContent"];
     for (let i = 0; i < fields.length; i++) {
       const field = fields[i];
       const descriptor = create(null);
-      descriptor.enumerable = true;
+      // The receipt manifest has no presence bit. Keep legacy enumeration lazy
+      // and expose optional output through an explicit read.
+      descriptor.enumerable = field !== "structuredContent";
       descriptor.configurable = false;
       descriptor.get = freeze(() => {
         // Even cached reads must validate lifetime after explicit release.
         const text = read(token, loaded === undefined);
         if (loaded === undefined) loaded = deepFreeze(parse(text));
-        return loaded[field];
+        return owns(loaded, field) ? loaded[field] : undefined;
       });
       define(value, field, descriptor);
     }
@@ -144,7 +147,13 @@
       return select("invalid native result selection", false);
     if (provenance.token) return selectRef(provenance.token);
     let encoded;
-    try { encoded = stringify({content:value.content, details:value.details}); }
+    try {
+      const selected = create(null);
+      selected.content = value.content;
+      selected.details = value.details;
+      if (owns(value, "structuredContent")) selected.structuredContent = value.structuredContent;
+      encoded = stringify(selected);
+    }
     catch (error) {
       select("invalid native result selection", false);
       throw error;

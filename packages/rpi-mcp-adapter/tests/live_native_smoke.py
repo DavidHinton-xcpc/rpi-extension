@@ -64,6 +64,9 @@ def fixture(root):
                 (root / 'fail-after-call').unlink()
                 return
             result = {'content': [{'type': 'text', 'text': 'called ' + req['params']['name']}]}
+            if (root / 'structured').exists():
+                result['structuredContent'] = {'received': req['params']['arguments']['first']}
+
         else:
             raise AssertionError(req['method'])
         send({'id': req['id'], 'result': result})

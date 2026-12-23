@@ -149,8 +149,14 @@ def exercise(root, provider, args):
                     code = """const a=await tools.mcp__demo__echo({first:'one'});
                         const b=await tools.call('mcp__demo__echo',{first:a.content[0].text});
                         return [a.content[0].text,b.content[0].text];"""
+                    if args.structured:
+                        (root / 'structured').touch()
+                        code = """const a = await tools.mcp__demo__echo({first:'one'});
+                            const b = await tools.call('mcp__demo__echo', {first:a.structuredContent.received});
+                            return [a.content[0].text, b.structuredContent.received];"""
                     summary = call(code)
-                    assert summary['status'] == 'completed' and summary['result'] == ['called echo'] * 2, summary
+                    expected_output = ['called echo', 'one' if args.structured else 'called echo']
+                    assert summary['status'] == 'completed' and summary['result'] == expected_output, summary
                     assert len(summary['calls']) == 2
                     if args.exact:
                         change.update(expectedRevision=receipt['revision'], allow=False)
@@ -176,7 +182,7 @@ def exercise(root, provider, args):
                     assert call("return await tools.call('mcp__demo__echo',{first:'denied'});")['status'] == 'error'
                     expected_calls = [
                         {'name': 'echo', 'arguments': {'first': 'one'}},
-                        {'name': 'echo', 'arguments': {'first': 'called echo'}}]
+                        {'name': 'echo', 'arguments': {'first': expected_output[1]}}]
                     if args.exact:
                         expected_calls.append({'name': 'echo', 'arguments': {'first': 'one'}})
                     assert [json.loads(line) for line in (root / 'calls').read_text().splitlines()] == expected_calls
@@ -196,6 +202,7 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     for key in ('exact', 'restricted', 'missing', 'mixed'):
         modes.add_argument('--' + key, action='store_true')
+    parser.add_argument('--structured', action='store_true', help='require native structured result support')
     parser.add_argument('--automatic', action='store_true')
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Model) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()

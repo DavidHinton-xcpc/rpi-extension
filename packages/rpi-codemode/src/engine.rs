@@ -323,7 +323,12 @@ impl Bridge {
             // AgentToolResult always has details; JS can delete it or make it
             // undefined. Preserve the native default instead of emitting an
             // envelope the host would reject after guest execution completes.
-            Ok::<_, String>(json!({"content":blocks,"details":value["details"],"isError":is_error}))
+            let mut result =
+                json!({"content":blocks,"details":value["details"],"isError":is_error});
+            if let Some(output) = value.get("structuredContent") {
+                result["structuredContent"] = output.clone();
+            }
+            Ok::<_, String>(result)
         })();
         match selected {
             Ok(value) => {

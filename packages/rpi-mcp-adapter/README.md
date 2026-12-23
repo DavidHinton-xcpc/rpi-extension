@@ -212,6 +212,11 @@ tab still has stale rendered content. Then call `browser_take_screenshot` with a
 filename such as `.rpi/browser-output/lightbox.png`. In extension mode, a filename
 may resolve against the workspace directory, even with `--output-dir` configured.
 
+On hosts with structured tool results, CodeMode can read the MCP server's
+`structuredContent` directly from the child result. The adapter keeps its
+existing text projection and `details.mcpResult` for compatibility. A redactor
+should check the text, structured output and raw result independently.
+
 ## Resources and live updates
 
 `mcp_resource` covers the MCP resource surface (read-only by spec — writing goes

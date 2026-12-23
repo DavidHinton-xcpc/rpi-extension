@@ -39,6 +39,7 @@ rpi install rpi-codemode
 
 - 普通 JSON 返回程序摘要。返回带有自有 `content` 属性的对象时，程序可以把文本或图片块加入输出。
 - `tools.emit(result, indices)` 可按顺序组合内容。省略 `indices` 或传 `null` 选全部块，`[]` 选零块。显式索引从零开始，允许重排和重复，最多 128 个非负整数。
+- 用 `r.structuredContent` 读取可选的结构化输出。缺失时得到 `undefined`，JSON 的 `null` 会保留。大结果需要显式访问这个字段才会加载，枚举字段时会跳过它。`tools.result(r)` 会转交结构化输出，`tools.emit` 只选取内容块。
 - `tools.result(result)` 选定单个原生结果，保留其内容、详情和原生错误状态。子工具报错后，可从捕获的 `error.result` 选取该结果。每次只能选一次，并且该程序不能同时调用 `tools.emit`。终止型子工具结果会直接交给宿主。
 - 超过 1 MiB 的原生结果以只读凭据表示。访问字段会尝试在来宾堆中载入整个结果。`tools.emit` 或 `tools.result` 可直接转交凭据。用完且未选入输出时可用 `tools.release` 释放。释放后无法再读取或转交。
 

@@ -98,6 +98,10 @@ configuration uses the documented parameters.
   **call/list/emit/result/release**. Ordinary native isError rejects with an Error
   carrying the finalized result or receipt at `error.result`. Lifecycle failures
   abort even if caught.
+- Read `r.structuredContent` for optional machine-readable output. Missing output
+  yields `undefined`. JSON `null` stays `null`. On a lazy receipt this getter
+  loads the result on demand and is omitted from enumeration. `tools.result(r)`
+  forwards the field. `tools.emit` selects content blocks only.
 - Results retain native content (including images), details, terminate,
   addedToolNames and usage where supplied. Small results are mutable. Large
   receipts are read-only, as described below.

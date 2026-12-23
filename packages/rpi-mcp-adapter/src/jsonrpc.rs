@@ -27,5 +27,9 @@ pub(crate) fn agent_tool_result(result: &Value) -> Result<Value, String> {
     if content.is_empty() {
         content.push(serde_json::json!({"type":"text","text":result.to_string()}));
     }
-    Ok(serde_json::json!({"content":content,"details":{"mcpResult":result}}))
+    let mut output = serde_json::json!({"content":content,"details":{"mcpResult":result}});
+    if let Some(value) = result.get("structuredContent") {
+        output["structuredContent"] = value.clone();
+    }
+    Ok(output)
 }
