@@ -51,6 +51,10 @@ export function useTranscriptViewport(
     if (Math.abs(delta) > 0.5) node.scrollTop += delta;
   }, [transcript, following]);
 
+  const release = useCallback(() => {
+    anchor.current = null;
+  }, []);
+
   useLayoutEffect(() => {
     anchor.current = null;
   }, [revision]);
@@ -68,5 +72,5 @@ export function useTranscriptViewport(
     return () => observer.disconnect();
   }, [transcript, restore, revision, ready]);
 
-  return remember;
+  return [remember, release] as const;
 }

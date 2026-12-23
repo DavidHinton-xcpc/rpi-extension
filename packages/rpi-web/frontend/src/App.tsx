@@ -1371,6 +1371,11 @@ export default function App() {
   const [runActive, setRunActive] = useState(false);
   const [error, setError] = useState("");
   const [connectionFailed, setConnectionFailed] = useState(false);
+  const connectionFailedRef = useRef(false);
+  const setFailedConnection = useCallback((failed: boolean) => {
+    connectionFailedRef.current = failed;
+    setConnectionFailed(failed);
+  }, []);
   const [connectionError, setConnectionError] = useState("");
   const reportedConnectionErrors = useRef(new Set<string>());
   const [sidebar, setSidebar] = useState(() => window.innerWidth >= 768);
@@ -1470,9 +1475,16 @@ export default function App() {
   const earlierRequest = useRef<{
     navigation: number;
     beforeId: string;
+    controller: AbortController;
   } | null>(null);
   const autoEarlierCursor = useRef<string | null>(null);
   const failedEarlierCursor = useRef<string | null>(null);
+  const autoEarlierRetries = useRef(new Map<string, number>());
+  const retryEarlierTimer = useRef<number | null>(null);
+  const earlierGlide = useRef<{
+    navigation: number;
+    firstId: string;
+  } | null>(null);
   const continueEarlier = useRef<number | null>(null);
   const viewportFill = useRef({ navigation: -1, pages: 0 });
   const streamBinding = `${sessionId}:${connectionRevision}:${navigationRevision.current}`;
@@ -1740,7 +1752,8 @@ export default function App() {
       ),
     };
   }, [todoGroups, sessionId]);
-  const rememberTranscriptPosition = useTranscriptViewport(
+  const [rememberTranscriptPosition, releaseTranscriptAnchor] =
+    useTranscriptViewport(
     transcriptRef,
     followingRef,
     `${sessionId}:${connectionRevision}:${assistantStreamRevision}`,
@@ -4035,6 +4048,12 @@ export default function App() {
     earlierRequest.current = null;
     autoEarlierCursor.current = null;
     continueEarlier.current = null;
+    earlierGlide.current = null;
+    if (retryEarlierTimer.current !== null) {
+      window.clearTimeout(retryEarlierTimer.current);
+      retryEarlierTimer.current = null;
+    }
+    autoEarlierRetries.current.clear();
     setLoadingEarlier(false);
     setMutationPending(false);
     setDialogBusy(false);
@@ -4050,7 +4069,7 @@ export default function App() {
     setSeen(0);
     setError(initialSelectionError.current);
     initialSelectionError.current = "";
-    setConnectionFailed(false);
+    setFailedConnection(false);
     setConnectionError("");
     patchCompacting(false);
     hostClosedRef.current = false;
@@ -4115,7 +4134,7 @@ export default function App() {
       if (!isCurrent()) return;
       setStatus("error");
       setLoadingSession(false);
-      setConnectionFailed(true);
+      setFailedConnection(true);
       const identity = JSON.stringify([sessionId, message]);
       if (reportedConnectionErrors.current.has(identity)) return;
       reportedConnectionErrors.current.add(identity);
@@ -4197,6 +4216,11 @@ export default function App() {
         earlierRequest.current = null;
         continueEarlier.current = null;
         autoEarlierCursor.current = null;
+        if (retryEarlierTimer.current !== null) {
+          window.clearTimeout(retryEarlierTimer.current);
+          retryEarlierTimer.current = null;
+        }
+        autoEarlierRetries.current.clear();
         setLoadingEarlier(false);
       }
       earlierPage.current = retained;
@@ -4680,6 +4704,10 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      if (retryEarlierTimer.current !== null) {
+        window.clearTimeout(retryEarlierTimer.current);
+        retryEarlierTimer.current = null;
+      }
       requests.abort();
       previewRequest.abort();
       if (liveConnection.current?.requests === requests)
@@ -5703,6 +5731,7 @@ export default function App() {
       source: "transcript" | "timeline" = "transcript",
     ) => {
       const navigation = navigationRevision.current;
+      const cursor = `${navigation}:${sessionId}:${firstId}`;
       if (
         !sessionId ||
         !firstId ||
@@ -5710,32 +5739,41 @@ export default function App() {
         historical.active ||
         loadingSession ||
         mutationPending ||
-        earlierRequest.current?.navigation === navigation ||
+        earlierRequest.current ||
         (!desktopAttached && !supported.has("get_messages"))
       )
         return;
-      const request = { navigation, beforeId: firstId };
+      const controller = new AbortController();
+      const request = { navigation, beforeId: firstId, controller };
       earlierRequest.current = request;
       continueEarlier.current = null;
-      // A failed/no-progress cursor is retried only after leaving the top or by button.
-      const cursor = `${navigation}:${sessionId}:${firstId}`;
+      if (retryEarlierTimer.current !== null) {
+        window.clearTimeout(retryEarlierTimer.current);
+        retryEarlierTimer.current = null;
+      }
+      // A no-progress cursor is still suppressed until the reader leaves the top.
       autoEarlierCursor.current = cursor;
+      failedEarlierCursor.current = null;
       setLoadingEarlier(true);
+      // Abort stalled reads so the progress ring never spins forever on a hung host.
+      let timedOut = false;
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 20_000);
       try {
         const query = {
           beforeId: historical.nextBeforeId || firstId,
           limit: 48,
         };
+        const signal = controller.signal;
         const page = desktopAttached
-          ? await api.messageWindow(
-              sessionId,
-              { ...query, leafId },
-              sessionReadsAbort.current?.signal,
-            )
-          : await api.messages(sessionId, query);
+          ? await api.messageWindow(sessionId, { ...query, leafId }, signal)
+          : await api.messages(sessionId, query, signal);
         if (
           navigation !== navigationRevision.current ||
-          earlierRequest.current !== request
+          earlierRequest.current !== request ||
+          signal.aborted
         )
           return;
         if (failedEarlierCursor.current === cursor)
@@ -5748,6 +5786,8 @@ export default function App() {
           nextId !== request.beforeId,
         );
         // Capture at response time: the reader may have moved while the request ran.
+        const nodeAtResponse = transcriptRef.current;
+        const atTop = nodeAtResponse ? nodeAtResponse.scrollTop <= 160 : true;
         rememberTranscriptPosition();
         earlierPage.current = {
           messages: [...page.messages, ...(earlierPage.current?.messages ?? [])],
@@ -5764,17 +5804,51 @@ export default function App() {
           // An anchor restoration after a rail page must not start the
           // transcript's automatic continuation on the newly advanced cursor.
           autoEarlierCursor.current = `${navigation}:${sessionId}:${nextId}`;
+        } else if (atTop && !followingRef.current && older.length > 0) {
+          // Cold loading at the top glides the reader into the newly loaded
+          // history once it lands. Never pull a tail-following / viewport-filling
+          // layout away from the bottom, or override someone who scrolled down.
+          earlierGlide.current = { navigation, firstId: nextId };
         }
         if (automatic && more) continueEarlier.current = navigation;
       } catch (cause) {
         if (
           navigation !== navigationRevision.current ||
-          earlierRequest.current !== request
+          earlierRequest.current !== request ||
+          (controller.signal.aborted && !timedOut)
         )
           return;
         failedEarlierCursor.current = cursor;
-        setError(errorText(cause));
+        if (!automatic) setError(errorText(cause));
+        const attempts = (autoEarlierRetries.current.get(cursor) ?? 0) + 1;
+        autoEarlierRetries.current.set(cursor, attempts);
+        // Bound consecutive backoff retries per cursor (about 12s total).
+        // Scrolling away, tapping again, or a new cursor resets the budget.
+        const status = cause instanceof ApiError ? cause.status : 0;
+        const retryable = status === 0 || status === 408 || status >= 500;
+        if (
+          source === "transcript" &&
+          retryable &&
+          attempts <= 5 &&
+          navigation === navigationRevision.current &&
+          !connectionFailedRef.current
+        ) {
+          retryEarlierTimer.current = window.setTimeout(() => {
+            retryEarlierTimer.current = null;
+            if (
+              navigation !== navigationRevision.current ||
+              earlierRequest.current !== null ||
+              connectionFailedRef.current
+            )
+              return;
+            const node = transcriptRef.current;
+            if (!node || node.scrollTop > 160 || followingRef.current) return;
+            autoEarlierCursor.current = null;
+            void loadEarlier(true);
+          }, 400 * 2 ** (attempts - 1));
+        }
       } finally {
+        window.clearTimeout(timeout);
         if (earlierRequest.current === request) {
           earlierRequest.current = null;
           setLoadingEarlier(false);
@@ -5795,6 +5869,34 @@ export default function App() {
       rememberTranscriptPosition,
     ],
   );
+
+  useLayoutEffect(() => {
+    const glide = earlierGlide.current;
+    if (!glide || loadingEarlier) return;
+    earlierGlide.current = null;
+    if (glide.navigation !== navigationRevision.current) return;
+    if (firstId !== glide.firstId) return;
+    const frame = requestAnimationFrame(() => {
+      const current = transcriptRef.current;
+      if (!current) return;
+      // Release the reading anchor first so ResizeObserver does not pull the
+      // viewport back to the pre-page offset on the next layout pass.
+      releaseTranscriptAnchor();
+      followingRef.current = false;
+      setFollowing(false);
+      current.scrollTop = 0;
+      // A programmatic glide to the top is not a wheel gesture; allow the next
+      // manual gesture to trigger the following cold page.
+      autoEarlierCursor.current = null;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    firstId,
+    loadingEarlier,
+    rows,
+    releaseTranscriptAnchor,
+    sessionId,
+  ]);
 
   useEffect(() => {
     if (loadingEarlier || continueEarlier.current === null) return;
@@ -7880,6 +7982,11 @@ export default function App() {
                   rememberTranscriptPosition();
                   if (node.scrollTop > 160) {
                     autoEarlierCursor.current = null;
+                    autoEarlierRetries.current.clear();
+                    if (retryEarlierTimer.current !== null) {
+                      window.clearTimeout(retryEarlierTimer.current);
+                      retryEarlierTimer.current = null;
+                    }
                   } else if (
                     !nearBottom &&
                     !loadingSession &&
@@ -7914,15 +8021,28 @@ export default function App() {
                     <div className="load-earlier" aria-busy={loadingEarlier}>
                       <button
                         type="button"
-                        title={t("scrollForEarlier")}
-                        onClick={() => void loadEarlier()}
+                        aria-label={t("loadEarlier")}
+                        title={
+                          loadingEarlier
+                            ? t("loadingEarlierMessages")
+                            : t("scrollForEarlier")
+                        }
+                        onClick={() => {
+                          autoEarlierCursor.current = null;
+                          autoEarlierRetries.current.clear();
+                          void loadEarlier();
+                        }}
                         disabled={loadingEarlier}
                       >
                         <Loader2
                           size={13}
                           className={loadingEarlier ? "spin" : undefined}
                         />
-                        {t("loadEarlier")}
+                        <span aria-hidden={loadingEarlier || undefined}>
+                          {loadingEarlier
+                            ? t("loadingEarlierMessages")
+                            : t("loadEarlier")}
+                        </span>
                       </button>
                       {loadingEarlier && (
                         <span className="sr-only" role="status">

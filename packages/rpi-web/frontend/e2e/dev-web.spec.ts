@@ -11761,7 +11761,7 @@ test("upward paging: held scrolling deduplicates requests and prepending preserv
   }
 });
 
-test("upward paging: a failed automatic cursor stays quiet until leaving and reentering the top", async ({
+test("upward paging: transient automatic failure retries at the top without a tap", async ({
   page,
 }) => {
   await mockUpwardPaging(page);
@@ -11771,6 +11771,50 @@ test("upward paging: a failed automatic cursor stays quiet until leaving and ree
     if (body.type !== "get_messages" || !body.beforeId) return route.fallback();
     cursors.push(body.beforeId);
     if (cursors.length === 1)
+      return route.fulfill({
+        status: 503,
+        json: { error: "Temporary earlier history failure" },
+      });
+    return route.fulfill({
+      json: response(
+        {
+          messages: [
+            {
+              role: "user",
+              entryId: "scroll-retried",
+              content: "Retried earlier history\nMore text\nMore text\nMore text",
+            },
+          ],
+          firstId: "scroll-retried",
+          hasMore: false,
+        },
+        "get_messages",
+      ),
+    });
+  });
+  await page.goto("/");
+  await expect(page.locator(".message.user")).toHaveCount(20);
+  await scrollPagingTo(page, 120);
+  await expect.poll(() => cursors.length).toBe(1);
+  // Stay at the top: backoff retries without leaving the top or tapping.
+  await scrollPagingTo(page, 80);
+  await expect(
+    page.locator(".message.user").first(),
+  ).toContainText("Retried earlier history", { timeout: 10_000 });
+  expect(cursors).toEqual(["scroll-current-0", "scroll-current-0"]);
+});
+
+test("upward paging: leaving the top cancels pending retries and re-entering resumes", async ({
+  page,
+}) => {
+  await mockUpwardPaging(page);
+  const cursors: string[] = [];
+  let healthy = false;
+  await page.route(`**/api/v1/sessions/${sessionId}/commands`, (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type !== "get_messages" || !body.beforeId) return route.fallback();
+    cursors.push(body.beforeId);
+    if (!healthy)
       return route.fulfill({
         status: 503,
         json: { error: "Temporary earlier history failure" },
@@ -11796,16 +11840,17 @@ test("upward paging: a failed automatic cursor stays quiet until leaving and ree
   await expect(page.locator(".message.user")).toHaveCount(20);
   await scrollPagingTo(page, 120);
   await expect.poll(() => cursors.length).toBe(1);
-  const fallback = page.getByRole("button", { name: "Load earlier messages" });
-  await expect(fallback).toBeEnabled();
-  for (const top of [100, 60, 0, 120, 40]) await scrollPagingTo(page, top);
-  await page.waitForTimeout(350);
+  // Scroll away before the first backoff fires (400ms): timer is cancelled.
+  await scrollPagingTo(page, 450);
+  await page.waitForTimeout(900);
   expect(cursors).toEqual(["scroll-current-0"]);
-  await scrollPagingTo(page, 400);
+
+  // Returning to the top starts loading again and succeeds.
+  healthy = true;
   await scrollPagingTo(page, 120);
   await expect(
-    page.getByText("Retried earlier history", { exact: true }),
-  ).toBeVisible();
+    page.locator(".message.user").first(),
+  ).toContainText("Retried earlier history");
   expect(cursors).toEqual(["scroll-current-0", "scroll-current-0"]);
 });
 
