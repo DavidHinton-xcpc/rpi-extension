@@ -7,6 +7,14 @@
 - *(web)* show the bulk action spinner on the button being run instead of leaving it on the delete button during multi-select
 - *(web)* keep a selected checkbox's checked surface while hovered so the last clicked row matches the earlier selected rows
 
+## [0.2.9-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.8-preview...rpi-web-v0.2.9-preview) - 2026-12-23
+
+### Fixed
+
+- *(web)* save the exact Unicode filename on iOS and iPadOS by fetching downloads as blobs before handing them to Safari, while other clients keep the direct attachment URL ([#602](https://github.com/pi-rust/rpi-extension/pull/602))
+- *(web)* scope touch press suppression to the tapped control so overlays keep their paint ([#601](https://github.com/pi-rust/rpi-extension/pull/601))
+- *(extcore)* report the first backend stop reason ([#599](https://github.com/pi-rust/rpi-extension/pull/599))
+
 ## [Unreleased]
 
 ## [0.2.7](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.0...rpi-web-v0.2.7) - 2026-12-22
