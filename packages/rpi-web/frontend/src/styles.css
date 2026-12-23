@@ -1331,6 +1331,15 @@ code {
 .message:focus-within .message-copy {
   opacity: 1;
 }
+@media (hover: hover) {
+  .message:focus-within .message-copy {
+    opacity: 0;
+  }
+  .message:has(:focus-visible) .message-copy,
+  .message:hover .message-copy {
+    opacity: 1;
+  }
+}
 @media (hover: none) {
   .message.user .message-copy {
     opacity: 1;

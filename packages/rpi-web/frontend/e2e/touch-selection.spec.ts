@@ -1,6 +1,7 @@
-/* Regression coverage for touch text selection: taps on rows and tool cards
-   must not paint the browser's blue selection block, while deliberate text
-   selection inside messages and command output still works. */
+/* Regression coverage for touch text selection and tap feedback: taps on rows
+   and tool cards must not paint a blue selection block or leave a latched
+   hover/press highlight, while deliberate text selection inside messages and
+   command output still works. */
 import { devices, expect, test, type Page } from "@playwright/test";
 
 const sessionId = "session-1";
@@ -221,6 +222,127 @@ test("mobile taps leave no focus highlight on rows", async ({ page }) => {
   await page.keyboard.press("Tab");
   expect(await focusedControl(page)).not.toBeNull();
   expect(await focusVisibleCount(page)).toBe(1);
+});
+
+test("mobile taps clear latched hover and active press highlights within 0.5s", async ({
+  browser,
+  browserName,
+  baseURL,
+}) => {
+  test.skip(
+    browserName !== "chromium",
+    "Native touch and forced pseudo-states use Chromium CDP",
+  );
+  const context = await browser.newContext({
+    baseURL,
+    ...devices["Pixel 5"],
+  });
+  const page = await context.newPage();
+  await mockHost(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-language", "en");
+  });
+  const cdp = await context.newCDPSession(page);
+  try {
+    await page.goto(`/?session=${sessionId}`);
+    await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+    const projectRow = page.locator(".project-group-header").first();
+    const projectName = page.locator(".project-name").first();
+    const summary = page.locator(".tool-card > summary").first();
+    const baseline = await projectRow.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    );
+
+    // Expand, then collapse; force :hover/:active to simulate the Android
+    // WebView/WebKit latched pseudo-states that leave the grey residue.
+    await projectName.tap();
+    await cdp.send("DOM.enable");
+    await cdp.send("CSS.enable");
+    const doc = await cdp.send("DOM.getDocument", { depth: -1 });
+    const rowNode = await cdp.send("DOM.querySelector", {
+      nodeId: doc.root.nodeId,
+      selector: ".project-group-header",
+    });
+    await cdp.send("CSS.forcePseudoState", {
+      nodeId: rowNode.nodeId,
+      forcedPseudoClasses: ["hover", "active"],
+    });
+    expect(await projectRow.evaluate((el) => el.matches(":hover"))).toBe(true);
+    await projectName.tap();
+    await expect(projectRow).toHaveCSS("background-color", baseline);
+    await expect(projectName).not.toHaveCSS("opacity", "0.78");
+    await expect.poll(() => focusedControl(page)).toBeNull();
+    await expect.poll(() => focusVisibleCount(page)).toBe(0);
+    await cdp.send("CSS.forcePseudoState", {
+      nodeId: rowNode.nodeId,
+      forcedPseudoClasses: [],
+    });
+
+    await page.getByRole("button", { name: "Close sidebar" }).tap();
+    await summary.tap();
+    const summaryNode = await cdp.send("DOM.querySelector", {
+      nodeId: doc.root.nodeId,
+      selector: ".tool-card > summary",
+    });
+    await cdp.send("CSS.forcePseudoState", {
+      nodeId: summaryNode.nodeId,
+      forcedPseudoClasses: ["hover", "active"],
+    });
+    const summaryBaseline = await summary.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    );
+    await cdp.send("CSS.forcePseudoState", {
+      nodeId: summaryNode.nodeId,
+      forcedPseudoClasses: [],
+    });
+    await summary.tap();
+    await expect(summary).toHaveCSS("background-color", summaryBaseline);
+    await expect.poll(() => focusedControl(page)).toBeNull();
+    await expect.poll(() => focusVisibleCount(page)).toBe(0);
+  } finally {
+    await cdp.detach();
+    await context.close();
+  }
+});
+
+test("mouse hover on a focused message copy button stays visible", async ({
+  page,
+}) => {
+  await page.goto(`/?session=${sessionId}`);
+  await page.evaluate(() => {
+    const message = document.createElement("div");
+    message.className = "message";
+    message.id = "probe-message";
+    const button = document.createElement("button");
+    button.className = "message-copy";
+    button.textContent = "copy";
+    message.appendChild(button);
+    document.body.appendChild(message);
+  });
+  const copy = page.locator("#probe-message .message-copy");
+  await copy.click();
+  await copy.hover();
+  await expect(copy).toHaveCSS("opacity", "1");
+});
+
+test("mouse hover on a focused project header keeps its menu trigger visible", async ({
+  page,
+}) => {
+  await page.goto(`/?session=${sessionId}`);
+  await page.evaluate(() => {
+    const header = document.createElement("div");
+    header.className = "project-group-header";
+    header.id = "probe-header";
+    const trigger = document.createElement("button");
+    trigger.className = "project-menu-trigger";
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.textContent = "menu";
+    header.appendChild(trigger);
+    document.body.appendChild(header);
+  });
+  const trigger = page.locator("#probe-header .project-menu-trigger");
+  await trigger.click();
+  await expect(trigger).toHaveCSS("opacity", "1");
 });
 
 test("a restored draft turns the send button ready as soon as it is enabled", async ({

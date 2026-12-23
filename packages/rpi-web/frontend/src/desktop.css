@@ -397,6 +397,16 @@
 .project-menu-trigger[aria-expanded="true"] {
   opacity: 1;
 }
+@media (hover: hover) {
+  .project-group-header:focus-within .project-new-session,
+  .project-group-header:focus-within .project-menu-trigger {
+    opacity: 0;
+  }
+  .project-group-header:has(:focus-visible) .project-new-session,
+  .project-group-header:has(:focus-visible) .project-menu-trigger {
+    opacity: 1;
+  }
+}
 .project-session {
   position: relative;
   display: flex;

@@ -70,9 +70,11 @@
   color: var(--muted);
   cursor: pointer;
 }
-.slim-install-dismiss:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .slim-install-dismiss:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .slim-install-hint {
   flex-basis: 100%;
