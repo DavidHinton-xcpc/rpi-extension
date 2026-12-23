@@ -709,6 +709,8 @@ impl McpServer {
                 Err(error @ broadcast::error::RecvError::Lagged(_)) => {
                     // Acceptance or settlement may be missing. Retire the host
                     // through core while this operation still owns the run lease.
+                    self.session
+                        .record_stop_reason("MCP native event stream lagged");
                     self.session.terminate().await;
                     return Err(format!(
                         "native event stream failed: {error}; backend stopped"
@@ -1703,7 +1705,10 @@ mod tests {
                 .await
                 .err()
                 .unwrap();
-            assert!(error.contains("backend stopped"), "{error}");
+            assert_eq!(
+                error,
+                "rpi backend stopped (MCP native event stream lagged); restart the connection to restore saved history"
+            );
 
             let _ = stop.send(true);
             timeout(Duration::from_secs(5), serving)

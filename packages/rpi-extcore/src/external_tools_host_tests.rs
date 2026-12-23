@@ -300,6 +300,8 @@ async fn external_cancelled_queued_response_is_not_written() {
     control.cancel();
     drop(commands);
     let mut bytes = Vec::new();
-    write_commands(&mut bytes, outbound, pending).await.unwrap();
+    write_commands(&mut bytes, outbound, pending, &OnceLock::new())
+        .await
+        .unwrap();
     assert!(bytes.is_empty());
 }

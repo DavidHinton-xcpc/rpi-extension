@@ -12,6 +12,7 @@ pub(crate) use resources::{ExitConfirmation, ResourceFence};
 use std::{
     collections::{HashMap, VecDeque},
     ffi::{OsStr, OsString},
+    io,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -115,7 +116,7 @@ impl BridgeCommands {
             response["success"] == true && response["data"]["accepted"].is_boolean()
         });
         if !valid && control.check().is_ok() {
-            runtime.fail_closed();
+            runtime.fail_closed("external tool response was not acknowledged");
         }
     }
 }
@@ -130,7 +131,7 @@ pub(crate) struct FileIOCommands {
 impl FileIOCommands {
     pub fn fail_closed(&self) {
         if let Some(runtime) = self.runtime.upgrade() {
-            runtime.fail_closed();
+            runtime.fail_closed("file I/O response failed");
         }
     }
     pub async fn respond(&self, value: Value, cancel: crate::file_io::FileIOCancellation) {
@@ -147,7 +148,7 @@ impl FileIOCommands {
         if !cancel.is_cancelled()
             && !result.is_ok_and(|r| r["success"] == true && r["data"]["accepted"].is_boolean())
         {
-            runtime.fail_closed();
+            runtime.fail_closed("file I/O response was not acknowledged");
         }
     }
 }
@@ -287,7 +288,13 @@ async fn write_commands(
     mut stdin: impl AsyncWrite + Unpin,
     mut outbound: mpsc::Receiver<Outbound>,
     pending: Pending,
-) -> Result<(), String> {
+    stop_reason: &OnceLock<String>,
+) -> Result<(), (&'static str, io::Error)> {
+    let record_error = |action, error| {
+        // Closing the queue wakes responders that could report a secondary failure.
+        let _ = stop_reason.set(io_stop_reason(action, &error));
+        (action, error)
+    };
     while let Some(outbound) = outbound.recv().await {
         if outbound
             .pending_id
@@ -308,13 +315,23 @@ async fn write_commands(
         stdin
             .write_all(&line)
             .await
-            .map_err(|error| format!("failed to write rpi command: {error}"))?;
+            .map_err(|error| record_error("failed to write rpi command", error))?;
         stdin
             .flush()
             .await
-            .map_err(|error| format!("failed to flush rpi command: {error}"))?;
+            .map_err(|error| record_error("failed to flush rpi command", error))?;
     }
     Ok(())
+}
+
+fn io_stop_reason(reason: &str, error: &io::Error) -> String {
+    // Custom I/O errors may contain paths or other input. Keep only the OS
+    // error or the standard error kind in the stop diagnostic.
+    let error = error.raw_os_error().map_or_else(
+        || io::Error::from(error.kind()),
+        io::Error::from_raw_os_error,
+    );
+    format!("{reason}: {error}")
 }
 
 #[derive(Debug, Clone)]
@@ -683,6 +700,7 @@ struct HostRuntime {
     seq: Arc<AtomicU64>,
     timings: StdMutex<Option<crate::timing::ToolTimings>>,
     closed: Mutex<bool>,
+    stop_reason: Arc<OnceLock<String>>,
     closed_signal: tokio::sync::watch::Sender<bool>,
     external_bridge: StdMutex<std::sync::Weak<crate::external_tools::Bridge>>,
     file_io_bridge: StdMutex<std::sync::Weak<crate::file_io::FileIOService>>,
@@ -731,7 +749,17 @@ impl HostRuntime {
         Ok(())
     }
 
-    fn fail_closed(self: &Arc<Self>) {
+    fn record_stop_reason(&self, reason: impl Into<String>) {
+        // Retain the initiating failure, not a subsequent cleanup error.
+        let _ = self.stop_reason.set(reason.into());
+    }
+
+    fn fail_closed(self: &Arc<Self>, reason: impl Into<String>) {
+        self.record_stop_reason(reason);
+        self.close_after_failure();
+    }
+
+    fn close_after_failure(self: &Arc<Self>) {
         self.closed_signal.send_replace(true);
         if let Some(service) = self.file_io() {
             service.close();
@@ -809,7 +837,8 @@ struct ExternalConfigurationGuard {
 impl Drop for ExternalConfigurationGuard {
     fn drop(&mut self) {
         if self.armed {
-            self.runtime.fail_closed();
+            self.runtime
+                .fail_closed("external tool configuration was interrupted");
         }
     }
 }
@@ -1628,6 +1657,7 @@ impl HostSession {
             seq: seq.clone(),
             timings: StdMutex::new(Some(timings)),
             closed: Mutex::new(false),
+            stop_reason: Arc::new(OnceLock::new()),
             closed_signal: tokio::sync::watch::channel(false).0,
             external_bridge: StdMutex::new(std::sync::Weak::new()),
             file_io_bridge: StdMutex::new(std::sync::Weak::new()),
@@ -1662,10 +1692,13 @@ impl HostSession {
         });
 
         let pending_writer = pending.clone();
+        let writer_stop_reason = runtime.stop_reason.clone();
         let (writer_failed, mut writer_failure) = oneshot::channel();
         let writer = tokio::spawn(async move {
-            if let Err(error) = write_commands(stdin, outbound, pending_writer).await {
-                let _ = writer_failed.send(error);
+            if let Err((action, error)) =
+                write_commands(stdin, outbound, pending_writer, &writer_stop_reason).await
+            {
+                let _ = writer_failed.send(format!("{action}: {error}"));
             }
         });
 
@@ -1707,11 +1740,22 @@ impl HostSession {
                         Ok(Some(line)) => line,
                         Ok(None) => {
                             if let Some(eof) = &socket_eof {
+                                runtime.record_stop_reason("native socket reached EOF");
                                 eof.store(true, Ordering::Release);
+                            } else {
+                                runtime.record_stop_reason("native stdout reached EOF");
                             }
                             break;
                         }
-                        Err(_) => break,
+                        Err(error) => {
+                            let reason = if socket_eof.is_some() {
+                                "native socket read failed"
+                            } else {
+                                "native stdout read failed"
+                            };
+                            runtime.record_stop_reason(io_stop_reason(reason, &error));
+                            break;
+                        }
                     }
                 };
                 let draining = writer_done || *closed.borrow();
@@ -1732,15 +1776,22 @@ impl HostSession {
                     .await;
                     continue;
                 };
-                if !draining
-                    && (runtime.route_external(&value).is_err()
-                        || runtime.route_file_io(&value).is_err())
-                {
-                    if socket_eof.is_none() {
-                        break;
+                if !draining {
+                    let route_error = if runtime.route_external(&value).is_err() {
+                        Some("native external tool request could not be routed")
+                    } else if runtime.route_file_io(&value).is_err() {
+                        Some("native file I/O request could not be routed")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = route_error {
+                        if socket_eof.is_none() {
+                            runtime.record_stop_reason(reason);
+                            break;
+                        }
+                        runtime.fail_closed(reason);
+                        continue;
                     }
-                    runtime.fail_closed();
-                    continue;
                 }
                 let execution_projection = runtime
                     .execution
@@ -1865,6 +1916,20 @@ impl HostSession {
         Ok(session)
     }
 
+    fn backend_stopped_error(&self) -> String {
+        match self.runtime.stop_reason.get() {
+            Some(reason) => format!(
+                "rpi backend stopped ({reason}); restart the connection to restore saved history"
+            ),
+            None => "rpi backend stopped; restart the connection to restore saved history".into(),
+        }
+    }
+
+    /// Record an observed backend failure before starting adapter cleanup.
+    pub fn record_stop_reason(&self, reason: &'static str) {
+        self.runtime.record_stop_reason(reason);
+    }
+
     async fn ensure_running(&self) -> Result<(), String> {
         if self.retired.load(Ordering::Acquire) {
             return Err(
@@ -1874,7 +1939,7 @@ impl HostSession {
         if *self.runtime.closed_signal.borrow()
             || self.runtime.state.read().await.status == "closed"
         {
-            Err("rpi backend stopped; restart the connection to restore saved history".into())
+            Err(self.backend_stopped_error())
         } else {
             Ok(())
         }
@@ -2136,6 +2201,7 @@ impl HostSession {
                 seq: Arc::new(AtomicU64::new(0)),
                 timings: StdMutex::new(None),
                 closed: Mutex::new(false),
+                stop_reason: Arc::new(OnceLock::new()),
                 closed_signal: tokio::sync::watch::channel(false).0,
                 external_bridge: StdMutex::new(std::sync::Weak::new()),
                 file_io_bridge: StdMutex::new(std::sync::Weak::new()),
@@ -2143,11 +2209,16 @@ impl HostSession {
         });
         let runtime = session.runtime.clone();
         let writer = tokio::spawn(async move {
-            if write_commands(stdin, outbound, runtime.pending.clone())
-                .await
-                .is_err()
+            if write_commands(
+                stdin,
+                outbound,
+                runtime.pending.clone(),
+                &runtime.stop_reason,
+            )
+            .await
+            .is_err()
             {
-                runtime.fail_closed();
+                runtime.close_after_failure();
             }
         });
         *session.writer_abort.lock().expect("writer abort") = Some(writer.abort_handle());
@@ -2874,7 +2945,9 @@ impl TestEvents {
         if self.0.runtime.route_external(&value).is_err()
             || self.0.runtime.route_file_io(&value).is_err()
         {
-            self.0.runtime.fail_closed();
+            self.0
+                .runtime
+                .fail_closed("native request could not be routed");
             return (Err(broadcast::error::SendError(value)), None);
         }
         let execution = self
@@ -3616,6 +3689,250 @@ mod tests {
         assert_eq!(state.read().await.status, "ready");
     }
 
+    async fn reader_test_session(
+        root: &std::path::Path,
+        reader: impl AsyncBufRead + Unpin + Send + 'static,
+        writer: impl AsyncWrite + Unpin + Send + 'static,
+    ) -> Arc<HostSession> {
+        let options = SessionOptions {
+            executable: PathBuf::new(),
+            project: root.to_owned(),
+            session_id: "test".into(),
+            session_dir: None,
+            saved_session: None,
+            fork_source: None,
+            timings_dir: root.to_owned(),
+            model: None,
+            provider: None,
+            permission_gate: false,
+            bypass: false,
+            resources: None,
+        };
+        HostSession::start_rpc(options, json!({"type":"ready"}), reader, writer, None, None)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn requested_shutdown_without_observed_failure_keeps_generic_message() {
+        let (session, _) = HostSession::test_connection(tokio::io::sink(), 16);
+        session.shutdown().await;
+        assert_eq!(
+            session.ensure_running().await.unwrap_err(),
+            "rpi backend stopped; restart the connection to restore saved history"
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_shutdown_does_not_hide_a_write_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let (stdout, _native_stdout) = tokio::io::duplex(16);
+        let (stdin, mut native_stdin) = tokio::io::duplex(1);
+        let session = reader_test_session(root.path(), BufReader::new(stdout), stdin).await;
+        session.notify(json!({"type":"get_state"})).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), native_stdin.read_u8())
+            .await
+            .unwrap()
+            .unwrap();
+        let capacity = session.commands.capacity();
+        let mut shutdown = std::pin::pin!(session.shutdown());
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(shutdown.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        // The first write is still pending and the stop is queued behind it.
+        assert_eq!(session.commands.capacity(), capacity - 1);
+        drop(native_stdin);
+        tokio::time::timeout(Duration::from_secs(2), shutdown)
+            .await
+            .unwrap();
+        let error = session.ensure_running().await.unwrap_err();
+        assert!(
+            error.starts_with("rpi backend stopped (failed to write rpi command:"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reader_records_eof_and_read_failure_before_closing() {
+        let root = tempfile::tempdir().unwrap();
+        for (input, expected) in [
+            (&b""[..], "native stdout reached EOF"),
+            (&b"\xff\n"[..], "native stdout read failed:"),
+        ] {
+            let session = reader_test_session(root.path(), input, tokio::io::sink()).await;
+            let mut closed = session.runtime.closed_signal.subscribe();
+            tokio::time::timeout(Duration::from_secs(2), closed.wait_for(|closed| *closed))
+                .await
+                .unwrap()
+                .unwrap();
+            // Cleanup must not replace the reader's reason.
+            session.terminate().await;
+            let error = session.ensure_running().await.unwrap_err();
+            assert!(
+                error.starts_with(&format!("rpi backend stopped ({expected}")),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn writer_error_precedes_waking_queued_file_response() {
+        writer_error_precedes_waking_queued_response(false).await;
+    }
+
+    #[tokio::test]
+    async fn writer_error_precedes_waking_queued_external_tool_response() {
+        writer_error_precedes_waking_queued_response(true).await;
+    }
+
+    async fn writer_error_precedes_waking_queued_response(external: bool) {
+        use std::future::Future;
+        use std::task::{Context, Wake, Waker};
+
+        #[derive(Default)]
+        struct RunOnWake(StdMutex<Option<Box<dyn FnOnce() + Send>>>);
+        impl Wake for RunOnWake {
+            fn wake(self: Arc<Self>) {
+                let run = self.0.lock().unwrap().take();
+                if let Some(run) = run {
+                    run();
+                }
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        for native in [false, true] {
+            let (stdin, mut native_stdin) = tokio::io::duplex(1);
+            let (stdout, _native_stdout) = tokio::io::duplex(16);
+            let session = if native {
+                reader_test_session(root.path(), BufReader::new(stdout), stdin).await
+            } else {
+                HostSession::test_connection(stdin, 16).0
+            };
+            let command = || Outbound {
+                value: json!({"type":"get_state"}),
+                pending_id: None,
+                control: None,
+            };
+            session.commands.try_send(command()).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), native_stdin.read_u8())
+                .await
+                .unwrap()
+                .unwrap();
+            // The first frame cannot finish writing into the one-byte pipe.
+            for _ in 0..session.commands.capacity() {
+                session.commands.try_send(command()).unwrap();
+            }
+            assert_eq!(session.commands.capacity(), 0);
+
+            let commands = session.commands.clone();
+            let pending = session.runtime.pending.clone();
+            let runtime = Arc::downgrade(&session.runtime);
+            let mut response = Box::pin(async move {
+                if external {
+                    BridgeCommands {
+                        commands,
+                        pending,
+                        runtime,
+                    }
+                    .respond(json!({"type":"external_tool_response"}), Default::default())
+                    .await;
+                } else {
+                    FileIOCommands {
+                        commands,
+                        pending,
+                        runtime,
+                    }
+                    .respond(json!({"type":"file_io_response"}), Default::default())
+                    .await;
+                }
+            });
+            let on_wake = Arc::new(RunOnWake::default());
+            let waker = Waker::from(on_wake.clone());
+            assert!(response
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            assert_eq!(session.runtime.pending.lock().unwrap().len(), 1);
+            let (done, notified) = oneshot::channel();
+            // Run the waiting responder at the wake that closes the queue,
+            // before the failing writer can execute its next statement.
+            *on_wake.0.lock().unwrap() = Some(Box::new(move || {
+                let finished = response
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_ready();
+                let _ = done.send(finished);
+            }));
+            drop(native_stdin);
+            assert!(tokio::time::timeout(Duration::from_secs(2), notified)
+                .await
+                .unwrap()
+                .unwrap());
+            let mut closed = session.runtime.closed_signal.subscribe();
+            tokio::time::timeout(Duration::from_secs(2), closed.wait_for(|closed| *closed))
+                .await
+                .unwrap()
+                .unwrap();
+            let error = session.ensure_running().await.unwrap_err();
+            assert!(
+                error.starts_with("rpi backend stopped (failed to write rpi command:"),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unacknowledged_responses_keep_the_first_stop_reason_through_cleanup() {
+        for kind in ["external tool", "file I/O"] {
+            let (stdin, peer) = tokio::io::duplex(1024);
+            let (session, events) = HostSession::test_connection(stdin, 16);
+            let respond = async {
+                let commands = session.commands.clone();
+                let pending = session.runtime.pending.clone();
+                let runtime = Arc::downgrade(&session.runtime);
+                if kind == "external tool" {
+                    BridgeCommands {
+                        commands,
+                        pending,
+                        runtime,
+                    }
+                    .respond(json!({"type":"external_tool_response"}), Default::default())
+                    .await;
+                } else {
+                    FileIOCommands {
+                        commands,
+                        pending,
+                        runtime,
+                    }
+                    .respond(json!({"type":"file_io_response"}), Default::default())
+                    .await;
+                }
+            };
+            let reject = async {
+                let mut lines = BufReader::new(peer).lines();
+                let line = lines.next_line().await.unwrap().unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                events
+                    .send(json!({"type":"response","id":request["id"],"success":false}))
+                    .unwrap();
+                // Keep the pipe open until the response has been handled.
+                lines
+            };
+            let (_, _peer) = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::join!(respond, reject)
+            })
+            .await
+            .unwrap();
+            tokio::join!(session.terminate(), session.shutdown());
+            assert_eq!(session.ensure_running().await.unwrap_err(), format!(
+                "rpi backend stopped ({kind} response was not acknowledged); restart the connection to restore saved history"
+            ));
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn broken_stdin_closes_the_host_and_fails_requests_without_waiting_for_stdout() {
@@ -3638,6 +3955,11 @@ mod tests {
         let snapshot = session.snapshot().await;
         assert_eq!(snapshot.status, "closed");
         assert!(snapshot.last_error.unwrap().contains("failed to write"));
+        let stopped = session.ensure_running().await.unwrap_err();
+        assert!(
+            stopped.starts_with("rpi backend stopped (failed to write rpi command:"),
+            "{stopped}"
+        );
         let history = session.history(None).await;
         assert_eq!(
             history.iter().map(|event| event.seq).collect::<Vec<_>>(),
@@ -3801,7 +4123,8 @@ mod tests {
             .unwrap();
         drop(commands);
         let mut bytes = Vec::new();
-        write_commands(&mut bytes, outbound, pending.clone())
+        let stop_reason = OnceLock::new();
+        write_commands(&mut bytes, outbound, pending.clone(), &stop_reason)
             .await
             .unwrap();
         assert_eq!(String::from_utf8(bytes).unwrap(), "{\"type\":\"stop\"}\n");
@@ -3816,10 +4139,11 @@ mod tests {
             .unwrap();
         let (writer, reader) = tokio::io::duplex(64);
         drop(reader);
-        assert!(write_commands(writer, outbound, pending)
+        let (action, error) = write_commands(writer, outbound, pending, &stop_reason)
             .await
-            .unwrap_err()
-            .contains("failed to write"));
+            .unwrap_err();
+        assert_eq!(action, "failed to write rpi command");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[tokio::test]

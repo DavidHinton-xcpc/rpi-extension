@@ -779,6 +779,7 @@ async fn wait_prompt_handle(
         .await
         .is_err()
     {
+        session.record_stop_reason("ACP prompt cancellation grace expired");
         session.kill().await;
         if tokio::time::timeout(OUTPUT_DRAIN_GRACE, &mut handle)
             .await
