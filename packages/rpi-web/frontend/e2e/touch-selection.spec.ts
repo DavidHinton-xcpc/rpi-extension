@@ -377,3 +377,87 @@ test("a restored draft turns the send button ready as soon as it is enabled", as
   await send.tap();
   await expect(composer).toHaveValue("");
 });
+
+test("touch tap residue suppression does not repaint unrelated overlay layers", async ({
+  browserName,
+  page,
+}) => {
+  test.skip(
+    browserName !== "chromium",
+    "Native touch and forced pseudo-states use Chromium CDP",
+  );
+  await mockHost(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-language", "en");
+  });
+  await page.goto(`/?session=${sessionId}`);
+  // Keep the sidebar mounted (mobile CSS hides it rather than unmounting on
+  // close) so its translucent surface is exercised by the same touch input.
+  await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+  const sidebar = page.locator(".sidebar");
+  const baselineSidebar = await sidebar.evaluate(
+    (el) => getComputedStyle(el).backgroundColor,
+  );
+  expect(baselineSidebar).not.toBe("rgba(0, 0, 0, 0)");
+  await page.getByRole("button", { name: "Close sidebar" }).tap();
+
+  // Open the mobile session sheet and touch an option inside it: the dimming
+  // backdrop and translucent sidebar must keep their paint while the tapped
+  // row loses its press highlight. A document-wide `:hover`/`:active` override
+  // would blank both backdrops on touch input, causing layers to show through.
+  await page.getByRole("button", { name: "Switch session" }).tap();
+  const backdrop = page.locator(".mobile-session-backdrop");
+  await expect(backdrop).toBeVisible();
+  const baselineBackdrop = await backdrop.evaluate(
+    (el) => getComputedStyle(el).backgroundColor,
+  );
+  expect(baselineBackdrop).toMatch(/^rgba\(17, 19, 24, 0\.33/);
+
+  // Force the WebView-style latched hover/active on the backdrop itself while
+  // tapping an option in the sheet, then verify the dimming layer survives.
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("DOM.enable");
+    await cdp.send("CSS.enable");
+    const doc = await cdp.send("DOM.getDocument", { depth: -1 });
+    const backdropNode = await cdp.send("DOM.querySelector", {
+      nodeId: doc.root.nodeId,
+      selector: ".mobile-session-backdrop",
+    });
+    await cdp.send("CSS.forcePseudoState", {
+      nodeId: backdropNode.nodeId,
+      forcedPseudoClasses: ["hover", "active"],
+    });
+
+    const option = page.locator(".mobile-session-option").first();
+    await expect(option).toBeVisible();
+    // Dispatch a touch pointer sequence without activating the option: tapping
+    // a session switches away and closes the sheet, while a touch that starts
+    // on an option and ends elsewhere leaves the sheet open with latched hover.
+    await page.evaluate(() => {
+      const el = document.querySelector(".mobile-session-option")!;
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      el.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerType: "touch",
+          clientX: x,
+          clientY: y,
+        }),
+      );
+      el.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerType: "touch",
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    });
+    await expect(backdrop).toHaveCSS("background-color", baselineBackdrop);
+  } finally {
+    await cdp.detach();
+  }
+});
