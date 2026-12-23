@@ -284,25 +284,65 @@ test("mobile taps clear latched hover and active press highlights within 0.5s", 
       nodeId: doc.root.nodeId,
       selector: ".tool-card > summary",
     });
-    await cdp.send("CSS.forcePseudoState", {
-      nodeId: summaryNode.nodeId,
-      forcedPseudoClasses: ["hover", "active"],
-    });
     const summaryBaseline = await summary.evaluate(
       (element) => getComputedStyle(element).backgroundColor,
     );
     await cdp.send("CSS.forcePseudoState", {
       nodeId: summaryNode.nodeId,
-      forcedPseudoClasses: [],
+      forcedPseudoClasses: ["hover", "active"],
     });
     await summary.tap();
     await expect(summary).toHaveCSS("background-color", summaryBaseline);
+    await cdp.send("CSS.forcePseudoState", {
+      nodeId: summaryNode.nodeId,
+      forcedPseudoClasses: [],
+    });
     await expect.poll(() => focusedControl(page)).toBeNull();
     await expect.poll(() => focusVisibleCount(page)).toBe(0);
   } finally {
     await cdp.detach();
     await context.close();
   }
+});
+
+test("mouse hover on a focused message copy button stays visible", async ({
+  page,
+}) => {
+  await page.goto(`/?session=${sessionId}`);
+  await page.evaluate(() => {
+    const message = document.createElement("div");
+    message.className = "message";
+    message.id = "probe-message";
+    const button = document.createElement("button");
+    button.className = "message-copy";
+    button.textContent = "copy";
+    message.appendChild(button);
+    document.body.appendChild(message);
+  });
+  const copy = page.locator("#probe-message .message-copy");
+  await copy.click();
+  await copy.hover();
+  await expect(copy).toHaveCSS("opacity", "1");
+});
+
+test("mouse hover on a focused project header keeps its menu trigger visible", async ({
+  page,
+}) => {
+  await page.goto(`/?session=${sessionId}`);
+  await page.evaluate(() => {
+    const header = document.createElement("div");
+    header.className = "project-group-header";
+    header.id = "probe-header";
+    const trigger = document.createElement("button");
+    trigger.className = "project-menu-trigger";
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.textContent = "menu";
+    header.appendChild(trigger);
+    document.body.appendChild(header);
+  });
+  const trigger = page.locator("#probe-header .project-menu-trigger");
+  await trigger.click();
+  await expect(trigger).toHaveCSS("opacity", "1");
 });
 
 test("a restored draft turns the send button ready as soon as it is enabled", async ({

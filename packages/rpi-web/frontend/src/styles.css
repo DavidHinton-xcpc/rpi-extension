@@ -1335,7 +1335,8 @@ code {
   .message:focus-within .message-copy {
     opacity: 0;
   }
-  .message:has(:focus-visible) .message-copy {
+  .message:has(:focus-visible) .message-copy,
+  .message:hover .message-copy {
     opacity: 1;
   }
 }
