@@ -238,14 +238,6 @@
   color: var(--green);
   padding-left: 4px;
 }
-/* A related row the server refuses to preview: still listed so the path can
-   be copied, but visibly not a preview shortcut. */
-.related-file-scope {
-  flex-shrink: 0;
-  padding-left: 6px;
-  color: var(--muted);
-  font-size: 10px;
-}
 .source-tabs {
   flex-shrink: 0;
   min-height: 35px;

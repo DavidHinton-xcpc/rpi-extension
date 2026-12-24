@@ -134,6 +134,15 @@ export function isSiblingProjectPath(
   return source.startsWith(trimmed.slice(0, slash) + "/");
 }
 
+/** Related-file records outside a browsable root can carry absolute paths. */
+export function isAbsoluteFilePath(path: string): boolean {
+  return (
+    path.startsWith("/") ||
+    /^[a-z]:[\\/]/i.test(path) ||
+    path.startsWith("\\\\")
+  );
+}
+
 /**
  * Join a project-relative file path onto the server's canonical project root.
  * `Project.path` comes from the backend (`/api/v1/projects`), not from the

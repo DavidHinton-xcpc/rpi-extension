@@ -11895,10 +11895,17 @@ test("upward paging: advances the cursor for the next page without duplicate row
 }) => {
   await mockUpwardPaging(page);
   const cursors: string[] = [];
-  await page.route(`**/api/v1/sessions/${sessionId}/commands`, (route) => {
+  let releaseSecond!: () => void;
+  const holdSecond = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
+  await page.route(`**/api/v1/sessions/${sessionId}/commands`, async (route) => {
     const body = route.request().postDataJSON();
     if (body.type !== "get_messages" || !body.beforeId) return route.fallback();
     cursors.push(body.beforeId);
+    // Hold the second page so automatic continuation after page 1 (which
+    // reports hasMore) cannot race the first assertion.
+    if (cursors.length === 2) await holdSecond;
     return route.fulfill({
       json: response(
         {
@@ -11920,6 +11927,9 @@ test("upward paging: advances the cursor for the next page without duplicate row
   await expect(page.locator(".message.user")).toHaveCount(20);
   await scrollPagingTo(page, 120);
   await expect(page.locator(".message.user")).toHaveCount(21);
+  // Holding the response must not hide an early second request.
+  expect(cursors).toEqual(["scroll-current-0"]);
+  releaseSecond();
   await scrollPagingTo(page, 400);
   await scrollPagingTo(page, 120);
   await expect(page.locator(".message.user")).toHaveCount(22);
