@@ -39,6 +39,9 @@ static SERVED: OnceLock<()> = OnceLock::new();
 /// reaches the branch when the test commits it.
 static DEFER_APPENDS: Mutex<bool> = Mutex::new(false);
 static STAGED: Mutex<Option<Value>> = Mutex::new(None);
+type NoticeAppendHook = Box<dyn FnOnce(&Value) -> bool + Send>;
+/// Optional fake-host action for the next notice append.
+static ON_NOTICE_APPEND: Mutex<Option<NoticeAppendHook>> = Mutex::new(None);
 /// Blocking `SendMessage`: simulates a run that stays in flight so a test can
 /// fire events while the continuation is still active.
 static SEND_BLOCKS: Mutex<bool> = Mutex::new(false);
@@ -83,10 +86,15 @@ pub fn reset() {
     *SEND_STATUS.lock().unwrap_or_else(|p| p.into_inner()) = "completed".into();
     *ACTIVE_TOOLS.lock().unwrap_or_else(|p| p.into_inner()) = None;
     *ABORT_SUPPORTED.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    *ON_NOTICE_APPEND.lock().unwrap_or_else(|p| p.into_inner()) = None;
     *SEND_BLOCKS.lock().unwrap_or_else(|p| p.into_inner()) = false;
     *SEND_RELEASED.lock().unwrap_or_else(|p| p.into_inner()) = true;
     SEND_CV.notify_all();
     rpi_goal::inject::discard();
+}
+
+pub fn on_notice_append(hook: impl FnOnce(&Value) -> bool + Send + 'static) {
+    *ON_NOTICE_APPEND.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hook));
 }
 
 /// Keep every `SendMessage` call in flight until [`release_sends`].
@@ -261,6 +269,12 @@ fn runtime_action(action, args, out, _user_data) {
                 } else {
                     *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(data);
                 }
+            } else if let Some(message) = args.get("message") {
+                let hook = ON_NOTICE_APPEND.lock().unwrap_or_else(|p| p.into_inner()).take();
+                if hook.is_some_and(|hook| !hook(message)) {
+                    out.write("notice append failed".to_string());
+                    return 1;
+                }
             }
             json!({"entryId": "fixture-entry"})
         }
@@ -400,6 +414,14 @@ pub fn fire(tag: EventTag) {
 /// Fire a message event carrying a JSON payload (the host sends the serialized
 /// `AgentMessage` for `MessageStart`/`MessageUpdate`/`MessageEnd`).
 pub fn fire_message(tag: EventTag, payload: &str) {
+    fire_payload(tag, payload, StablePluginEvent::message);
+}
+
+pub fn fire_data(tag: EventTag, payload: &str) {
+    fire_payload(tag, payload, StablePluginEvent::data);
+}
+
+fn fire_payload(tag: EventTag, payload: &str, build: fn(EventTag, StbString) -> StablePluginEvent) {
     let handlers: Vec<EventHandlerFn> = HANDLERS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -409,7 +431,7 @@ pub fn fire_message(tag: EventTag, payload: &str) {
         .collect();
     let owned = StbString::from_string(payload.to_string());
     for handler in handlers {
-        let event = StablePluginEvent::message(tag, owned);
+        let event = build(tag, owned);
         handler(event, std::ptr::null_mut());
     }
     // The host frees one payload allocation after the fan-out.

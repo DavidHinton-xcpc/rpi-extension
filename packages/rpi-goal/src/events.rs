@@ -189,12 +189,20 @@ pub fn account_response(value: &serde_json::Value) {
     }
 }
 
-/// A new run started. Any wait is over: whatever woke the goal is now working.
+/// Release a wait when the caller already knows the input is external.
 pub fn wake_goal() {
+    wake_for_prompt(None);
+}
+
+/// A new prompt releases the wait unless it is our own projected notice.
+fn wake_for_prompt(prompt: Option<&str>) {
     let woke = {
         let session = crate::runtime::state();
         let _guard = state::lock(&session);
         let mut goals = state::read_lenient();
+        if inject::consume_prompt_marker(goals.active.as_ref(), prompt) {
+            return;
+        }
         let Some(mut goal) = goals.active.clone() else {
             return;
         };
@@ -288,11 +296,13 @@ fn on_session_start(_event, data) {
 }
 
 rpi_plugin_sdk::event_handler! {
-fn on_before_agent_start(_event, data) {
+fn on_before_agent_start(event, data) {
     let Some(binding) = runtime::event(data) else { return 0; };
     let _scope = runtime::enter(Some(binding));
     runtime::state().events.tool_attempted.store(false, Ordering::SeqCst);
-    wake_goal();
+    let payload = event.data_text().and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let prompt = payload.as_ref().and_then(|value| value.get("prompt")?.as_str());
+    wake_for_prompt(prompt);
     0
 }
 }
