@@ -5787,8 +5787,7 @@ export default function App() {
           signal.aborted
         )
           return;
-        if (failedEarlierCursor.current === cursor)
-          failedEarlierCursor.current = null;
+        autoEarlierRetries.current.delete(cursor);
         const older = rowsFromMessages(page.messages);
         const nextId = page.firstId ?? "";
         const more = Boolean(
@@ -5821,7 +5820,8 @@ export default function App() {
           // layout away from the bottom, or override someone who scrolled down.
           earlierGlide.current = { navigation, firstId: nextId };
         }
-        if (automatic && more) continueEarlier.current = navigation;
+        if (automatic && more && older.length === 0)
+          continueEarlier.current = navigation;
       } catch (cause) {
         if (
           navigation !== navigationRevision.current ||
@@ -5887,27 +5887,15 @@ export default function App() {
     earlierGlide.current = null;
     if (glide.navigation !== navigationRevision.current) return;
     if (firstId !== glide.firstId) return;
-    const frame = requestAnimationFrame(() => {
-      const current = transcriptRef.current;
-      if (!current) return;
-      // Release the reading anchor first so ResizeObserver does not pull the
-      // viewport back to the pre-page offset on the next layout pass.
-      releaseTranscriptAnchor();
-      followingRef.current = false;
-      setFollowing(false);
-      current.scrollTop = 0;
-      // A programmatic glide to the top is not a wheel gesture; allow the next
-      // manual gesture to trigger the following cold page.
-      autoEarlierCursor.current = null;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [
-    firstId,
-    loadingEarlier,
-    rows,
-    releaseTranscriptAnchor,
-    sessionId,
-  ]);
+    const node = transcriptRef.current;
+    if (!node || followingRef.current) return;
+    // The anchor restoration and the glide can both produce scroll events.
+    // Consume the new cursor before paint. Leaving the top or pressing the
+    // button explicitly re-arms it, even when there are many pages left.
+    autoEarlierCursor.current = `${glide.navigation}:${sessionId}:${firstId}`;
+    releaseTranscriptAnchor();
+    node.scrollTop = 0;
+  }, [firstId, loadingEarlier, rows, releaseTranscriptAnchor, sessionId]);
 
   useEffect(() => {
     if (loadingEarlier || continueEarlier.current === null) return;
