@@ -11927,7 +11927,8 @@ test("upward paging: advances the cursor for the next page without duplicate row
   await expect(page.locator(".message.user")).toHaveCount(20);
   await scrollPagingTo(page, 120);
   await expect(page.locator(".message.user")).toHaveCount(21);
-  // Release the held second page, then scroll away and back to trigger it.
+  // Holding the response must not hide an early second request.
+  expect(cursors).toEqual(["scroll-current-0"]);
   releaseSecond();
   await scrollPagingTo(page, 400);
   await scrollPagingTo(page, 120);
