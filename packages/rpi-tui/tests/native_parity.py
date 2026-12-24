@@ -125,6 +125,11 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
                 ready = ready and lines[-1].endswith("/project")
             else:
                 ready = ready and "(fixture) parity-model" in lines[-1]
+        if name in ("settled Finished tool example.", "settled Recovered after retry"):
+            # The completion signal can precede the repaint that retires the
+            # streamed copy. Require one committed reply before comparing cells.
+            ready = (ready and sum(marker in row for row in lines) == 1
+                     and not any("Working…" in row or "Retrying" in row for row in lines))
         if name == "reply":
             # The host publishes the completed reply before swapping the
             # page. Wait for the temporary /usage and /tree notices to retire.

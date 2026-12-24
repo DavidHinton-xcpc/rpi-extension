@@ -176,6 +176,14 @@ ending in `/codex`, or the complete `/codex/responses` URL. For existing custom
 “Model … not found in catalog” in the TUI. If the bundled model is sufficient,
 remove the duplicate model declaration and retain its OAuth credential.
 
+### Cache preferences
+
+When the host passes `cacheRetention` set to `none`, Codex omits the prompt
+cache key, session ID and client request ID. OpenCode Go still needs a routing
+ID, so it generates a fresh ID per request instead of reusing the host session.
+Explicit caller-provided headers retain their normal precedence. Codex uses
+registration-local conversation IDs when caching is enabled.
+
 ## DeepSeek and streaming options
 
 DeepSeek defaults to `deepseek-v4-pro` with a catalog context window of

@@ -416,6 +416,18 @@ cargo build --locked -p rpi-codemode --lib
 python3 -B packages/rpi-mcp-adapter/tests/codemode_smoke.py "$native/target/debug/rpi" "$plugin" target/debug/librpi_codemode.dylib --exact --automatic
 ```
 
+On a matching preview host, automatic discovery declares a pending namespace
+before connecting. `mcp__demo` has alias `demo`. CodeMode can wait for the
+matching generation and call a newly published tool within one execution.
+Cancellation or failure ends the attempt. A reconnect has its own generation.
+Older hosts that lack the optional actions receive the original batch format.
+The following test exercises a real loopback model, a stdio MCP fixture and
+both dynamic libraries. Adjust the library suffix for your platform.
+
+```sh
+python3 -B packages/rpi-mcp-adapter/tests/live_native_smoke.py "$native/target/debug/rpi" "$plugin" --pending-codemode target/debug/librpi_codemode.dylib
+```
+
 ### Automatic discovery, recovery and configuration changes
 
 Opt in per trusted server in the selected `mcp.json`. This requires the live

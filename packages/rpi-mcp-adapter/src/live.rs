@@ -64,6 +64,7 @@ struct Server {
 }
 pub(crate) struct Live {
     execute: ToolExecuteFn,
+    namespaces_supported: std::sync::atomic::AtomicBool,
     servers: Mutex<BTreeMap<Target, Server>>,
     refresh: Mutex<()>,
     paused: Mutex<std::collections::BTreeSet<Target>>,
@@ -75,6 +76,7 @@ impl Live {
     pub(crate) fn new(execute: ToolExecuteFn) -> Self {
         Self {
             execute,
+            namespaces_supported: Default::default(),
             servers: Mutex::default(),
             refresh: Mutex::default(),
             paused: Mutex::default(),
@@ -112,7 +114,8 @@ pub(super) fn observe(reg: &Arc<Registration>, params: &Value, control: &Control
             paused.remove(&target);
         }
     }
-    sync(reg, target.context(), target, control);
+    let mut attempt = Attempt::new(reg, server);
+    attempt.ready = sync(reg, target.context(), target, control);
     ensure_observer(reg);
 }
 
@@ -151,6 +154,49 @@ fn ensure_observer(reg: &Arc<Registration>) {
         .ok();
 }
 
+fn namespace(server: &str) -> Value {
+    json!({"name":format!("mcp__{server}"),"aliases":[server],"description":format!("MCP tools from {server}")})
+}
+
+// The handle belongs to this attempt, including early returns and cancellation.
+// Use optional action numbers so the companion also builds with pre-pending live SDKs.
+struct Attempt<'a> {
+    reg: &'a Registration,
+    name: String,
+    generation: Option<u64>,
+    ready: bool,
+}
+impl<'a> Attempt<'a> {
+    fn new(reg: &'a Registration, server: &str) -> Self {
+        let generation = reg
+            .call_host(36, json!({"namespace":namespace(server)}))
+            .ok()
+            .and_then(|v| v["generation"].as_u64());
+        if generation.is_some() {
+            reg.live
+                .namespaces_supported
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Self {
+            reg,
+            name: format!("mcp__{server}"),
+            generation,
+            ready: false,
+        }
+    }
+}
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        if let Some(generation) = self.generation {
+            let status = if self.ready { "ready" } else { "failed" };
+            let _ = self.reg.call_host(
+                37,
+                json!({"name":self.name,"generation":generation,"status":status}),
+            );
+        }
+    }
+}
+
 fn public_name(server: &str, tool: &Tool) -> Option<String> {
     let name = format!("mcp__{server}__{}", tool.name);
     let schema = &tool.input_schema;
@@ -170,26 +216,31 @@ fn public_name(server: &str, tool: &Tool) -> Option<String> {
     Some(name)
 }
 
-fn sync(reg: &Registration, context: CoreRequestContext, target: Target, control: &Control) {
+fn sync(
+    reg: &Registration,
+    context: CoreRequestContext,
+    target: Target,
+    control: &Control,
+) -> bool {
     let live = &reg.live;
     // Never wait out another server's network timeout after cancellation.
     let _serial = loop {
         match live.refresh.try_lock() {
             Ok(guard) => break guard,
-            Err(std::sync::TryLockError::Poisoned(_)) => return,
-            Err(_) if live.stop.check().is_err() || control.check().is_err() => return,
+            Err(std::sync::TryLockError::Poisoned(_)) => return false,
+            Err(_) if live.stop.check().is_err() || control.check().is_err() => return false,
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     };
     if live.stop.check().is_err() || control.check().is_err() {
-        return;
+        return false;
     }
     let catalog = reg
         .runtime
         .direct_catalog(&context, &target.params(), control)
         .ok()
         .flatten();
-    reconcile(reg, target, context, catalog, control);
+    reconcile(reg, target, context, catalog, control)
 }
 
 // Withdrawals never need the refresh lock or another catalog request.
@@ -199,10 +250,10 @@ fn reconcile(
     context: CoreRequestContext,
     catalog: Option<(CatalogLease, Vec<Tool>)>,
     control: &Control,
-) {
+) -> bool {
     let live = &reg.live;
     if live.stop.check().is_err() || control.check().is_err() {
-        return;
+        return false;
     }
     let mut wanted = BTreeMap::new();
     if let Some((_, tools)) = &catalog {
@@ -229,13 +280,13 @@ fn reconcile(
         .ok();
     let mut servers = live.servers.lock().unwrap();
     if live.stop.check().is_err() || control.check().is_err() {
-        return;
+        return false;
     }
     if let Some(scope) = scope.filter(|scope| scope["reviewed"] == true) {
         let (Some(allowed), Some(current)) =
             (scope["allowed"].as_array(), scope["current"].as_array())
         else {
-            return;
+            return false;
         };
         wanted.retain(|name, _| allowed.iter().any(|n| n == name.as_str()));
         if let Some(server) = servers.get_mut(&target) {
@@ -265,7 +316,7 @@ fn reconcile(
                     servers.remove(&target);
                 }
             }
-            return;
+            return false;
         }
     };
     let same = old.is_some_and(|old| old.lease.same_connection(&lease));
@@ -285,19 +336,28 @@ fn reconcile(
         Exposure::Codemode => "codemode",
         Exposure::Direct => "direct",
         Exposure::Deferred => "deferred",
-        _ => return,
+        _ => return false,
     };
     let pending: Vec<_> = wanted
         .into_iter()
         .filter_map(|(name, tool)| tool.map(|t| (name, t.clone())))
         .collect();
+    // Older batch decoders reject unknown fields. A successful optional
+    // declaration negotiates the namespace field for this registration.
+    let namespaces = live
+        .namespaces_supported
+        .load(std::sync::atomic::Ordering::Acquire);
     let definitions: Vec<_> = pending
         .iter()
         .map(|(name, tool)| {
-            json!({
+            let mut def = json!({
                 "name":name, "description":tool.description, "parameters":tool.input_schema,
                 "exposure":exposure
-            })
+            });
+            if namespaces {
+                def["namespace"] = namespace(&target.server);
+            }
+            def
         })
         .collect();
     let tokens = if remove.is_empty() && pending.is_empty() {
@@ -325,7 +385,7 @@ fn reconcile(
                         target.server
                     );
                 }
-                return;
+                return false;
             }
         }
     };
@@ -335,13 +395,14 @@ fn reconcile(
         entries.insert(name, Published { token, tool });
     }
     servers.insert(
-        target,
+        target.clone(),
         Server {
             context,
             lease,
             tools: entries,
         },
     );
+    true
 }
 
 pub(super) fn execute(

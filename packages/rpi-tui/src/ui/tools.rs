@@ -19,6 +19,8 @@ pub(super) struct ToolRow {
     card: Card,
     output: Arc<Container>,
     pub(super) finished: bool,
+    blocks: String,
+    presentation: Option<String>,
 }
 
 impl ToolRow {
@@ -61,6 +63,8 @@ impl ToolRow {
             card,
             output: output.clone(),
             finished: false,
+            presentation: None,
+            blocks: String::new(),
         };
         tool.set_args(args);
         tool.set_expanded(expanded);
@@ -80,6 +84,15 @@ impl ToolRow {
         show_images: bool,
     ) -> Arc<ToolExecutionComponent> {
         let name = message["toolName"].as_str().unwrap_or("Tool");
+        let presentation = live
+            .as_ref()
+            .filter(|row| row.name == name)
+            .and_then(|row| row.presentation.clone());
+        let blocks = live
+            .as_ref()
+            .filter(|row| row.name == name)
+            .map(|row| row.blocks.clone())
+            .unwrap_or_default();
         let slot = live.map(|row| row.slot).unwrap_or_else(|| {
             let slot = Arc::new(Container::new());
             rows.add_child(slot.clone());
@@ -91,9 +104,15 @@ impl ToolRow {
             safe_text(args)
         };
         let card = Arc::new(ToolExecutionComponent::new(&safe_text(name), &args));
+        if let Some(title) = presentation {
+            card.set_display_title(title);
+        }
         card.set_expanded(expanded);
         let mut images = ImageBudget::default();
         let mut output: Vec<Arc<dyn rpi_tui::Component>> = vec![card.clone()];
+        if !blocks.is_empty() {
+            output.push(Arc::new(rpi_tui::Text::new(blocks, 1, 0)));
+        }
         let content = &message["content"];
         let mut text = Vec::new();
         if let Some(plain) = content.as_str() {
@@ -110,6 +129,63 @@ impl ToolRow {
         card.set_result_markdown(message["details"]["markdown"] == true);
         slot.replace_children(output);
         card
+    }
+
+    pub(super) fn present(&mut self, event: &Value) {
+        let Card::Tool(card) = &self.card else { return };
+        if self.finished || is_ask_user_tool(&self.name) || event["toolName"] != self.name {
+            return;
+        }
+        let spec = &event["toolPresentation"];
+        let slot = if event["type"] == "tool_execution_start" {
+            "call"
+        } else {
+            "result"
+        };
+        if spec["version"] != 1
+            || spec["slot"] != slot
+            || !matches!(spec["shell"].as_str(), Some("default" | "self"))
+        {
+            return;
+        }
+        let valid = |s: &str| {
+            !s.chars().any(|c| {
+                c.is_control() || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+        };
+        let Some(label) = spec["label"]
+            .as_str()
+            .filter(|s| valid(s) && !s.trim().is_empty() && s.len() <= 96)
+        else {
+            return;
+        };
+        let Some(fields) = spec["fields"].as_array().filter(|f| f.len() <= 4) else {
+            return;
+        };
+        let mut summary = safe_text(label);
+        for field in fields {
+            let Some(key) = field["name"].as_str().filter(|s| valid(s) && s.len() <= 48) else {
+                return;
+            };
+            let Some(value) = field["value"]
+                .as_str()
+                .filter(|s| valid(s) && s.len() <= 640)
+            else {
+                return;
+            };
+            summary.push_str(&format!("  {}={}", safe_text(key), safe_text(value)));
+        }
+        let name = safe_text(&self.name);
+        let title = if spec["shell"] == "self" {
+            format!("{summary} [{name}]")
+        } else {
+            format!("{name} · {summary}")
+        };
+        card.set_display_title(&title);
+        self.presentation = Some(title);
+        if slot == "result" {
+            self.blocks = super::tool_blocks::display(&spec["blocks"]);
+        }
     }
 
     pub(super) fn set_expanded(&self, expanded: bool) {
@@ -223,6 +299,11 @@ impl ToolRow {
                     }
                 }
             }
+        }
+        if !self.blocks.is_empty() {
+            rows.push(
+                Arc::new(rpi_tui::Text::new(&self.blocks, 1, 0)) as Arc<dyn rpi_tui::Component>
+            );
         }
         self.finished = finished;
         self.output.replace_children(rows);
@@ -379,6 +460,29 @@ mod tests {
     use super::*;
     use rpi_tui::Component;
     use serde_json::json;
+
+    #[test]
+    fn native_presentation_retains_identity_and_output_across_settlement() {
+        let rows = Container::new();
+        let mut row = ToolRow::new(&rows, "echo", "{}", true);
+        let call = json!({"type":"tool_execution_start","toolName":"echo","toolPresentation":{"version":1,"shell":"self","slot":"call","label":"Echo input","fields":[{"name":"text","value":"hello"}]}});
+        row.present(&call);
+        let view = rows.render(120).join("\n");
+        assert!(
+            view.contains("Echo input") && view.contains("hello") && view.contains("echo"),
+            "{view}"
+        );
+        row.present(&json!({"type":"tool_execution_end","toolName":"echo","toolPresentation":{"version":1,"shell":"default","slot":"result","label":"Echo reply","fields":[]}}));
+        let message = json!({"role":"toolResult","toolName":"echo","isError":true,"content":"authoritative failure"});
+        ToolRow::history(&rows, Some(row), &message, "{}", true, false);
+        let view = rows.render(120).join("\n");
+        assert!(
+            view.contains("Echo reply")
+                && view.contains("authoritative failure")
+                && view.contains("echo"),
+            "{view}"
+        );
+    }
 
     #[test]
     fn preview_waits_for_bash_and_leaves_state_panels_to_their_own_renderer() {

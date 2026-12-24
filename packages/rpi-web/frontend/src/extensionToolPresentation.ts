@@ -260,3 +260,27 @@ export function extensionToolTarget(
     .filter(Boolean)
     .join(" · ");
 }
+
+/** Untrusted RPC data. Only plain, bounded labels and scalar summaries are shown. */
+export function nativeToolPresentation(
+  value: unknown,
+  name: string,
+  slot: "call" | "result",
+) {
+  const spec = toolArgumentRecord(value);
+  const clean = (s: unknown, max: number): s is string =>
+    typeof s === "string" && s.length <= max && !/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(s);
+  if (
+    !spec || spec.version !== 1 || spec.slot !== slot ||
+    (spec.shell !== "default" && spec.shell !== "self") ||
+    !clean(spec.label, 96) || !spec.label.trim() ||
+    !Array.isArray(spec.fields) || spec.fields.length > 4
+  ) return;
+  const parts = [spec.label];
+  for (const field of spec.fields) {
+    if (!field || !clean(field.name, 48) || !clean(field.value, 320)) return;
+    parts.push(`${field.name}=${field.value}`);
+  }
+  const text = parts.join("  ");
+  return spec.shell === "self" ? `${text} [${name}]` : `${name} · ${text}`;
+}

@@ -265,6 +265,10 @@ pub fn execute(runtime: &impl Runtime, budget: &Budget<'_>, launch: Launch<'_>) 
             Err(error) => return Ok(Reply::error(state.report(), &error)),
         };
         let mut candidate = state.clone();
+        let output = match step.result_source {
+            crate::definition::ResultSource::Details => Some(outcome.details),
+            crate::definition::ResultSource::StructuredContent => outcome.structured_content,
+        };
         if outcome.is_error {
             candidate.phase = Phase::Failed;
             candidate.reason = Some(format!(
@@ -284,14 +288,19 @@ pub fn execute(runtime: &impl Runtime, budget: &Budget<'_>, launch: Launch<'_>) 
             } else {
                 Phase::Ready
             };
-            // Keep the step confirmed even if its details exceed the output budget.
-            output_bytes += serde_json::to_vec(&outcome.details)
-                .map_err(|error| error.to_string())?
-                .len();
-            if output_bytes > MAX_OUTPUT_BYTES {
+            // The host confirmed execution even if the requested output is absent.
+            if let Some(value) = &output {
+                output_bytes += serde_json::to_vec(value)
+                    .map_err(|error| error.to_string())?
+                    .len();
+                if output_bytes > MAX_OUTPUT_BYTES {
+                    candidate.phase = Phase::Failed;
+                    candidate.reason =
+                        Some("workflow step output exceeds the 256 KiB total limit".into());
+                }
+            } else {
                 candidate.phase = Phase::Failed;
-                candidate.reason =
-                    Some("workflow step output exceeds the 256 KiB total limit".into());
+                candidate.reason = Some(format!("step {} returned no structuredContent", step.id));
             }
         }
         if let Err(error) = journal.append(&candidate) {
@@ -302,12 +311,13 @@ pub fn execute(runtime: &impl Runtime, budget: &Budget<'_>, launch: Launch<'_>) 
             let error = state.reason.as_deref().unwrap_or("workflow failed");
             return Ok(Reply::error(state.report(), error).with_termination(outcome.terminate));
         }
+        let output = output.ok_or("confirmed step has no selected output")?;
         if state.phase != Phase::Ready {
             let mut details = state.report();
-            details["output"] = outcome.details;
+            details["output"] = output;
             return Ok(Reply::ok(details).with_termination(outcome.terminate));
         }
-        outputs.insert(step.id.clone(), outcome.details);
+        outputs.insert(step.id.clone(), output);
     }
     Err("workflow has no steps".into())
 }

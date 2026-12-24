@@ -345,6 +345,7 @@ impl Monitor {
         let worker = std::thread::Builder::new()
             .name("mcp-refresh".into())
             .spawn(move || {
+                let mut attempt = Attempt::new(&reg, &key.server);
                 if let Some(expected) = expected {
                     let result = reg.runtime.discover_automatic(
                         &context,
@@ -361,7 +362,7 @@ impl Monitor {
                         return;
                     }
                 }
-                sync(&reg, context, key, &control);
+                attempt.ready = sync(&reg, context, key, &control);
             });
         if let Ok(worker) = worker {
             self.pending = Some(Pending {

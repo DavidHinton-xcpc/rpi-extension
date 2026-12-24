@@ -433,7 +433,9 @@ fn paginated_execute_discovers_only_bounded_contract_entries() {
         shared.lock().unwrap().push(v.clone());
         let offset = v["offset"].as_u64().unwrap();
         let entries = if offset == 0 {
-            vec![json!({"name":"a","description":"first","parameters":{},"internal":"hidden"})]
+            vec![
+                json!({"name":"a","description":"first","parameters":{},"outputSchema":{"type":"integer"},"annotations":{"readOnlyHint":false},"namespace":{"name":"mcp__docs","aliases":["docs"]},"internal":"hidden"}),
+            ]
         } else {
             vec![json!({"name":"b","description":"second","parameters":{}})]
         };
@@ -450,6 +452,11 @@ fn paginated_execute_discovers_only_bounded_contract_entries() {
     assert_eq!(r["status"], "completed", "{r}");
     assert_eq!(r["result"].as_array().unwrap().len(), 2);
     assert!(r["result"][0].get("internal").is_none());
+    assert_eq!(r["result"][0]["outputSchema"], json!({"type":"integer"}));
+    assert_eq!(r["result"][0]["namespace"]["name"], "mcp__docs");
+    assert!(r["result"][1].get("outputSchema").is_none());
+    assert_eq!(r["result"][0]["annotations"]["readOnlyHint"], false);
+    assert!(r["result"][1].get("annotations").is_none());
     assert_eq!(events.lock().unwrap().len(), 2);
 }
 
@@ -2907,4 +2914,119 @@ fn small_emit_indices_keep_all_empty_subset_duplicates_and_raw_mutation_semantic
             assert_eq!(count(&events, "start"), 1);
         }
     }
+}
+
+#[test]
+fn namespace_lists_filter_secrets_and_description_is_requested_by_alias() {
+    let (_, base) = host("");
+    let action: Arc<Action> = Arc::new(move |input| {
+        let ns = json!({"name":"docs","aliases":["manual"],"description":"Summary","instructions":"Long instructions","internal":"hidden"});
+        if input["op"] == "describe_namespace" {
+            assert_eq!(input["name"], "manual");
+            return Ok(json!({"namespace":ns}));
+        }
+        let mut page = base(input)?;
+        page["tools"][0]["namespace"] = ns;
+        page["tools"][0]["reachesTools"] = json!(["other"]);
+        page["pendingNamespaces"] = json!([{"namespace":{"name":"waiting","instructions":"hidden"},"status":"connecting","generation":42,"owner":"hidden"}]);
+        Ok(page)
+    });
+    let page = list_page(&*action, 0, 32).unwrap();
+    assert!(!page.to_string().contains("hidden"));
+    assert!(!page.to_string().contains("instructions"));
+    assert_eq!(page["pendingNamespaces"][0]["generation"], 42);
+    let result = direct(
+        "return [tools.describeNamespace('manual'), tools.list()[0].reachesTools]",
+        action,
+    );
+    assert_eq!(
+        result["result"][0]["instructions"], "Long instructions",
+        "{result}"
+    );
+    assert_eq!(result["result"][1], json!(["other"]));
+    assert!(!result.to_string().contains("hidden"));
+}
+
+#[test]
+fn pending_wait_is_only_triggered_by_a_matching_call_and_never_retries_start() {
+    for status in ["failed", "retired", "timeout", "ready"] {
+        let (events, base) = host("");
+        let waits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = waits.clone();
+        let action: Arc<Action> = Arc::new(move |input| {
+            if input["op"] == "wait_namespace" {
+                seen.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(input["name"], "docs");
+                assert_eq!(input["generation"], 7);
+                assert!((1..=5000).contains(&input["timeoutMs"].as_u64().unwrap()));
+                return Ok(json!({"status":status}));
+            }
+            let mut page = base(input)?;
+            page["pendingNamespaces"] =
+                json!([{"namespace":{"name":"docs"},"status":"connecting","generation":7}]);
+            Ok(page)
+        });
+        let result = direct(
+            "/* docs__read */ return typeof tools.docs__read",
+            action.clone(),
+        );
+        assert_eq!(result["result"], "function");
+        assert_eq!(waits.load(Ordering::SeqCst), 0);
+        let result = direct(
+            "return await tools.call(['docs','read'].join('__'), {})",
+            action,
+        );
+        assert_eq!(result["status"], "error", "{result}");
+        assert_eq!(waits.load(Ordering::SeqCst), 1);
+        assert_eq!(events.lock().unwrap().starts, 0);
+    }
+}
+
+#[test]
+fn discovery_globals_use_only_visible_metadata_and_resolve_aliases() {
+    let (events, base) = host("");
+    let action: Arc<Action> = Arc::new(move |input| {
+        let namespace =
+            json!({"name":"mcp__docs","aliases":["manual"],"instructions":"Long guidance"});
+        if input["op"] == "describe_namespace" {
+            assert_eq!(input["name"], "mcp__docs");
+            return Ok(json!({"namespace":namespace}));
+        }
+        let mut page = base(input)?;
+        page["tools"] = json!([
+            {"name":"mcp__docs__read","description":"Read a page","parameters":{"properties":{"pageId":{"type":"string"}}},"promptGuidelines":["Use a page ID"],"namespace":namespace},
+            {"name":"mcp__docs__write","description":"Write a page","parameters":{},"namespace":namespace},
+            {"name":"private_read","description":"Read a page","parameters":{}}
+        ]);
+        Ok(page)
+    });
+    let result = direct(
+        r#"
+        const scoped=await searchTools('read pageId',{namespace:'manual',limit:1});
+        const desc=await describeNamespace('DOCS');
+        const detail=await describeTool('mcp__docs__read');
+        const usage=await api(['docs.read','manual'],{query:'write',namespace:'manual'});
+        const absent=await describeTool('missing');
+        return [scoped[0].name,desc.tools,desc.instructions,detail,usage,absent===undefined,tools.list()[0].namespace.instructions===undefined];
+    "#,
+        action.clone(),
+    );
+    let v = &result["result"];
+    assert_eq!(v[0], "mcp__docs__read", "{result}");
+    assert_eq!(v[1], json!(["mcp__docs__read", "mcp__docs__write"]));
+    assert_eq!(v[2], "Long guidance");
+    assert!(v[3].as_str().unwrap().contains("Use a page ID"));
+    assert!(v[4].as_str().unwrap().contains("mcp__docs__write"));
+    assert!(!v[4].as_str().unwrap().contains("private_read"));
+    assert_eq!(v[5], true);
+    assert_eq!(v[6], true);
+    for code in [
+        "return await searchTools('q',{limit:0})",
+        "return await searchTools('q',{limit:33})",
+        "return await describeTool(42)",
+        "return await api(...Array(33).fill('docs'))",
+    ] {
+        assert_eq!(direct(code, action.clone())["status"], "error", "{code}");
+    }
+    assert_eq!(events.lock().unwrap().starts, 0);
 }

@@ -11,7 +11,8 @@ fn definition() -> Value {
                 "properties":{
                     "id":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,63}$","description":"Unique step ID."},
                     "tool":{"type":"string","description":"Name of an active rpi tool to call."},
-                    "arguments":{"type":"object","description":"JSON object passed to the tool. Any value can use {\"$input\":\"/field\"} or {\"$step\":{\"id\":\"earlier-step\",\"pointer\":\"/field\"}} to read workflow input or earlier structured tool details. Empty JSON Pointer selects the whole value."}
+                    "resultSource":{"type":"string","enum":["details","structuredContent"],"description":"Select the output used by later steps and the final report. Defaults to details. A missing structuredContent fails the workflow after confirming the step."},
+                    "arguments":{"type":"object","description":"JSON object passed to the tool. Any value can use {\"$input\":\"/field\"} or {\"$step\":{\"id\":\"earlier-step\",\"pointer\":\"/field\"}} to read workflow input or the selected output of an earlier step. Empty JSON Pointer selects the whole value."}
                 }
             }}
         }

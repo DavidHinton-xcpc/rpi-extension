@@ -33,7 +33,7 @@ rpi install rpi-codemode
 }
 ```
 
-可用 `tools.<名称>(参数)` 或 `tools.call(名称, 参数)` 调用工具，参数必须是 JSON 对象。名称含标点或与 `call`、`list`、`emit`、`result`、`release` 冲突时用 `tools.call`。`tools.list()` 返回当前目录的副本。`print` 和 `console.log/info/warn/error` 共用每个程序的日志额度：最多 256 条，UTF-8 文本总计不超过 64 KiB。超过任一上限都会使程序失败。请返回简短摘要，不要把完整的工具结果写入日志。并发是否成立还取决于宿主对各子工具的调度和审批。
+可用 `tools.<名称>(参数)` 或 `tools.call(名称, 参数)` 调用工具，参数必须是 JSON 对象。名称含标点或与 `call`、`list`、`emit`、`result`、`release` 冲突时用 `tools.call`。`tools.list()` 返回当前目录的副本。`outputSchema` 描述成功结果中的 `structuredContent`，`annotations` 是工具作者提供的行为提示，不授予任何执行权限。`print` 和 `console.log/info/warn/error` 共用每个程序的日志额度：最多 256 条，UTF-8 文本总计不超过 64 KiB。超过任一上限都会使程序失败。请返回简短摘要，不要把完整的工具结果写入日志。并发是否成立还取决于宿主对各子工具的调度和审批。
 
 ## 返回结果
 

@@ -35,6 +35,8 @@ def exercise(root, provider, args):
         'api': 'openai-completions', 'baseUrl': f'http://127.0.0.1:{provider.server_port}/v1',
         'apiKey': 'fixture', 'models': [{'id': 'local', 'name': 'local'}]}}}))
     env = dict(PATH=os.environ['PATH'], HOME=str(root), TMPDIR=str(root), RPI_CODING_AGENT_DIR=str(agent))
+    if args.loadout:
+        (agent / 'plugin-loadout.json').write_text(json.dumps([{'plugin': str(args.codemode), 'tool': 'codemode'}]))
     plugins = [str(args.adapter)] + ([] if args.missing else [str(args.codemode)])
     cmd = [args.runtime, '--mode', 'rpc', '--provider', 'fixture', '--model', 'local']
     if args.exact:
@@ -135,6 +137,12 @@ def exercise(root, provider, args):
                 assert all(t['exposure'] == 'codemode' and t['codeModeCallable'] != args.missing
                            and not t['searchable'] for t in items), items
                 assert 'not found' in invoke(ECHO, {'first': 'guessed'})
+                if not args.missing:
+                    declarations = [t['function'] for t in provider.requests[-2]['tools']]
+                    description = next(t['description'] for t in declarations if t['name'] == 'codemode')
+                    assert (ECHO in description) == args.loadout, description
+                    assert (OLD in description) == (args.loadout and OLD in expected), description
+                    assert 'mcp__demo__denied' not in description, description
                 assert not (root / 'calls').exists()
                 if not args.missing:
                     if args.mixed:
@@ -204,6 +212,7 @@ if __name__ == '__main__':
         modes.add_argument('--' + key, action='store_true')
     parser.add_argument('--structured', action='store_true', help='require native structured result support')
     parser.add_argument('--automatic', action='store_true')
+    parser.add_argument('--loadout', action='store_true', help='grant the CodeMode loadout preview')
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Model) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

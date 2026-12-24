@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod content;
+mod discovery;
 mod references;
 
 pub(crate) type Action = dyn Fn(Value) -> Result<Value, String> + Send + Sync;
@@ -78,6 +79,41 @@ pub(crate) fn parse_request(v: &Value) -> Result<Request, String> {
     }
 }
 
+fn public_namespace(value: &Value) -> Result<Value, String> {
+    let valid = |name: &str| {
+        !name.is_empty()
+            && name.len() <= 96
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    let name = value["name"]
+        .as_str()
+        .filter(|n| valid(n))
+        .ok_or("invalid tool namespace")?;
+    let mut out = json!({"name":name});
+    if let Some(aliases) = value.get("aliases") {
+        let aliases = aliases
+            .as_array()
+            .filter(|a| a.len() <= 16)
+            .ok_or("invalid namespace aliases")?;
+        let mut seen = HashSet::from([name]);
+        for alias in aliases {
+            if !alias.as_str().is_some_and(|a| valid(a) && seen.insert(a)) {
+                return Err("invalid namespace alias".into());
+            }
+        }
+        out["aliases"] = json!(aliases);
+    }
+    if let Some(description) = value.get("description") {
+        if !description.as_str().is_some_and(|v| v.len() <= 1024) {
+            return Err("invalid namespace description".into());
+        }
+        out["description"] = description.clone();
+    }
+    Ok(out)
+}
+
 pub(crate) fn list_page(action: &Action, offset: u64, limit: u64) -> Result<Value, String> {
     let mut page = action(json!({"op":"list", "offset":offset, "limit":limit}))
         .map_err(|e| format!("ToolProgram (action 30) unavailable: {e}. Upgrade to a host implementing protocol v1; no direct-call fallback."))?;
@@ -133,12 +169,70 @@ pub(crate) fn list_page(action: &Action, offset: u64, limit: u64) -> Result<Valu
         .as_array_mut()
         .ok_or("invalid catalog tools")?
     {
-        *tool = json!({"name":tool["name"],"description":tool["description"],"parameters":tool["parameters"]});
+        let mut public = json!({"name":tool["name"],"description":tool["description"],"parameters":tool["parameters"]});
+        if let Some(schema) = tool.get("outputSchema") {
+            if !schema.is_object() && !schema.is_boolean() {
+                return Err("invalid tool catalog output schema".into());
+            }
+            public["outputSchema"] = schema.clone();
+        }
+        if let Some(namespace) = tool.get("namespace") {
+            public["namespace"] = public_namespace(namespace)?;
+        }
+        if let Some(guidelines) = tool.get("promptGuidelines") {
+            if !guidelines
+                .as_array()
+                .is_some_and(|items| items.len() <= 64 && items.iter().all(Value::is_string))
+            {
+                return Err("invalid tool prompt guidelines".into());
+            }
+            public["promptGuidelines"] = guidelines.clone();
+        }
+        if let Some(reaches) = tool.get("reachesTools") {
+            if reaches != "all"
+                && !reaches.as_array().is_some_and(|items| {
+                    items.len() <= 256
+                        && items
+                            .iter()
+                            .all(|v| v.as_str().is_some_and(|n| !n.is_empty() && n.len() <= 200))
+                })
+            {
+                return Err("invalid tool reachability".into());
+            }
+            public["reachesTools"] = reaches.clone();
+        }
+        if let Some(hints) = tool.get("annotations") {
+            let fields = hints.as_object().ok_or("invalid tool annotations")?;
+            if fields.iter().any(|(key, value)| {
+                !value.is_boolean()
+                    || !matches!(
+                        key.as_str(),
+                        "readOnlyHint" | "destructiveHint" | "openWorldHint" | "idempotentHint"
+                    )
+            }) {
+                return Err("invalid tool annotations".into());
+            }
+            public["annotations"] = hints.clone();
+        }
+        *tool = public;
     }
     // Return only the public contract, never arbitrary host envelope fields.
-    Ok(
-        json!({"protocolVersion":1,"capabilities":{"resultEnvelope":1,"hostAccounting":1,"parentProgress":1,"losslessValues":1,"resultReferences":1,"contentAttachments":1},"tools":page["tools"],"nextOffset":page["nextOffset"]}),
-    )
+    let mut response = json!({"protocolVersion":1,"capabilities":{"resultEnvelope":1,"hostAccounting":1,"parentProgress":1,"losslessValues":1,"resultReferences":1,"contentAttachments":1},"tools":page["tools"],"nextOffset":page["nextOffset"]});
+    if let Some(entries) = page.get("pendingNamespaces") {
+        let mut pending = Vec::new();
+        for item in entries
+            .as_array()
+            .filter(|items| items.len() <= 128)
+            .ok_or("invalid pending namespaces")?
+        {
+            if item["status"] != "connecting" || item["generation"].as_u64().is_none() {
+                return Err("invalid pending namespace state".into());
+            }
+            pending.push(json!({"namespace":public_namespace(&item["namespace"] )?,"generation":item["generation"],"status":"connecting"}));
+        }
+        response["pendingNamespaces"] = Value::Array(pending);
+    }
+    Ok(response)
 }
 
 struct Call {
@@ -152,6 +246,10 @@ struct Bridge {
     host_live: Arc<AtomicBool>,
     reference_cleanup_failed: bool,
     names: HashSet<String>,
+    catalog_json: String,
+    connecting: Vec<Value>,
+    wait_deadline: Option<Instant>,
+    lookups: usize,
     pending: Vec<Call>,
     calls: Vec<Value>,
     logs: Vec<Value>,
@@ -193,9 +291,6 @@ impl Bridge {
     }
     fn start(&mut self, name: String, args: String) -> Result<usize, String> {
         self.check()?;
-        if !self.names.contains(&name) {
-            return Err("tool is not in this invocation's effective catalog".into());
-        }
         if args.len() > MAX_JSON {
             return self.fail("tool arguments exceed 1 MiB");
         }
@@ -205,6 +300,12 @@ impl Bridge {
         }
         if self.started >= MAX_CALLS || self.pending.len() >= MAX_ACTIVE {
             return self.fail("tool call budget exceeded (128 total / 8 active)");
+        }
+        if !self.names.contains(&name) {
+            self.import_namespace(&name, false)?;
+        }
+        if !self.names.contains(&name) {
+            return Err("tool is not in this invocation's effective catalog".into());
         }
         self.started += 1;
         let token = self.started;
@@ -406,6 +507,10 @@ pub(crate) fn execute(
         host_live: host_live.clone(),
         reference_cleanup_failed: false,
         names: HashSet::new(),
+        catalog_json: String::new(),
+        connecting: Vec::new(),
+        wait_deadline: None,
+        lookups: 0,
         pending: Vec::new(),
         calls: Vec::new(),
         logs: Vec::new(),
@@ -585,6 +690,113 @@ pub(crate) fn execute(
     summary
 }
 
+impl Bridge {
+    fn reload_catalog(&mut self) -> Result<(), String> {
+        let mut catalog = Vec::new();
+        let mut offset = 0;
+        loop {
+            self.check()?;
+            let page = list_page(&*self.action, offset, 32)?;
+            if offset == 0 {
+                self.connecting = page["pendingNamespaces"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            catalog.extend(
+                page["tools"]
+                    .as_array()
+                    .ok_or("invalid catalog")?
+                    .iter()
+                    .cloned(),
+            );
+            if catalog.len() > 1024
+                || serde_json::to_vec(&catalog)
+                    .map_err(|e| e.to_string())?
+                    .len()
+                    > MAX_JSON
+            {
+                return Err("full catalog budget exceeded".into());
+            }
+            match page["nextOffset"].as_u64() {
+                Some(n) => offset = n,
+                None => break,
+            }
+        }
+        self.names = catalog
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect();
+        self.catalog_json = serde_json::to_string(&catalog).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    // Resolve computed tool names at the actual call boundary. All waits share
+    // one wall-clock budget and never retry a child call.
+    fn import_namespace(&mut self, requested: &str, describe: bool) -> Result<(), String> {
+        let mut matches = self.connecting.iter().filter(|item| {
+            let ns = &item["namespace"];
+            let Some(name) = ns["name"].as_str() else {
+                return false;
+            };
+            if describe {
+                name == requested
+                    || ns["aliases"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == requested))
+            } else {
+                requested
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with("__") && rest.len() > 2)
+            }
+        });
+        let Some(item) = matches.next() else {
+            return Ok(());
+        };
+        if matches.next().is_some() {
+            return Err("ambiguous pending namespace".into());
+        }
+        let deadline = *self
+            .wait_deadline
+            .get_or_insert_with(|| self.deadline.min(Instant::now() + Duration::from_secs(5)));
+        let ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        if ms == 0 {
+            return Err("namespace wait budget exceeded".into());
+        }
+        let name = item["namespace"]["name"]
+            .as_str()
+            .ok_or("invalid namespace")?;
+        let result = (self.action)(
+            json!({"op":"wait_namespace","name":name,"generation":item["generation"],"timeoutMs":ms as u64}),
+        )?;
+        match result["status"].as_str() {
+            Some("ready") => self.reload_catalog(),
+            Some(status @ ("failed" | "retired" | "timeout")) => {
+                Err(format!("namespace {name}: {status}"))
+            }
+            _ => Err("invalid namespace wait response".into()),
+        }
+    }
+    fn describe_namespace(&mut self, name: &str) -> Result<String, String> {
+        self.check()?;
+        if name.is_empty() || name.len() > 96 {
+            return Err("invalid namespace name".into());
+        }
+        self.import_namespace(name, true)?;
+        let response = (self.action)(json!({"op":"describe_namespace","name":name}))?;
+        let namespace = &response["namespace"];
+        let mut public = public_namespace(namespace)?;
+        if let Some(text) = namespace.get("instructions") {
+            if !text.as_str().is_some_and(|text| text.len() <= 8192) {
+                return Err("invalid namespace instructions".into());
+            }
+            public["instructions"] = text.clone();
+        }
+        Ok(public.to_string())
+    }
+}
+
 fn run(
     code: &str,
     bridge: &Rc<RefCell<Bridge>>,
@@ -594,35 +806,7 @@ fn run(
     if code.len() > MAX_CODE {
         return Err("code budget exceeded".into());
     }
-    let mut catalog = Vec::new();
-    let mut offset = 0;
-    loop {
-        bridge.borrow().check()?;
-        let page = list_page(&*bridge.borrow().action, offset, 32)?;
-        catalog.extend(
-            page["tools"]
-                .as_array()
-                .ok_or("invalid catalog")?
-                .iter()
-                .cloned(),
-        );
-        if catalog.len() > 1024
-            || serde_json::to_vec(&catalog)
-                .map_err(|e| e.to_string())?
-                .len()
-                > MAX_JSON
-        {
-            return Err("full catalog budget exceeded".into());
-        }
-        match page["nextOffset"].as_u64() {
-            Some(n) => offset = n,
-            None => break,
-        }
-    }
-    bridge.borrow_mut().names = catalog
-        .iter()
-        .filter_map(|t| t["name"].as_str().map(str::to_owned))
-        .collect();
+    bridge.borrow_mut().reload_catalog()?;
     let memory_failed = bridge.borrow().memory_failed.clone();
     let rt = Runtime::new_with_alloc(Heap::new(MEMORY, memory_failed.clone()))
         .map_err(|e| e.to_string())?;
@@ -729,6 +913,40 @@ fn run(
             reference_ops.set("read", read)?;
             reference_ops.set("release", release)?;
             reference_ops.set("select", select_ref)?;
+            let catalog_state = bridge.clone();
+            let catalog = Function::new(ctx.clone(), move || {
+                catalog_state.borrow().catalog_json.clone()
+            })?;
+            let namespace_state = bridge.clone();
+            let describe = Function::new(ctx.clone(), move |ctx: Ctx<'_>, name: String| {
+                namespace_state
+                    .borrow_mut()
+                    .describe_namespace(&name)
+                    .map_err(|e| Exception::throw_message(&ctx, &e))
+            })?;
+            let prefixes: Vec<_> = bridge
+                .borrow()
+                .connecting
+                .iter()
+                .filter_map(|v| {
+                    v["namespace"]["name"]
+                        .as_str()
+                        .map(|name| format!("{name}__"))
+                })
+                .collect();
+            let discovery_state = bridge.clone();
+            let discover = Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'_>, op: String, args: String| {
+                    discovery_state
+                        .borrow_mut()
+                        .discover(&op, &args)
+                        .map_err(|e| Exception::throw_message(&ctx, &e))
+                },
+            )?;
+            reference_ops.set("discover", discover)?;
+            reference_ops.set("catalog", catalog)?;
+            reference_ops.set("describe", describe)?;
             let factory: Function = ctx.eval(include_str!("guest.js"))?;
             let settle: Function = factory.call((
                 start,
@@ -736,7 +954,7 @@ fn run(
                 emit,
                 select,
                 reference_ops,
-                serde_json::to_string(&catalog).unwrap_or_default(),
+                json!(prefixes).to_string(),
             ))?;
             let promise: Promise =
                 ctx.eval(format!("(async function() {{ 'use strict';\n{code}\n}})()"))?;

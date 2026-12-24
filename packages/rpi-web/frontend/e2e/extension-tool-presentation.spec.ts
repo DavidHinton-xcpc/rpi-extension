@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   extensionToolPresentation,
   extensionToolTarget,
+  nativeToolPresentation,
 } from "../src/extensionToolPresentation";
 
 const catalog = JSON.parse(
@@ -93,4 +94,20 @@ test("uses native operation and numeric arguments and matches dynamic tool names
   );
   expect(extensionToolPresentation("custom_extension_tool")).toBeUndefined();
   expect(extensionToolPresentation("__proto__")).toBeUndefined();
+});
+
+
+test("native tool presentation keeps identity and rejects control characters", () => {
+  const frame = {
+    version: 1, shell: "self", slot: "call", label: "Echo input",
+    fields: [{ name: "text", value: "hello" }],
+  };
+  expect(nativeToolPresentation(frame, "echo", "call")).toBe("Echo input  text=hello [echo]");
+  expect(nativeToolPresentation(frame, "echo", "result")).toBeUndefined();
+  for (const update of [
+    { label: "a\u001b[35m" }, { label: "\u202e" }, { label: "x".repeat(97) },
+    { shell: "html" }, { version: 2 }, { fields: [{ name: "key", value: {} }] },
+  ]) {
+    expect(nativeToolPresentation({ ...frame, ...update }, "echo", "call")).toBeUndefined();
+  }
 });

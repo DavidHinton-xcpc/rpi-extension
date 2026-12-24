@@ -69,8 +69,10 @@ import { ShellCommand } from "./ShellCommand";
 import { GrepResult, parseGrepOutput } from "./GrepResult";
 import {
   extensionToolPresentation,
+  nativeToolPresentation,
   type ExtensionToolGroup,
 } from "./extensionToolPresentation";
+import { NativeToolBlocks } from "./NativeToolBlocks";
 import { StructuredToolResult } from "./StructuredToolResult";
 import { playwrightFailure, ShellTestFailure } from "./ShellTestFailure";
 import { SessionAnswerBadge, SessionIssueBadge } from "./SessionIssueBadge";
@@ -2855,10 +2857,19 @@ export default function App() {
     const result = ended ? event.result : event.partialResult;
     const id =
       typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+    const presentation = nativeToolPresentation(
+      event.toolPresentation,
+      String(event.toolName ?? "tool"),
+      started ? "call" : "result",
+    );
     setRows((previous) =>
       upsertTool(previous, String(event.toolCallId ?? seq), {
         nativeToolCallId: id,
         name: String(event.toolName ?? "tool"),
+        presentation,
+        presentationBlocks: presentation && !started
+          ? (event.toolPresentation as Record<string, unknown>).blocks
+          : undefined,
         args: ended ? undefined : event.args,
         result: started ? undefined : result,
         images: started ? undefined : imageBlocksOf(result),
@@ -9612,7 +9623,9 @@ function ToolRowView({
       language={language}
     />
   ));
-  const summary = toolSummary(row.name, row.args, row.status, language);
+  const summary = row.presentation
+    ? { summaryLabel: row.presentation, target: "" }
+    : toolSummary(row.name, row.args, row.status, language);
   const outputHeading = (resultKind === "search" ? "toolMatches" : resultKind === "directory" ? "toolDirectoryContents" : resultKind === "page" ? "toolPageExcerpt" : undefined) ??
     (formattedJson ? "toolStructuredOutput" : "output");
   return (
@@ -9631,6 +9644,7 @@ function ToolRowView({
         }
       >
         <div className="tool-detail">
+          <NativeToolBlocks blocks={row.presentationBlocks} />
           {!showReadImages && (
             readResultText !== null ? (
               <ReadCode path={readPath} text={readResultText} range={readRange} language={language} />

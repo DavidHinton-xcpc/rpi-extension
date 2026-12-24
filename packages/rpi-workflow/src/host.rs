@@ -199,6 +199,7 @@ pub fn catalog(runtime: &impl Runtime, budget: &Budget<'_>) -> Result<HashSet<St
 
 pub struct Outcome {
     pub details: Value,
+    pub structured_content: Option<Value>,
     pub is_error: bool,
     pub terminate: bool,
 }
@@ -249,6 +250,7 @@ pub fn invoke(
                 let details = object.remove("details").unwrap_or(Value::Null);
                 return Ok(Outcome {
                     details,
+                    structured_content: object.remove("structuredContent"),
                     is_error,
                     terminate,
                 });

@@ -437,7 +437,11 @@ def verify_abort_reclaims_images(host, tui, root, env, server, *, remote=None, d
                 elif pending_switch == "clone":
                     terminal.wait_for(b"Session switch cancelled.", offset=abort_at, timeout=35)
                 else:
-                    terminal.wait_for(b"Recovered 2 queued draft(s)", timeout=35)
+                    # The final abort event can replace the recovery notice in
+                    # the same repaint. Check the restored editor, then submit
+                    # both drafts below and verify the provider's image pairs.
+                    terminal.wait_screen("Images attached: 1", timeout=35)
+                    terminal.wait_screen("queue fixture recovered red", after="Images attached: 1")
             terminal.wait_settled(offset=abort_at, state=b"idle", timeout=30)
             server.queue_release.set()
             terminal.wait_screen("Images attached: 1")
@@ -805,7 +809,10 @@ def verify_prompt_recall(host, tui, root, env, server):
         offset = len(terminal.output)
         try:
             terminal.send(b"tree fixture searchsample\r")
-            terminal.wait_screen("Working")
+            terminal.wait_for(b"Working", offset=offset)
+            # Working can precede insertion of the submitted user row. The
+            # provider remains gated while the scroll document catches up.
+            terminal.wait_screen("tree fixture searchsample")
             terminal.send(b"\x1b[102;6usearchsample")
             terminal.wait_screen("Search: searchsample")
             terminal.wait_screen("1/1")

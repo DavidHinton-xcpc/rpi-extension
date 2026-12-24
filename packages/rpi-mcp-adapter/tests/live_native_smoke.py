@@ -33,6 +33,8 @@ def fixture(root):
             (root / 'launch-cwd').write_text(str(Path.cwd()))
             with (root / 'starts').open('a') as log:
                 print(os.getpid(), file=log)
+            while (root / 'hold-discovery').exists():
+                time.sleep(.02)
             if (root / 'unavailable').exists():
                 return
             if (root / 'stalled').exists():
@@ -96,7 +98,7 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def run(root, server, runtime, plugin, legacy, restricted, deferred, exact, automatic, project_trust):
+def run(root, server, runtime, plugin, legacy, restricted, deferred, exact, automatic, project_trust, pending_codemode=None, loadout=False):
     server.requests, server.plan = [], []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     agent = root / 'agent'
@@ -127,6 +129,12 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred, exact, auto
             cmd.remove('--no-approve')
             if project_trust == 'approved':
                 cmd.append('--approve')
+        if pending_codemode:
+            cmd += ['--extension', pending_codemode]
+            if loadout:
+                (agent / 'plugin-loadout.json').write_text(json.dumps([{'plugin': str(pending_codemode), 'tool': 'codemode'}]))
+            target['exposure'] = 'codemode'
+            (root / 'hold-discovery').touch()
         target['autoDiscover'] = True
         def update(**changes):
             target.update(changes)
@@ -210,6 +218,93 @@ def run(root, server, runtime, plugin, legacy, restricted, deferred, exact, auto
                         time.sleep(.05)
 
                 echo, old = 'mcp__demo__echo', 'mcp__demo__old'
+                if pending_codemode:
+                    wait_for(starts)
+                    request, listing = prompt('codemode', {'action': 'list'})
+                    if loadout:
+                        assert 'mcp__demo is connecting' in model_tools(request)['codemode']['description']
+                    page = json.loads(listing)
+                    pending, = page['pendingNamespaces']
+                    assert pending['namespace']['name'] == 'mcp__demo', pending
+                    assert pending['namespace']['aliases'] == ['demo'] and pending['status'] == 'connecting'
+                    assert not any(t['name'].startswith('mcp__') for t in page['tools'])
+                    code = """const key = ['mcp','demo','echo'].join('__');
+                        const r = await tools[key]({first:'pending'});
+                        return [r.content[0].text, tools.describeNamespace('demo').name,
+                                tools.list().some(t => t.name === key)];"""
+                    # An unrelated script must not wait for the stalled adapter.
+                    _, result = prompt('codemode', {'code': '/* mcp__demo__echo */ return 7', 'timeoutMs': 800})
+                    assert json.loads(result)['result'] == 7, result
+                    _, result = prompt('codemode', {'code': code, 'timeoutMs': 160})
+                    assert json.loads(result)['status'] == 'timed_out' or 'timeout' in result, result
+                    server.plan.append(('codemode', {'code': code}))
+                    print(json.dumps({'type': 'prompt', 'id': 'waiting', 'message': 'cancel discovery wait'}),
+                          file=proc.stdin, flush=True)
+                    while frames.get(timeout=5)['type'] != 'tool_execution_start':
+                        pass
+                    time.sleep(.15)
+                    started = time.monotonic()
+                    print(json.dumps({'type': 'abort', 'id': 'cancel'}), file=proc.stdin, flush=True)
+                    settled = aborted = False
+                    while not (settled and aborted):
+                        event = frames.get(timeout=3)
+                        settled |= event['type'] == 'agent_settled'
+                        if event.get('id') == 'cancel':
+                            assert event['success'], event
+                            aborted = True
+                    assert time.monotonic() - started < 3
+                    assert not (root / 'calls').exists()
+                    (root / 'unavailable').touch()
+                    release = threading.Timer(.5, (root / 'hold-discovery').unlink)
+                    release.start()
+                    _, result = prompt('codemode', {'code': code})
+                    release.join()
+                    assert 'namespace mcp__demo: failed' in result, result
+                    (root / 'hold-discovery').touch()
+                    (root / 'unavailable').unlink()
+                    wait_for(lambda: len(starts()) >= 2)
+                    _, listing = prompt('codemode', {'action': 'list'})
+                    retry, = json.loads(listing)['pendingNamespaces']
+                    assert retry['generation'] > pending['generation'], retry
+                    release = threading.Timer(.6, (root / 'hold-discovery').unlink)
+                    release.start()
+                    # Search by alias while connecting, then invoke without a second wait.
+                    lookup = """const found = await searchTools('echo', {namespace:'demo',limit:1});
+                        const ns = await describeNamespace('demo');
+                        const text = await api('demo.echo');
+                        if (found[0].name !== 'mcp__demo__echo' || !ns.tools.includes(found[0].name)
+                            || !text.includes('mcp__demo__echo') || !(await describeTool(found[0].name)))
+                            throw Error('lookup did not observe the publication');
+"""
+                    before, result = prompt('codemode', {'code': lookup + code})
+                    release.join()
+                    assert echo not in model_tools(before)
+                    assert json.loads(result)['result'] == ['called echo', 'mcp__demo', True], result
+                    request, listing = prompt('codemode', {'action': 'list'})
+                    if loadout:
+                        description = model_tools(request)['codemode']['description']
+                        assert 'is connecting' not in description and echo in description, description
+                    page = json.loads(listing)
+                    assert not page.get('pendingNamespaces'), page
+                    tool = next(t for t in page['tools'] if t['name'] == echo)
+                    assert tool['namespace'] == pending['namespace'], tool
+                    assert len((root / 'calls').read_text().splitlines()) == 1
+                    (root / 'hold-discovery').touch()
+                    n = len(starts())
+                    command('reload_resources')
+                    tools([])
+                    # A reloaded adapter starts its monitor at the next AgentStart.
+                    command('prompt', message='start the refreshed session')
+                    wait_for(lambda: len(starts()) > n)
+                    _, listing = prompt('codemode', {'action': 'list'})
+                    page = json.loads(listing)
+                    assert len(page['pendingNamespaces']) == 1 and not any(
+                        t['name'].startswith('mcp__') for t in page['tools']), page
+                    assert len((root / 'calls').read_text().splitlines()) == 1
+                    command('stop')
+                    assert proc.wait(timeout=10) == 0
+                    print('PASS pending discovery, timeout, failed, retry, same-invocation CodeMode call and reload')
+                    return
                 if project_trust == 'approved':
                     tools([echo, old])
                     assert len(starts()) == 1 and not server.requests
@@ -421,10 +516,13 @@ if __name__ == '__main__':
         parser.add_argument('--deferred', action='store_true')
         parser.add_argument('--exact', action='store_true')
         parser.add_argument('--automatic', action='store_true')
+        parser.add_argument('--pending-codemode', type=Path)
+        parser.add_argument('--loadout', action='store_true')
         parser.add_argument('--project-trust', choices=('approved', 'ambient'))
         args = parser.parse_args()
         if args.project_trust and (not args.automatic or args.exact):
             parser.error('--project-trust requires --automatic without --exact')
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Model) as http:
             run(Path(tmp).resolve(), http, args.runtime.resolve(strict=True), args.plugin.resolve(strict=True),
-                args.legacy, args.restricted, args.deferred, args.exact, args.automatic, args.project_trust)
+                args.legacy, args.restricted, args.deferred, args.exact, args.automatic or bool(args.pending_codemode), args.project_trust,
+                args.pending_codemode.resolve(strict=True) if args.pending_codemode else None, args.loadout)

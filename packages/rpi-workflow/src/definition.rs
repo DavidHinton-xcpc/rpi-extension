@@ -23,6 +23,8 @@ pub struct Definition {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Step {
     pub id: String,
+    #[serde(default, skip_serializing_if = "ResultSource::is_details")]
+    pub result_source: ResultSource,
     pub tool: String,
     #[serde(default)]
     pub arguments: Map<String, Value>,
@@ -139,6 +141,20 @@ impl Definition {
             previous.insert(step.id.as_str());
         }
         bound(self, MAX_DEFINITION_BYTES, "workflow definition")
+    }
+}
+
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum ResultSource {
+    #[default]
+    Details,
+    StructuredContent,
+}
+
+impl ResultSource {
+    fn is_details(&self) -> bool {
+        matches!(self, Self::Details)
     }
 }
 

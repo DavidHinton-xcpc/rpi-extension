@@ -25,7 +25,7 @@ The extension owns the definition format, validation, and execution lifecycle. O
 | `list` | Optional `after` and `limit` | Returns IDs and latest revision numbers. Pass `nextAfter` to continue. |
 | `get` | `id`, optional `revision` | Reads the selected revision, defaulting to the latest. |
 | `check` | `id`, optional `revision` and `input` | Returns `healthy` and step diagnostics. Checks reference rules, supplied inputs, provable argument size limits, and active tool names without running steps. |
-| `run` | `id`, optional `revision`, `input`, `timeoutMs`, `acknowledgeRunId` | Pins the selected revision at launch. Returns the run status and, on success, the final step's structured tool details as `output`. |
+| `run` | `id`, optional `revision`, `input`, `timeoutMs`, `acknowledgeRunId` | Pins the selected revision at launch. Returns the run status and, on success, the final step's selected result as `output`. |
 | `status` | `id` | Returns the latest checkpoint for this workflow on the active session branch. |
 
 Definitions persist under `.rpi/workflows/` in the host's workspace directory. Revision files are immutable through the tool. The update operation checks the expected revision and publishes the next file without overwriting a concurrent writer. Old revisions stay available through `get`, `check`, and `run`. The first list page scans the project. Continuation pages may reuse the sorted workflow IDs for up to five seconds while the directory modification time matches. Each page reads current revisions.
@@ -46,7 +46,16 @@ The [Todo follow-up template](examples/todo-follow-up.json) uses `rpi-todo`. Its
 {"action":"run","id":"follow-up","revision":1,"input":{"text":"Review the release notes"}}
 ```
 
-Argument values can reference any part of the workflow input with `{"$input":"/text"}` or an earlier step's structured `details` with `{"$step":{"id":"list","pointer":"/nextId"}}`. The pointer is a JSON Pointer, with `""` selecting the whole value. Use references as JSON values inside objects or arrays. Tool names, argument keys, and step order are fixed by the definition. Keep secrets out of reusable templates and definitions.
+Argument values can reference any part of the workflow input with `{"$input":"/text"}` or an earlier step's selected output with `{"$step":{"id":"list","pointer":"/nextId"}}`. The pointer is a JSON Pointer, with `""` selecting the whole value. Use references as JSON values inside objects or arrays. Tool names, argument keys, and step order are fixed by the definition. Keep secrets out of reusable templates and definitions.
+
+### Choosing a step output
+
+A step defaults to `"resultSource":"details"`, including existing saved workflows.
+Set `"resultSource":"structuredContent"` on the producing step to use its machine-readable
+output for later `$step` references or the final report. An explicit JSON `null` is a
+valid value. If the host or tool omits the requested field, execution stops after recording
+the confirmed step. The workflow never substitutes raw details for a missing field.
+The 256 KiB budget applies to selected results. Checkpoints omit both payloads.
 
 ## Checkpoints and interrupted runs
 
@@ -67,5 +76,9 @@ python3 packages/rpi-workflow/tests/native_workflow_smoke.py \
   --workflow ./target/debug/librpi_workflow.dylib \
   --todo ./target/debug/librpi_todo.dylib
 ```
+
+Pass `--contract-stub /path/to/libplugin_stub.dylib` with a host and fixture built
+from the companion pi-rust branch to verify argument preparation and passing
+`structuredContent` between two steps. Use `.so` or `.dll` on other platforms.
 
 The native smoke uses a temporary project, profile and session with a deterministic local model fixture. It exercises template creation, read-only checks, cross-extension execution, revision updates, and recovery from a dispatch checkpoint after branch navigation and process restart.

@@ -97,10 +97,9 @@ impl Provider for OpenCodeGoProvider {
         for (name, value) in [
             (
                 SESSION_HEADER,
-                options
-                    .session_id
-                    .as_deref()
-                    .filter(|id| !id.trim().is_empty()),
+                options.session_id.as_deref().filter(|id| {
+                    options.cache_retention != rpi_ai::CacheRetention::None && !id.trim().is_empty()
+                }),
             ),
             ("user-agent", Some(USER_AGENT)),
         ] {

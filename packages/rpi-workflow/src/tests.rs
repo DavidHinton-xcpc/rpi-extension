@@ -183,6 +183,7 @@ struct State {
     lose_child: bool,
     cancel_at_dispatch_checkpoint: bool,
     child_error: bool,
+    structured: Option<Value>,
     terminal: bool,
     tools_unavailable: bool,
 }
@@ -248,10 +249,14 @@ impl Runtime for Host {
                         self.cancelled.store(true, Ordering::Release);
                         Ok(json!({"requestId":"child","status":"running"}))
                     }
-                    "poll" => Ok(
-                        json!({"requestId":"child","status":"done","isError":state.child_error,
-                        "result":{"details":{"key":123},"terminate":state.terminal}}),
-                    ),
+                    "poll" => {
+                        let mut reply = json!({"requestId":"child","status":"done","isError":state.child_error,
+                            "result":{"details":{"key":123},"terminate":state.terminal}});
+                        if let Some(value) = &state.structured {
+                            reply["result"]["structuredContent"] = value.clone();
+                        }
+                        Ok(reply)
+                    }
                     "cancel" | "dispose" => Ok(json!({"requestId":"child"})),
                     _ => panic!("unexpected tool operation {op}"),
                 }
@@ -291,6 +296,51 @@ fn execute(host: &Host, project: &Project, acknowledgment: Option<&str>) -> crat
         },
     )
     .unwrap()
+}
+
+#[test]
+fn structured_step_source_is_explicit_bounded_and_distinguishes_missing_from_null() {
+    use crate::definition::ResultSource;
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::new(dir.path()).unwrap();
+    let mut revision = saved();
+    assert!(!serde_json::to_string(&revision)
+        .unwrap()
+        .contains("resultSource"));
+    revision.definition.steps[0].result_source = ResultSource::StructuredContent;
+    let run_with = |value: Option<Value>, saved: &Revision| {
+        let host = Host::default();
+        host.state.borrow_mut().structured = value;
+        let reply = run::execute(
+            &host,
+            &budget(&host),
+            Launch {
+                project: &project,
+                session_id: "session",
+                saved,
+                input: &json!({"key/with-slash":42}),
+                acknowledge_run_id: None,
+            },
+        )
+        .unwrap();
+        (reply, host.state.into_inner())
+    };
+    let (reply, state) = run_with(Some(json!({"key":"from-output"})), &revision);
+    assert_eq!(state.starts[1]["nested"], json!(["from-output"]));
+    assert_eq!(reply.details["output"], json!({"key":123}));
+    assert!(!serde_json::to_string(&state.entries)
+        .unwrap()
+        .contains("from-output"));
+    for value in [None, Some(json!({"key":"x".repeat(256*1024)}))] {
+        let (reply, state) = run_with(value, &revision);
+        assert_eq!(reply.details["status"], "failed");
+        assert_eq!(reply.details["completedSteps"], json!(["fetch"]));
+        assert_eq!(state.starts.len(), 1);
+    }
+    revision.definition.steps.truncate(1);
+    let (reply, _) = run_with(Some(Value::Null), &revision);
+    assert_eq!(reply.details["status"], "completed");
+    assert_eq!(reply.details.get("output"), Some(&Value::Null));
 }
 
 #[test]

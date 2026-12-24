@@ -67,7 +67,7 @@ def branch(rpc, kind, limit=1):
     return result["entries"]
 
 
-def smoke(rpi, workflow_plugin, todo_plugin):
+def smoke(rpi, workflow_plugin, todo_plugin, contract_stub=None):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -90,6 +90,9 @@ def smoke(rpi, workflow_plugin, todo_plugin):
                        "--extension", str(workflow_plugin), "--extension", str(todo_plugin),
                        "--session-dir", str(root / "sessions"), "--no-builtin-tools", "--no-skills",
                        "--no-context-files", "--no-prompt-templates", "--approve"]
+            if contract_stub:
+                command += ["--extension", str(contract_stub.resolve())]
+                env.update(RPI_PLUGIN_STUB_TOOL_CONTRACT="1", RPI_PLUGIN_STUB_LAZY_TOOLS="0")
             template = json.loads((PACKAGE / "examples/todo-follow-up.json").read_text(encoding="utf-8"))
             workflow_id = "follow-up"
             journal = f"rpi-workflow-v1.{workflow_id}"
@@ -97,6 +100,19 @@ def smoke(rpi, workflow_plugin, todo_plugin):
             try:
                 assert workflow(rpc, action="list")["workflows"] == []
                 assert not (root / ".rpi" / "workflows").exists()
+                if contract_stub:
+                    steps = [
+                        {"id": "source", "tool": "echo", "resultSource": "structuredContent",
+                         "arguments": {"legacyText": "verified"}},
+                        {"id": "target", "tool": "echo", "resultSource": "structuredContent",
+                         "arguments": {"text": {"$step": {"id": "source", "pointer": "/echo"}}}},
+                    ]
+                    workflow(rpc, action="create", id="structured", definition={"steps": steps})
+                    result = workflow(rpc, action="run", id="structured")
+                    assert result["output"] == {"echo": "verified"}, result
+                    entries = branch(rpc, "rpi-workflow-v1.structured", limit=6)
+                    assert entries and "verified" not in json.dumps(entries), entries
+                    print("PASS prepared arguments, two structured steps and output-free checkpoints")
                 created = workflow(rpc, action="create", id=workflow_id, template=template)
                 assert created["revision"] == 1 and created["template"] == {"id": "todo/follow-up", "version": 1}
                 assert workflow(rpc, action="check", id=workflow_id)["healthy"] is True
@@ -178,5 +194,6 @@ if __name__ == "__main__":
     parser.add_argument("--rpi", type=Path, required=True)
     parser.add_argument("--workflow", type=Path, required=True)
     parser.add_argument("--todo", type=Path, required=True)
+    parser.add_argument("--contract-stub", type=Path, help="pi-rust plugin-stub with native tool contracts")
     args = parser.parse_args()
-    smoke(args.rpi.resolve(), args.workflow.resolve(), args.todo.resolve())
+    smoke(args.rpi.resolve(), args.workflow.resolve(), args.todo.resolve(), args.contract_stub)

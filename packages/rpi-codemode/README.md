@@ -62,6 +62,52 @@ Each child keeps the normal validation, approval and cancellation path.
 Revocation blocks new calls even inside a program with a cached list.
 See [MCP setup and tests](../rpi-mcp-adapter/README.md#codemode-only-tools).
 
+### Preview grouped tool descriptions
+
+The companion SDK exposes `register_prepare_loadout`. To build against the
+matching checkout without changing the workspace lock, run the following from
+the extension repository. Use a fresh output directory.
+
+```sh
+python3 packages/rpi-codemode/build-loadout.py "$native" "$out"
+```
+
+Grant the preview library's absolute path and the `codemode` tool in the user
+agent directory's `plugin-loadout.json`. The normal pinned build keeps its
+static description. The preview adds names of callable CodeMode tools grouped
+by namespace, plus connecting namespaces. It leaves all direct tool declarations
+unchanged. The live MCP loopback test accepts `--loadout` with the preview.
+
+```sh
+python3 -B packages/rpi-mcp-adapter/tests/codemode_smoke.py "$native/target/debug/rpi" "$plugin" "$out/target/debug/librpi_codemode.dylib" --automatic --loadout
+```
+
+## Read-only discovery inside a script
+
+The following helpers inspect the effective catalog. An explicit namespace
+lookup waits for a pending publication using the same deadline as tool calls.
+Searching across all namespaces reads currently available tools immediately.
+
+```js
+const matches = await searchTools("read page", { namespace: "docs", limit: 3 });
+const group = await describeNamespace("docs");
+const declaration = matches.length ? await describeTool(matches[0].name) : undefined;
+return { matches, group, declaration, help: await api("docs", { query: "read" }) };
+```
+
+- `api(...namesOrQueries)` returns text, accepts arrays and limits output to
+  64 KiB. With no arguments it lists callable names and connecting groups.
+- `searchTools(query, options)` returns names and descriptions ranked with
+  BM25. An exact name takes priority. `limit` defaults to 8 and accepts 1–32.
+- `describeTool(name)` returns a declaration with input parameters, optional
+  structured output schema and author guidelines. Unknown names yield `undefined`.
+- `describeNamespace(name)` resolves names and aliases and includes member tool
+  names and optional instructions. Unknown groups yield `undefined`.
+
+Discovery allows 128 lookups per script. Each accepts at most 32 arguments and
+8 KiB of encoded input. Use the exact names returned by the catalog for calls.
+Search cannot activate deferred tools or change the model's selection.
+
 ## Public API
 
 ```json
@@ -72,9 +118,14 @@ Returns `{protocolVersion:1,capabilities:{resultEnvelope:1,hostAccounting:1,
 parentProgress:1,losslessValues:1,resultReferences:1,contentAttachments:1},tools:[{name,description,
 parameters}],nextOffset:number|null}` in the result summary's structured details.
 Pass `nextOffset` as the next `offset` until it is `null`. The list covers the
-effective invocation catalog and excludes self and ancestor tools. Catalogs
-follow native batch boundaries and freeze for one execution. Added tool names
-carry accounting metadata.
+effective invocation catalog and excludes self and ancestor tools. The initial bindings remain fixed. A host supporting pending discovery may also
+return `pendingNamespaces` with the namespace summary, status and generation.
+Calling a matching `<namespace>__<tool>` waits for that publication, including
+when the name is computed in JavaScript. All waits in one script share five
+seconds from the first wait and respect the shorter execution deadline. A
+successful wait refreshes the effective catalog before starting the child.
+Explicit selections, exact resource profiles and nested programs keep their
+initial catalog. Added tool names in results carry accounting metadata.
 
 ```json
 {"code":"const r = await tools.read({path:'Cargo.toml'}); print(r.content.length); return r.details;","timeoutMs":30000}
@@ -95,7 +146,7 @@ configuration uses the documented parameters.
 
 - `await tools.<name>(args)` / `await tools.call(name,args)` require JSON object
   arguments. Use tools.call for punctuation or helper collisions
-  **call/list/emit/result/release**. Ordinary native isError rejects with an Error
+  **call/list/emit/result/release/describeNamespace**. Ordinary native isError rejects with an Error
   carrying the finalized result or receipt at `error.result`. Lifecycle failures
   abort even if caught.
 - Read `r.structuredContent` for optional machine-readable output. Missing output
@@ -105,7 +156,13 @@ configuration uses the documented parameters.
 - Results retain native content (including images), details, terminate,
   addedToolNames and usage where supplied. Small results are mutable. Large
   receipts are read-only, as described below.
-- `tools.list()` returns a fresh JSON copy of the bounded frozen catalog.
+- `tools.describeNamespace(name)` requests the full namespace, including optional
+  instructions, by name or unambiguous alias. This requires a matching host.
+- `tools.list()` returns a fresh JSON copy of the current bounded catalog. The
+  optional `outputSchema` describes the child's `structuredContent`. The host
+  validates successful results for tools that declare it. Optional `annotations`
+  report author-supplied behavior hints, including explicit `false` values.
+  Every call still requires the host's usual permission checks.
 - `tools.emit(resultOrContentArray, indices?)` selects ordered inline or genuine
   large-receipt text/image content while returning another summary. Large receipt
   emission needs no JS payload read or native-payload FFI transport. Small ordinary

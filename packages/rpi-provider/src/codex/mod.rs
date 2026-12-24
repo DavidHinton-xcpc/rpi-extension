@@ -103,7 +103,9 @@ impl Provider for CodexProvider {
         let request_options = json!({
             "apiKey": options.api_key,
             "reasoning": reasoning,
-            "sessionId": options.session_id,
+            // The transport derives both the cache key and affinity headers
+            // from this optional value. Disabled requests bypass its session map.
+            "sessionId": options.session_id.as_deref().filter(|_|options.cache_retention!=rpi_ai::CacheRetention::None),
             "temperature": options.temperature,
         });
         let model = serde_json::to_value(model).unwrap_or(Value::Null);

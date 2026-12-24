@@ -103,6 +103,8 @@ struct Seen {
     authorization: String,
     account: String,
     openai_beta: String,
+    session: String,
+    client_request: String,
     body: Value,
 }
 
@@ -159,6 +161,8 @@ async fn read_request(socket: &mut TcpStream) -> Seen {
         authorization: header("authorization"),
         account: header("chatgpt-account-id"),
         openai_beta: header("openai-beta"),
+        session: header("session-id"),
+        client_request: header("x-client-request-id"),
         body,
     }
 }
@@ -684,20 +688,30 @@ async fn shared_image_routes_each_registration_and_tears_it_down_independently()
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let mut ids = Vec::new();
-        for _ in 0..3 {
+        for index in 0..4 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let seen = read_request(&mut socket).await;
-            ids.push(seen.body["prompt_cache_key"].as_str().unwrap().to_owned());
+            if index == 2 {
+                assert!(seen.session.is_empty() && seen.client_request.is_empty());
+                assert!(seen.body.get("prompt_cache_key").is_none());
+            } else {
+                let key = seen.body["prompt_cache_key"].as_str().unwrap();
+                assert_eq!(seen.session, key);
+                assert_eq!(seen.client_request, key);
+                assert_ne!(key, "same-host-session");
+                ids.push(key.to_owned());
+            }
             respond_json(&mut socket, 400, "{}").await;
         }
         assert_ne!(ids[0], ids[1]);
         assert_eq!(ids[1], ids[2]);
     });
-    let stream = |provider: Arc<dyn Provider>| {
+    let stream = |provider: Arc<dyn Provider>, retention| {
         let base = &base;
         async move {
             let mut options = options(&access_jwt("acct-shared-image"));
             options.session_id = Some("same-host-session".into());
+            options.cache_retention = retention;
             options.max_retries = Some(0);
             let mut stream = provider
                 .stream_simple(&model(base), &context(), &options)
@@ -706,8 +720,9 @@ async fn shared_image_routes_each_registration_and_tears_it_down_independently()
             assert_eq!(terminals, 1);
         }
     };
-    stream(first_provider).await;
-    stream(second_provider.clone()).await;
+    stream(first_provider, rpi_ai::CacheRetention::Short).await;
+    stream(second_provider.clone(), rpi_ai::CacheRetention::Short).await;
+    stream(second_provider.clone(), rpi_ai::CacheRetention::None).await;
 
     first.begin_shutdown();
     assert!(begin(&first_snapshot)
@@ -717,7 +732,7 @@ async fn shared_image_routes_each_registration_and_tears_it_down_independently()
     drop(first_snapshot);
     drop(first);
     assert!(begin(&second_snapshot).is_ok());
-    stream(second_provider).await;
+    stream(second_provider, rpi_ai::CacheRetention::Long).await;
     tokio::time::timeout(Duration::from_secs(5), server)
         .await
         .unwrap()

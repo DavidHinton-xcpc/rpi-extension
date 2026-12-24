@@ -1,4 +1,4 @@
-(function(start, log, emit, select, referenceOps, catalogJSON) {
+(function(start, log, emit, select, referenceOps, prefixesJSON) {
   "use strict";
   // Capture bridge dependencies before guest code can replace their globals or
   // prototypes. Native closures and request tokens stay inside this lexical scope.
@@ -15,7 +15,10 @@
   const remove = pending.delete.bind(pending);
   const finalized = new WeakMap();
   const mark = finalized.set.bind(finalized), nativeError = finalized.get.bind(finalized);
-  const catalog = parse(catalogJSON);
+  const catalogJSON = referenceOps.catalog, describe = referenceOps.describe;
+  const catalog = parse(catalogJSON());
+  const prefixes = parse(prefixesJSON);
+  const startsWith = Function.prototype.call.bind(String.prototype.startsWith);
   const tools = create(null);
   // Only plain parsed JSON is traversed, using captured intrinsics and indexed
   // work lists: guest-modified prototypes/iterators cannot intercept freezing.
@@ -165,14 +168,38 @@
     if (provenance === undefined) throw new Error_("tools.release requires a native result");
     return release(provenance.token);
   });
-  tools.list = freeze(() => parse(catalogJSON));
+  tools.list = freeze(() => parse(catalogJSON()));
+  tools.describeNamespace = freeze(name => {
+    if (typeof name !== "string") throw new Error_("namespace name must be a string");
+    return parse(describe(name));
+  });
   for (const tool of catalog) {
-    if (tool.name !== "call" && tool.name !== "list" && tool.name !== "emit" && tool.name !== "result" && tool.name !== "release")
+    if (!owns(tools, tool.name))
       tools[tool.name] = freeze(args => call(tool.name, args));
   }
   const expose = (name, value) => define(globalThis, name,
     {value: freeze(value), writable: false, configurable: false});
-  expose("tools", tools);
+  // Pending prefixes are hints only. The native start guard checks the refreshed
+  // effective catalog before any child is created, including computed keys.
+  const discover = referenceOps.discover;
+  for (const method of ["api", "searchTools", "describeTool", "describeNamespace"]) {
+    expose(method, async (...args) => {
+      const value = parse(discover(method, stringify(args)));
+      return value === null ? undefined : value;
+    });
+  }
+  freeze(tools);
+  expose("tools", prefixes.length === 0 ? tools : new Proxy(tools, {
+    get(target, key) {
+      if (owns(target, key)) return target[key];
+      if (typeof key === "string") {
+        for (let i = 0; i < prefixes.length; i++) {
+          if (startsWith(key, prefixes[i])) return freeze(args => call(key, args));
+        }
+      }
+      return undefined;
+    }
+  }));
   const output = level => freeze((...args) => {
     let text = "";
     for (let i = 0; i < args.length; i++) {
