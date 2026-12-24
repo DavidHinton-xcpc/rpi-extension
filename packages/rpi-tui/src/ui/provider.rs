@@ -1,6 +1,7 @@
+use super::layout::ThemedRule;
 use super::{safe_text, DialogEditor, Question, Screen};
 use crate::provider_auth::{Login, ProviderForm};
-use rpi_tui::{Container, DynamicBorder, Input, SelectItem, SelectList, Spacer, Text, TUI};
+use rpi_tui::{Container, Input, SelectItem, SelectList, Spacer, Text, TUI};
 use std::sync::Arc;
 
 enum Field<'a> {
@@ -86,7 +87,7 @@ impl Screen {
             }
         };
         let frame = Arc::new(Container::new());
-        frame.add_child(Arc::new(DynamicBorder::new()));
+        frame.add_child(Arc::new(ThemedRule::new()));
         frame.add_child(Arc::new(Spacer::new(1)));
         frame.add_child(Arc::new(Text::new(safe_text(title), 0, 0)));
         frame.add_child(Arc::new(Text::new(safe_text(prompt), 0, 0)));
@@ -99,7 +100,7 @@ impl Screen {
         frame.add_child(Arc::new(Spacer::new(1)));
         frame.add_child(Arc::new(Text::new(hint.to_owned(), 0, 0)));
         frame.add_child(Arc::new(Spacer::new(1)));
-        frame.add_child(Arc::new(DynamicBorder::new()));
+        frame.add_child(Arc::new(ThemedRule::new()));
         self.install_dialog(&mut question, Question { id, editor }, frame);
     }
 }

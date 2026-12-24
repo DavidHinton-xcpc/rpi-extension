@@ -1,10 +1,10 @@
 //! Native ask_user frame. Option indices cross the presentation boundary;
 //! extcore validates the answer against the original, unmodified RPC titles.
+use super::layout::ThemedRule;
 use super::{safe_text, DialogEditor, Question, Screen};
 use crossterm::event::{KeyCode, KeyEvent};
 use rpi_tui::{
-    Component, Container, DynamicBorder, Focusable, Input, Markdown, SelectItem, SelectList,
-    Spacer, Text,
+    Component, Container, Focusable, Input, Markdown, SelectItem, SelectList, Spacer, Text,
 };
 use serde_json::Value;
 use std::sync::{
@@ -28,7 +28,7 @@ impl Answer {
             .find_map(|k| ui[*k].as_str())
             .unwrap_or("Input requested");
         let frame = Container::new();
-        frame.add_child(Arc::new(DynamicBorder::new()));
+        frame.add_child(Arc::new(ThemedRule::new()));
         frame.add_child(Arc::new(Spacer::new(1)));
         let title = |text: &str, bold: bool| {
             let text = safe_text(text);
@@ -159,7 +159,7 @@ impl Component for Answer {
         lines.extend(Spacer::new(1).render(width));
         lines.extend(Text::new(rpi_tui::theme().colors.muted.fg(&hint), 1, 0).render(width));
         lines.extend(Spacer::new(1).render(width));
-        lines.extend(DynamicBorder::new().render(width));
+        lines.extend(ThemedRule::new().render(width));
         lines
     }
     fn invalidate(&self) {
