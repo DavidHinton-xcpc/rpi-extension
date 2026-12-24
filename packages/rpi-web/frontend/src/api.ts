@@ -310,6 +310,10 @@ export interface ModelDescriptor {
 }
 
 export interface ToolCatalog {
+  selectableTools?: string[];
+  effectiveActiveTools?: string[];
+  toolsEditable?: boolean;
+  toolRevision?: string;
   tools: string[];
   activeTools: string[];
 }

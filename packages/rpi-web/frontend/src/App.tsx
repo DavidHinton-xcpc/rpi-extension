@@ -10563,7 +10563,12 @@ function RuntimePanel({
       entry.id === runtime?.modelId && entry.provider === runtime?.provider,
   );
   const level = normalizeLevel(runtime?.thinkingLevel);
-  const active = new Set(catalog?.activeTools ?? runtime?.activeTools ?? []);
+  const active = new Set(
+    catalog?.effectiveActiveTools ??
+      catalog?.activeTools ??
+      runtime?.activeTools ??
+      [],
+  );
   const heading = (
     <div className="panel-heading">
       <h2>{t("runtimeAndContext")}</h2>
@@ -10760,32 +10765,47 @@ function RuntimePanel({
       <h3 className="panel-heading">{zh ? "启用的工具" : "Active tools"}</h3>
       {catalog ? (
         <div className="tool-stack">
-          {catalog.tools.map((tool) => (
+          {(catalog.selectableTools ?? catalog.tools).map((tool) => (
             <label key={tool} className="stat-row">
               <span>{tool}</span>
               <input
                 type="checkbox"
                 checked={active.has(tool)}
-                disabled={!supported.has("set_active_tools") || pending !== ""}
+                disabled={
+                  !supported.has("set_active_tools") ||
+                  catalog.toolsEditable === false ||
+                  (catalog.toolRevision !== undefined &&
+                    active.size === 1 &&
+                    active.has(tool)) ||
+                  pending !== ""
+                }
                 onChange={(event) => {
                   const next = new Set(active);
                   if (event.target.checked) next.add(tool);
                   else next.delete(tool);
-                  const tools = [...next];
-                  void run(
-                    "tools",
-                    async () => {
+                  const revision = settingsRevision.current;
+                  void run("tools", async () => {
+                    try {
                       await commandData(sessionId, "set_active_tools", {
-                        tools,
+                        tools: [...next],
+                        expectedToolRevision: catalog.toolRevision,
                       });
-                      return api.runtimeState(sessionId);
-                    },
-                    (state) =>
-                      setCatalog({
-                        tools: catalog.tools,
-                        activeTools: state?.activeTools ?? tools,
-                      }),
-                  );
+                    } finally {
+                      // A rejected write may mean another client replaced a tool.
+                      if (
+                        mounted.current &&
+                        settingsRevision.current === revision
+                      ) {
+                        const fresh = await api.tools(sessionId);
+                        if (
+                          mounted.current &&
+                          settingsRevision.current === revision
+                        )
+                          setCatalog(fresh);
+                      }
+                    }
+                    return api.runtimeState(sessionId);
+                  });
                 }}
               />
             </label>
