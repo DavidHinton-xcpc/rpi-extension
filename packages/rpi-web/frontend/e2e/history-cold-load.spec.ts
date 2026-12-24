@@ -250,7 +250,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
   });
 }
 
-test("tapping Load earlier while scrolled glides up to the loaded history", async ({
+test("tapping Load earlier glides up to the loaded history", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -286,4 +286,66 @@ test("tapping Load earlier while scrolled glides up to the loaded history", asyn
   await expect
     .poll(() => page.locator(".transcript").evaluate((el) => el.scrollTop))
     .toBe(0);
+});
+
+test("a stalled earlier-page read times out and retries instead of spinning forever", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  await mockHost(page);
+  let requests = 0;
+  const failedUrls: string[] = [];
+  page.on("requestfailed", (req) => {
+    if (req.url().includes(`/sessions/${sessionId}/commands`))
+      failedUrls.push(req.failure()?.errorText ?? "failed");
+  });
+  await page.route(
+    `**/api/v1/sessions/${sessionId}/commands`,
+    async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.type !== "get_messages" || !body.beforeId)
+        return route.fallback();
+      requests++;
+      if (requests === 1) {
+        // Never answer: emulate a host stuck on a long cold read.
+        await new Promise<void>(() => {});
+        return;
+      }
+      return route.fulfill({
+        json: response(
+          {
+            messages: [
+              {
+                role: "user",
+                entryId: "after-timeout",
+                content: "Recovered after timeout\nLine 2\nLine 3",
+              },
+            ],
+            firstId: "after-timeout",
+            hasMore: false,
+          },
+          "get_messages",
+        ),
+      });
+    },
+  );
+
+  await page.goto("/");
+  await expect(page.locator(".message.user")).toHaveCount(20);
+  await page.clock.runFor(200);
+  await scrollPagingTo(page, 120);
+  await expect.poll(() => requests).toBe(1);
+  const button = page.getByRole("button", { name: "加载更早的消息" });
+  await expect(button).toBeDisabled();
+
+  // Advance past the 20s request timeout plus the first 400ms backoff.
+  await page.clock.runFor(21_000);
+  await expect.poll(() => requests).toBe(2);
+  await expect(page.locator(".message.user")).toHaveCount(21);
+  await expect(page.locator(".message.user").first()).toContainText(
+    "Recovered after timeout",
+  );
+  await expect(button).toHaveCount(0);
+  expect(failedUrls.some((reason) => reason.includes("ABORTED"))).toBe(true);
 });
