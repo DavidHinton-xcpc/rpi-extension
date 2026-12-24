@@ -15,6 +15,13 @@
 - *(web)* scope touch press suppression to the tapped control so overlays keep their paint ([#601](https://github.com/pi-rust/rpi-extension/pull/601))
 - *(extcore)* report the first backend stop reason ([#599](https://github.com/pi-rust/rpi-extension/pull/599))
 
+## [0.2.10-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.9-preview...rpi-web-v0.2.10-preview) - 2026-12-24
+
+### Fixed
+
+- *(web)* keep cold history loading spinning, retrying and gliding on mobile ([#606](https://github.com/pi-rust/rpi-extension/pull/606))
+- *(web)* open every related file in the shared preview instead of copying an unreadable path ([#605](https://github.com/pi-rust/rpi-extension/pull/605))
+
 ## [Unreleased]
 
 ## [0.2.7](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.0...rpi-web-v0.2.7) - 2026-12-22
