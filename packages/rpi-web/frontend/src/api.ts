@@ -1331,13 +1331,17 @@ export const api = {
     }),
   toolProgramEventsUrl: (id: string) =>
     `/api/v1/sessions/${id}/tool-program/events`,
-  messages: (id: string, params: { beforeId?: string; limit?: number }) =>
+  messages: (
+    id: string,
+    params: { beforeId?: string; limit?: number },
+    signal?: AbortSignal,
+  ) =>
     commandData<{
       messages: unknown[];
       total: number;
       hasMore: boolean;
       firstId?: string | null;
-    }>(id, "get_messages", { ...params }),
+    }>(id, "get_messages", { ...params }, signal),
   history: (
     id: string,
     params: { afterSeq?: number; beforeSeq?: number; limit?: number } = {},

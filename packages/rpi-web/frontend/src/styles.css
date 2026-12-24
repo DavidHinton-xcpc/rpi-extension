@@ -3790,6 +3790,15 @@ details[open] > summary:before {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+  /* Progress spinners communicate in-flight work, not decoration. Mobile
+     battery-saver modes enable reduced motion globally, which would otherwise
+     leave the loading ring frozen in place. */
+  .spin {
+    animation-name: spin !important;
+    animation-duration: 1.5s !important;
+    animation-timing-function: linear !important;
+    animation-iteration-count: infinite !important;
+  }
 }
 @media (prefers-reduced-transparency: reduce) {
   .sidebar {
@@ -4307,6 +4316,16 @@ details[open] > summary:before {
   background: var(--bg);
   color: var(--muted);
   font-size: 12px;
+}
+.load-earlier button:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+.load-earlier button:disabled .spin {
+  color: var(--blue-text);
+}
+.load-earlier .rpi-touch-press {
+  background-color: var(--bg) !important;
 }
 @media (hover: hover) {
   .load-earlier button:hover:not(:disabled) {
