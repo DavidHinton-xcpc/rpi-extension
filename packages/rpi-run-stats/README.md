@@ -33,9 +33,9 @@ of function-key settings.
 - TTFT measures request dispatch to the first nonempty text, thinking or tool-call delta.
 - tok/s measures latest response output tokens divided by total request time, including TTFT.
 - TPM sums the reported `usage.totalTokens` from requests completed in the last 60 seconds. When that field is absent, the plugin adds input, output, cache read and cache write tokens.
-- Input, output, cache read/write, errors/aborts and USD cost accumulate in the current session. Missing timing is displayed as `—`. USD is hidden when the current model has no pricing.
+- Input, output, cache and cost totals remain owned by the native usage ledger and are shown by the built-in footer. The extension only derives live timing and rolling throughput metrics. Missing timing is displayed as `—`.
 
-The compact row has three groups: counts, response performance, and usage/cost.
+The compact row has three groups: counts, response performance, and rolling throughput.
 Only the two group boundaries have dividers; fields have no fixed-width padding:
 
 ```text
@@ -48,11 +48,9 @@ icon and its number. They do not use emoji presentation or font-specific glyphs.
 executions. **t/s** is output tokens per second, **◴** is time to first token
 (TTFT), **◷** is request duration, and **/m** is rolling tokens per minute (TPM).
 **!** counts model request errors/aborts and appears in the counts group only
-when nonzero. **$** shows cumulative model usage cost next to usage in the last
-group, and is omitted without pricing. Input/output/cache/context usage remains
-in the built-in footer above. Counts use at most four
-columns with `k`, `M` and larger units. Unusually large timing, speed or cost
-values use scientific notation to fit. Costs use three decimal places.
+when nonzero. Input/output/cache/context usage and cost remain in the built-in
+footer above. Counts use at most four columns with `k`, `M` and larger units.
+Unusually large timing or speed values use scientific notation to fit.
 
 Normal fields use the theme's dim color. A nonzero **!** is red. **◴** (TTFT) uses
 the warning color at 10 seconds and the error color at 30 seconds; these are
@@ -69,32 +67,6 @@ silent for 10 seconds, a separate `…10s` wait hint appears in the response gro
 (warning at 10 seconds, error at 30 seconds). That hint disappears on the first
 token or when the request ends. A long streaming response does not trigger a
 wait warning. Request duration and token speed are not treated as errors.
-
-The USD total comes from each response's `usage.cost.total`. The host calculates
-this from token usage and model rates, including input, output, cache read/write
-and any applicable pricing tiers. With a host that supports custom model pricing,
-add a `cost` block to the model entry in `~/.rpi/agent/models.json` (or
-`$RPI_CODING_AGENT_DIR/models.json`):
-
-```json
-{
-  "id": "your-model-id",
-  "cost": {
-    "input": 2,
-    "output": 8,
-    "cacheRead": 0.2,
-    "cacheWrite": 2.5
-  }
-}
-```
-
-These example rates are **USD per million tokens**. USD shows accumulated usage
-cost, rather than the model's unit price. Restart rpi after changing the config.
-USD is shown only for models with known pricing (built-in rates or an explicit
-`cost` block). Explicit zero rates show `$0.000`; missing pricing hides the entire
-USD field, including when switching from a priced model to an unpriced model.
-Accumulated costs are retained and shown again when using a priced model.
-Older hosts without pricing metadata only show USD after a positive reported cost.
 
 Streaming timing updates refresh once per second; completed requests and mode
 changes update immediately. Unchanged panel content is not republished, and
