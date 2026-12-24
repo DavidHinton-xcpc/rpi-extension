@@ -39,7 +39,7 @@ import {
   projectDownloadName,
   projectDownloadUrl,
 } from "./projectDownload";
-import { absoluteProjectPath } from "./projectPaths";
+import { absoluteProjectPath, isAbsoluteFilePath } from "./projectPaths";
 import { isRichPreviewPath } from "./projectFileKind";
 
 export function useStoredNumber(
@@ -399,13 +399,10 @@ export function Workbench({
             // view. Open the recorded path through the same shared source view
             // so the user sees the backend's refusal or download response
             // instead of an unexplained clipboard action.
-            path:
-              file.path.startsWith("/") || /^[a-z]:[\\/]/i.test(file.path)
-                ? file.path.replace(/\\/g, "/")
-                : absoluteProjectPath(
-                    project.path,
-                    relative.replace(/\\/g, "/"),
-                  ) || relative,
+            path: isAbsoluteFilePath(file.path)
+              ? file.path
+              : absoluteProjectPath(file.root ?? project.path, relative) ||
+                relative,
             mode: "file",
             staged: false,
             ...(file.root ? { root: file.root } : {}),

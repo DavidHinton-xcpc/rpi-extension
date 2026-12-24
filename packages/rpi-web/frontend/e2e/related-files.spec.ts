@@ -834,3 +834,57 @@ test("the workbench downloads only from the active file toolbar", async ({
     panel.getByRole("button", { name: "src/main.rs", exact: true }),
   ).toHaveCount(0);
 });
+
+test("preview preserves an outside PDF's absolute path after a refusal", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const path = "/home/user/Desktop/notes.pdf";
+  await mockHost(page, {});
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.clipboard, "writeText", {
+      value: async (text: string) => {
+        document.body.dataset.copied = text;
+      },
+    });
+  });
+  await page.route("**/api/v1/**", async (route: Route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === `/api/v1/projects/project-a/related-files`) {
+      return route.fulfill({
+        json: {
+          files: [
+            {
+              path,
+              relative: path,
+              scope: "outside",
+              ops: ["read"],
+              count: 1,
+              root: null,
+            },
+          ],
+          truncated: false,
+        },
+      });
+    }
+    if (url.pathname.endsWith("/document"))
+      return route.fulfill({
+        status: 403,
+        json: { error: "Outside the project" },
+      });
+    return route.fallback();
+  });
+  await page.goto("/?session=session-1");
+  await page.getByRole("button", { name: "Toggle project files" }).click();
+  await page.getByRole("tab", { name: "Related" }).click();
+  await page.getByRole("button", { name: "notes.pdf", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "File preview" });
+  await expect(dialog.locator(".file-preview-path")).toHaveText(path);
+  await expect(dialog).toContainText("Outside the project");
+  await dialog.getByRole("button", { name: "Copy path", exact: true }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", path);
+  await expect(
+    dialog.getByRole("button", { name: "Copy relative path" }),
+  ).toBeDisabled();
+});
