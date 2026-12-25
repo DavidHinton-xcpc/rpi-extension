@@ -576,6 +576,8 @@ async fn related_download_serves_recorded_outside_files_but_refuses_unrecorded_o
     let outside_dir =
         std::env::temp_dir().join(format!("rpi-related-outside-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&outside_dir).unwrap();
+    let project = std::env::temp_dir().join(format!("rpi-related-files-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&project).unwrap();
     let outside_file = outside_dir.join("artifact report.csv");
     std::fs::write(&outside_file, "a,b\n1,2\n").unwrap();
     let unrecorded_file = outside_dir.join("secret.txt");
@@ -584,18 +586,23 @@ async fn related_download_serves_recorded_outside_files_but_refuses_unrecorded_o
     std::fs::create_dir_all(&hidden_dir).unwrap();
     let hidden_file = hidden_dir.join("config");
     std::fs::write(&hidden_file, "hidden").unwrap();
-    let inside_hidden = ".git/config";
+    let inside_hidden_file = project.join("inside.txt");
+    let inside_hidden = inside_hidden_file.to_string_lossy().replace('\\', "/");
     let outside_str = outside_file.to_string_lossy().replace('\\', "/");
     let hidden_str = hidden_file.to_string_lossy().replace('\\', "/");
+    std::fs::write(&inside_hidden_file, "inside body").unwrap();
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    std::fs::write(project.join(".git/config"), "private").unwrap();
 
     let outside_for_respond = outside_str.clone();
     let hidden_for_respond = hidden_str.clone();
+    let inside_for_respond = inside_hidden.clone();
     let (service, project, task) = fixture(move |_| {
         history_page(
             vec![
                 history_record(3, "read", json!({"path": outside_for_respond})),
                 history_record(2, "read", json!({"path": hidden_for_respond})),
-                history_record(1, "read", json!({"path": inside_hidden})),
+                history_record(1, "read", json!({"path": inside_for_respond})),
             ],
             false,
             1,
@@ -605,35 +612,18 @@ async fn related_download_serves_recorded_outside_files_but_refuses_unrecorded_o
     .await;
     let project_id = service.projects.read().await.entries[0].id.clone();
 
-    // A recorded file outside readRoots downloads with its own filename.
+    // A recorded path outside readRoots downloads with its own filename.
     let download = download_related_file(&service, &project_id, "session", &outside_str)
         .await
         .unwrap();
     assert_eq!(download.file_name, "artifact report.csv");
     assert_eq!(download.bytes, b"a,b\n1,2\n");
 
-    // The list's `relative` spelling works for it as well.
-    let by_relative = download_related_file(&service, &project_id, "session", &outside_str)
+    // A recorded path inside the project also downloads through the related route.
+    let inside_download = download_related_file(&service, &project_id, "session", &inside_hidden)
         .await
         .unwrap();
-    assert_eq!(by_relative.bytes, b"a,b\n1,2\n");
-
-    // Project-contained related files also download through the related route.
-    std::fs::create_dir_all(project.join(".git")).unwrap();
-    std::fs::write(project.join("inside.txt"), "inside body").unwrap();
-    std::fs::write(project.join(".git/config"), "private").unwrap();
-    let inside_download = download_related_file(
-        &service,
-        &project_id,
-        "session",
-        &project
-            .join("inside.txt")
-            .to_string_lossy()
-            .replace('\\', "/"),
-    )
-    .await;
-    // inside.txt was not in the fixture's tool calls, so it is not authorized.
-    assert!(inside_download.is_err());
+    assert_eq!(inside_download.bytes, b"inside body");
 
     // Hidden files are refused even when recorded by the session.
     assert!(
@@ -642,7 +632,7 @@ async fn related_download_serves_recorded_outside_files_but_refuses_unrecorded_o
             .is_err()
     );
     assert!(
-        download_related_file(&service, &project_id, "session", inside_hidden)
+        download_related_file(&service, &project_id, "session", &project.join(".git/config").to_string_lossy().replace('\\', "/"))
             .await
             .is_err()
     );

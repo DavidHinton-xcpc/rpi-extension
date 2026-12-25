@@ -666,16 +666,16 @@ fn hidden_download_component(name: &str, index: usize, components: &[&str]) -> b
     if !hidden(&lower) {
         return false;
     }
+    if index >= 3 || !lower.eq_ignore_ascii_case(".rpi") {
+        return true;
+    }
     // Browser uploads are the one browsable `.rpi` exception; `.rpi` and
     // `uploads` are the first two components in that case.
-    let upload = index <= 2
-        && components
-            .first()
-            .is_some_and(|first| first.eq_ignore_ascii_case(".rpi"))
+    let upload = index == 0
+        && components.len() == 3
         && components
             .get(1)
             .is_some_and(|next| next.eq_ignore_ascii_case("uploads"))
-        && components.len() == 3
         && components[2].as_bytes().get(36) == Some(&b'-')
         && components[2]
             .get(..36)
