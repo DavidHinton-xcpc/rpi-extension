@@ -1236,6 +1236,8 @@ export default function App() {
   const blocksSession = useRef("");
   const blockActivity = useRef(0);
   const blockScanFrame = useRef(0);
+  const releasedBlocksRef = useRef(releasedBlocks);
+  releasedBlocksRef.current = releasedBlocks;
   const [bufferedAssistant, setBufferedAssistant] = useState<
     (BufferedAssistantView & { binding: string }) | null
   >(null);
@@ -1526,6 +1528,7 @@ export default function App() {
       blocksSession.current = sessionId;
       setBlockStarts([]);
       setReleasedBlocks(new Set());
+      releasedBlocksRef.current = new Set();
     }
   }, [sessionId]);
   const blocks = useMemo(
@@ -1578,7 +1581,6 @@ export default function App() {
   );
   const scanBlocks = useCallback(() => {
     const idle = performance.now() - blockActivity.current >= 25_000;
-    blockActivity.current = performance.now();
     const node = transcriptRef.current;
     if (!node || !renderedBlocks.length) return;
     const box = node.getBoundingClientRect();
@@ -1593,7 +1595,7 @@ export default function App() {
     });
     if (!rects.length) return;
     const tailCursor = renderedBlocks[renderedBlocks.length - 1]?.cursor ?? "";
-    const next = new Set(releasedBlocks);
+    const next = new Set(releasedBlocksRef.current);
     let changed = false;
     for (const rect of rects) {
       const outside =
@@ -1611,12 +1613,18 @@ export default function App() {
         changed = true;
       }
     }
-    if (changed) setReleasedBlocks(next);
-  }, [following, renderedBlocks, releasedBlocks]);
+    if (changed) {
+      releasedBlocksRef.current = next;
+      setReleasedBlocks(next);
+    }
+    // Only user activity updates the idle anchor; scanning itself must not
+    // postpone the 30s idle release.
+    if (releaseOutside) blockActivity.current = performance.now();
+  }, [following, renderedBlocks]);
   useEffect(() => {
     if (!blocks.length) return;
     const timer = window.setInterval(() => {
-      if (performance.now() - blockActivity.current >= 30_000) scanBlocks();
+      if (performance.now() - blockActivity.current >= 25_000) scanBlocks();
     }, 10_000);
     return () => window.clearInterval(timer);
   }, [blocks.length, scanBlocks]);
@@ -8085,6 +8093,7 @@ export default function App() {
                       blockScanFrame.current = 0;
                       scanBlocks();
                     });
+                  blockActivity.current = performance.now();
                   if (historical.active) {
                     followingRef.current = false;
                     setFollowing(false);
