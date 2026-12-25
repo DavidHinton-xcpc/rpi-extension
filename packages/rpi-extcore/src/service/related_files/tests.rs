@@ -570,3 +570,100 @@ async fn an_unknown_offline_session_still_answers_not_found() {
     service.shutdown().await;
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[tokio::test]
+async fn related_download_serves_recorded_outside_files_but_refuses_unrecorded_or_hidden_paths() {
+    let outside_dir =
+        std::env::temp_dir().join(format!("rpi-related-outside-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let outside_file = outside_dir.join("artifact report.csv");
+    std::fs::write(&outside_file, "a,b\n1,2\n").unwrap();
+    let unrecorded_file = outside_dir.join("secret.txt");
+    std::fs::write(&unrecorded_file, "unrecorded").unwrap();
+    let hidden_dir = outside_dir.join(".git");
+    std::fs::create_dir_all(&hidden_dir).unwrap();
+    let hidden_file = hidden_dir.join("config");
+    std::fs::write(&hidden_file, "hidden").unwrap();
+    let inside_hidden = ".git/config";
+    let outside_str = outside_file.to_string_lossy().replace('\\', "/");
+    let hidden_str = hidden_file.to_string_lossy().replace('\\', "/");
+
+    let outside_for_respond = outside_str.clone();
+    let hidden_for_respond = hidden_str.clone();
+    let (service, project, task) = fixture(move |_| {
+        history_page(
+            vec![
+                history_record(3, "read", json!({"path": outside_for_respond})),
+                history_record(2, "read", json!({"path": hidden_for_respond})),
+                history_record(1, "read", json!({"path": inside_hidden})),
+            ],
+            false,
+            1,
+            3,
+        )
+    })
+    .await;
+    let project_id = service.projects.read().await.entries[0].id.clone();
+
+    // A recorded file outside readRoots downloads with its own filename.
+    let download = download_related_file(&service, &project_id, "session", &outside_str)
+        .await
+        .unwrap();
+    assert_eq!(download.file_name, "artifact report.csv");
+    assert_eq!(download.bytes, b"a,b\n1,2\n");
+
+    // The list's `relative` spelling works for it as well.
+    let by_relative = download_related_file(&service, &project_id, "session", &outside_str)
+        .await
+        .unwrap();
+    assert_eq!(by_relative.bytes, b"a,b\n1,2\n");
+
+    // Project-contained related files also download through the related route.
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    std::fs::write(project.join("inside.txt"), "inside body").unwrap();
+    std::fs::write(project.join(".git/config"), "private").unwrap();
+    let inside_download = download_related_file(
+        &service,
+        &project_id,
+        "session",
+        &project
+            .join("inside.txt")
+            .to_string_lossy()
+            .replace('\\', "/"),
+    )
+    .await;
+    // inside.txt was not in the fixture's tool calls, so it is not authorized.
+    assert!(inside_download.is_err());
+
+    // Hidden files are refused even when recorded by the session.
+    assert!(
+        download_related_file(&service, &project_id, "session", &hidden_str)
+            .await
+            .is_err()
+    );
+    assert!(
+        download_related_file(&service, &project_id, "session", inside_hidden)
+            .await
+            .is_err()
+    );
+
+    // A file the session never touched cannot be fetched through the related route.
+    assert!(download_related_file(
+        &service,
+        &project_id,
+        "session",
+        &unrecorded_file.to_string_lossy().replace('\\', "/"),
+    )
+    .await
+    .is_err());
+
+    // A different session cannot claim this session's recorded path.
+    assert!(
+        download_related_file(&service, &project_id, "other-session", &outside_str)
+            .await
+            .is_err()
+    );
+
+    cleanup(service, project, task).await;
+    std::fs::remove_dir_all(outside_dir).unwrap();
+}

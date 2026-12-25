@@ -147,8 +147,12 @@ type View = {
   staged: boolean;
   /** Root that owns `path` (worktree or read root); omitted for the project root. */
   root?: string;
+  /** Session context for a Related row, so downloads can verify the record. */
+  relatedSession?: string;
 };
 function viewKey(view: View) {
+  // relatedSession is download context, not file identity: opening a file
+  // from Related after viewing it from Files reuses the same open tab.
   return `${view.mode}:${view.staged}:${view.root ?? ""}:${view.path}`;
 }
 
@@ -307,6 +311,7 @@ export function Workbench({
     setDownloadError("");
     void downloadProjectFileAsBlob(project.id, view.path, {
       root: view.root,
+      sessionId: view.relatedSession,
       fileName: projectDownloadName(view.path),
     }).catch((cause: unknown) =>
       setDownloadError(downloadErrorMessage(cause, zh)),
@@ -387,12 +392,14 @@ export function Workbench({
         link = projectFileLink(file.path, project);
         if (link) relative = link.path;
       }
+      const sessionContext = sessionId ? { relatedSession: sessionId } : {};
       const view: View = link
         ? {
             path: link.path,
             mode: "file",
             staged: false,
             ...(link.root ? { root: link.root } : {}),
+            ...sessionContext,
           }
         : {
             // Hidden or outside paths cannot be addressed by a project-relative
@@ -406,6 +413,7 @@ export function Workbench({
             mode: "file",
             staged: false,
             ...(file.root ? { root: file.root } : {}),
+            ...sessionContext,
           };
       const key = viewKey(view);
       if (!rows.has(key)) rows.set(key, view);
@@ -465,7 +473,11 @@ export function Workbench({
                       className="workspace-file-open"
                       onClick={() =>
                         isRichPreviewPath(view.path)
-                          ? onPreview?.({ path: view.path, root: view.root })
+                          ? onPreview?.({
+                              path: view.path,
+                              root: view.root,
+                              sessionId: view.relatedSession,
+                            })
                           : open(view)
                       }
                       title={title}
@@ -746,7 +758,12 @@ export function Workbench({
               <a
                 className="source-download"
                 aria-label={`${zh ? "下载" : "Download"} ${active.path}`}
-                href={projectDownloadUrl(project.id, active.path, active.root)}
+                href={projectDownloadUrl(
+                  project.id,
+                  active.path,
+                  active.root,
+                  active.relatedSession,
+                )}
                 download={projectDownloadName(active.path)}
                 rel="noopener"
                 onClick={(event) => download(event, active)}

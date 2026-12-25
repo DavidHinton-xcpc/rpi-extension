@@ -24,6 +24,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- *(web)* download every related file from the shared toolbar with its owning root and session context, including recorded paths outside the browsable roots
+
 ## [0.2.7](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.0...rpi-web-v0.2.7) - 2026-12-22
 
 ### Added

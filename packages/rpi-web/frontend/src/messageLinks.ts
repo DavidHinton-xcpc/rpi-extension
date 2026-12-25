@@ -12,6 +12,12 @@ export interface ProjectFileLink {
   root?: string;
   line?: number;
   endLine?: number;
+  /**
+   * Session whose Related-files list opened this preview. Forwarded only to
+   * download requests so an out-of-root file the session touched can be
+   * downloaded; never written to the address bar (`?file=…`).
+   */
+  sessionId?: string;
 }
 
 /**

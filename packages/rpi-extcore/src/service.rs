@@ -1146,6 +1146,10 @@ pub struct FileQuery {
     pub root: String,
     #[serde(default)]
     pub staged: bool,
+    /// Present for Related-file downloads: the session whose tool records
+    /// must contain `path` before an out-of-root attachment may be served.
+    #[serde(default, rename = "sessionId")]
+    pub session_id: Option<String>,
 }
 pub async fn project_files(state: &Service, id: String, query: FileQuery) -> workspace::Reply {
     workspace::files_at(&project_by_id(state, &id).await?, &query.root, &query.path).await
@@ -1165,6 +1169,9 @@ pub async fn project_download(
     id: String,
     query: FileQuery,
 ) -> Result<workspace::ProjectDownload, (ReplyKind, Value)> {
+    if let Some(session_id) = query.session_id.as_deref() {
+        return related_files::download_related_file(state, &id, session_id, &query.path).await;
+    }
     workspace::download_at(&project_by_id(state, &id).await?, &query.root, &query.path).await
 }
 pub async fn project_document(

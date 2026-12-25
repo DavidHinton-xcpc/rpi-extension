@@ -66,6 +66,7 @@ async function mockHost(
     snapshotMessages?: unknown[];
     messageSummaries?: unknown[];
     nativeMessageQueries?: boolean;
+    onDownload?: (url: URL) => Promise<unknown> | unknown;
   } = {},
 ) {
   // Completion notices are covered by session-loading.spec.ts. Keep this
@@ -117,6 +118,12 @@ async function mockHost(
     const url = new URL(request.url());
     const path = url.pathname;
 
+    if (/\/projects\/[^/]+\/download$/.test(path) && options.onDownload) {
+      const result = options.onDownload(url);
+      if (result !== undefined) {
+        return route.fulfill(result as Parameters<typeof route.fulfill>[0]);
+      }
+    }
     if (path === "/api/v1/projects") {
       if (request.method() === "POST") {
         const body = request.postDataJSON();
@@ -647,8 +654,189 @@ test("a related row in a linked worktree or read root opens that checkout", asyn
     .getByRole("link", { name: /^Download / });
   await expect(download).toHaveAttribute(
     "href",
-    "/api/v1/projects/project-a/download?path=sibling%2Fdocs%2Fplan.md&root=%2Fworkspace",
+    "/api/v1/projects/project-a/download?path=sibling%2Fdocs%2Fplan.md&root=%2Fworkspace&sessionId=session-1",
   );
+});
+
+test("every related row exposes the shared toolbar download with its owning root and session", async ({
+  page,
+}) => {
+  await mockHost(page, {});
+  await page.route("**/api/v1/**", async (route: Route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/v1/projects/project-a/related-files") {
+      return route.fulfill({ json: { files: related, truncated: false } });
+    }
+    if (/\/projects\/[^/]+\/file$/.test(url.pathname)) {
+      return route.fulfill({
+        json: { path: url.searchParams.get("path"), content: "recorded text" },
+      });
+    }
+    return route.fallback();
+  });
+  await page.goto("/?session=session-1");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Toggle project files" }).click();
+  await page.getByRole("tab", { name: "Related" }).click();
+
+  const cases: Array<{
+    title: string;
+    expectedPath: string;
+    expectedRoot: string | null;
+    fileName: string;
+  }> = [
+    {
+      title: "src/main.rs",
+      expectedPath: "src/main.rs",
+      expectedRoot: null,
+      fileName: "main.rs",
+    },
+    {
+      title: "/home/user/Desktop/notes.txt",
+      expectedPath: "/home/user/Desktop/notes.txt",
+      expectedRoot: null,
+      fileName: "notes.txt",
+    },
+    {
+      title: "/workspace/pi-rust/.rpi/sessions/session-1.jsonl",
+      expectedPath: "/workspace/pi-rust/.rpi/sessions/session-1.jsonl",
+      expectedRoot: null,
+      fileName: "session-1.jsonl",
+    },
+    {
+      title: "/workspace:sibling/docs/plan.md",
+      expectedPath: "sibling/docs/plan.md",
+      expectedRoot: "/workspace",
+      fileName: "plan.md",
+    },
+    {
+      title: "/workspace/pi-rust-wt:src/main.rs",
+      expectedPath: "src/main.rs",
+      expectedRoot: "/workspace/pi-rust-wt",
+      fileName: "main.rs",
+    },
+  ];
+
+  for (const item of cases) {
+    await page
+      .locator(`.workspace-file-row button[title="${item.title}"]`)
+      .click();
+    const download = page.locator(".source-heading").getByRole("link", {
+      name: `Download ${item.expectedPath}`,
+      exact: true,
+    });
+    await expect(download).toBeVisible();
+    const href = new URL((await download.getAttribute("href"))!, "http://x");
+    expect(href.pathname).toBe("/api/v1/projects/project-a/download");
+    expect(href.searchParams.get("path")).toBe(item.expectedPath);
+    expect(href.searchParams.get("root")).toBe(item.expectedRoot);
+    expect(href.searchParams.get("sessionId")).toBe("session-1");
+    await expect(download).toHaveAttribute("download", item.fileName);
+    expect(page.url()).toContain("session=session-1");
+  }
+});
+
+test("related rows download with session context on iPadOS Safari blob path", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    userAgent:
+      "Mozilla/5.0 (iPad; CPU OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1",
+  });
+  const page = await context.newPage();
+  const downloads: Array<{
+    path: string | null;
+    root: string | null;
+    sessionId: string | null;
+  }> = [];
+  try {
+    await mockHost(page, {});
+    await page.route("**/api/v1/**", async (route: Route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/api/v1/projects/project-a/related-files") {
+        return route.fulfill({
+          json: {
+            files: [
+              {
+                path: "/tmp/报表.csv",
+                relative: "/tmp/报表.csv",
+                scope: "outside",
+                ops: ["read"],
+                count: 1,
+                root: null,
+              },
+              {
+                path: "/workspace/sibling/report.pdf",
+                relative: "sibling/report.pdf",
+                scope: "readRoot",
+                root: "/workspace",
+                ops: ["read"],
+                count: 1,
+              },
+            ],
+            truncated: false,
+          },
+        });
+      }
+      if (url.pathname.endsWith("/download")) {
+        downloads.push({
+          path: url.searchParams.get("path"),
+          root: url.searchParams.get("root"),
+          sessionId: url.searchParams.get("sessionId"),
+        });
+        return route.fulfill({
+          status: 200,
+          contentType: "application/octet-stream",
+          body: Buffer.from("file body"),
+        });
+      }
+      if (url.pathname.endsWith("/file")) {
+        return route.fulfill({
+          status: 403,
+          json: { error: "path is outside the browsable project" },
+        });
+      }
+      return route.fallback();
+    });
+    await page.goto("/?session=session-1");
+    await expect(
+      page.getByRole("heading", { name: "Mock session" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Toggle project files" }).click();
+    await page.getByRole("tab", { name: "Related" }).click();
+
+    // Outside text-like file: preview fails with 403, download still succeeds.
+    await page.getByRole("button", { name: "报表.csv", exact: true }).click();
+    const outsideDownload = page
+      .locator(".source-heading")
+      .getByRole("link", { name: "Download /tmp/报表.csv", exact: true });
+    const first = page.waitForEvent("download");
+    await outsideDownload.click();
+    expect((await first).suggestedFilename()).toBe("报表.csv");
+    expect(page.url()).toContain("session=session-1");
+
+    // Binary readRoot file: opens the shared rich preview dialog, whose
+    // download button must also carry the session context.
+    await page.getByRole("button", { name: "report.pdf", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "File preview" });
+    await expect(dialog).toBeVisible();
+    const second = page.waitForEvent("download");
+    await dialog.locator(".file-preview-icon[aria-label='Download']").click();
+    expect((await second).suggestedFilename()).toBe("report.pdf");
+
+    expect(downloads).toEqual([
+      { path: "/tmp/报表.csv", root: null, sessionId: "session-1" },
+      {
+        path: "sibling/report.pdf",
+        root: "/workspace",
+        sessionId: "session-1",
+      },
+    ]);
+  } finally {
+    await context.close();
+  }
 });
 
 test("related files report which limit cut the list short", async ({

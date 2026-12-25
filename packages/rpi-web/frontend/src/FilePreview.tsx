@@ -145,7 +145,12 @@ export function FilePreview({
   const [copied, setCopied] = useState("");
   const [downloadNotice, setDownloadNotice] = useState("");
   /** Let the browser navigate the opaque attachment response directly. */
-  const downloadUrl = projectDownloadUrl(project.id, shownPath, targetRoot);
+  const downloadUrl = projectDownloadUrl(
+    project.id,
+    shownPath,
+    targetRoot,
+    file.sessionId,
+  );
   const downloadName = projectDownloadName(shownPath);
   /**
    * iPadOS Safari mis-decodes non-ASCII attachment names when saved through
@@ -166,6 +171,7 @@ export function FilePreview({
     setDownloadNotice("");
     void downloadProjectFileAsBlob(project.id, shownPath, {
       root: targetRoot,
+      sessionId: file.sessionId,
       fileName: downloadName,
     }).catch((cause: unknown) =>
       setDownloadNotice(downloadErrorMessage(cause, zh)),
