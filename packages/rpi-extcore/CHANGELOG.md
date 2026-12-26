@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.29](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.28...rpi-extcore-v0.2.29) - 2026-12-26
+
+### Fixed
+
+- *(web)* render transcript when no history block boundary is registered ([#619](https://github.com/pi-rust/rpi-extension/pull/619))
+- *(web)* make every related file download from the shared actions ([#618](https://github.com/pi-rust/rpi-extension/pull/618))
+- *(extcore)* report the first backend stop reason ([#599](https://github.com/pi-rust/rpi-extension/pull/599))
+
 ## [0.2.28](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.27...rpi-extcore-v0.2.28) - 2026-12-22
 
 ### Added

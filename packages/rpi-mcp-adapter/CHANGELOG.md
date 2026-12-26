@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.19](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-adapter-v0.2.18...rpi-mcp-adapter-v0.2.19) - 2026-12-26
+
+### Added
+
+- *(codemode)* carry optional structured MCP output through child results ([#569](https://github.com/pi-rust/rpi-extension/pull/569))
+
+### Fixed
+
+- *(mcp-adapter)* accept blank optional selectors ([#598](https://github.com/pi-rust/rpi-extension/pull/598))
+
+### Other
+
+- Integrate CodeMode, Workflow and tool presentation changes with terminal and Web regressions ([#584](https://github.com/pi-rust/rpi-extension/pull/584))
+
 ## [0.2.18](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-adapter-v0.2.17...rpi-mcp-adapter-v0.2.18) - 2026-12-22
 
 ### Added
