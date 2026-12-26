@@ -40,10 +40,15 @@ def select_tags(metadata, catalog, selection, repository):
             raise ValueError(f"Repository metadata mismatch: {name}")
         version = package["version"]
         if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-            if name == "rpi-web" and re.fullmatch(r"\d+\.\d+\.\d+-preview", version):
+            if re.fullmatch(r"\d+\.\d+\.\d+-(?:voice(?:\.\d+)?|preview(?:\.\d+)?|[a-z]+-preview(?:\.\d+)?)", version):
                 if select_all:
                     continue
-                raise ValueError(f"Use the dedicated Web preview workflow for {name} {version}")
+                if name == "rpi-web" and re.fullmatch(r"\d+\.\d+\.\d+-preview", version):
+                    raise ValueError(f"Use the dedicated Web preview workflow for {name} {version}")
+                raise ValueError(
+                    f"Preview package {name} {version} is not published by github-release.py; "
+                    "build and publish its prerelease with explicit package tags"
+                )
             raise ValueError(f"Expected a stable package version: {name} {version}")
         tags.append(f"{name}-v{version}")
     return tags

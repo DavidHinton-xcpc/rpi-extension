@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.2.15-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.14-preview...rpi-web-v0.2.15-preview) - 2026-12-29
+
+### Added
+
+- *(web)* default-off web extension mount point (`/api/v1/extensions`, `/extensions/{name}`); only mounts extra routes when a plugin's web-assets manifest exists on disk, so stock rpi-web is unchanged
+- *(web)* built-in voice-input API: STT/polish proxy with Qwen(DashScope)/OpenAI/DeepSeek presets and custom OpenAI-compatible endpoints, config stored at `~/.rpi/agent/voice-input.json`
+- *(web)* auto-compaction settings section in Settings, persisted per session through the host command
+- *(voice-input)* web dictation + prompt polish plugin: hold Space or the mic button, LLM polishes the transcript and inserts it at the caret, repeatable
+- *(voice-input)* DeepSeek native ASR routing through `POST /v1/tools/asr`, client-side 16 kHz mono WAV conversion, and DashScope `qwen-audio-3.1-asr-flash`
+- *(voice-input)* swiping up while holding the mic cancels with a visible trace; icon-only frameless composer toolbar with 0.1s timers in the top toast
+
+### Fixed
+
+- *(voice-input)* load only the published SDK 0.31.0 ABI slots; no more segfault from registering a Web handler into an unpublished slot the installed host interprets as `register_before_provider_headers`
+- *(voice-input)* retry `getUserMedia` without audio effects on `NotReadableError`, fix recording races on the permission prompt and stale-session draft drops
+- *(web)* download every related file from the shared toolbar with its owning root and session context, including recorded paths outside the browsable roots ([#618](https://github.com/pi-rust/rpi-extension/pull/618))
+- *(web)* release loaded history outside the viewport and cold-load released images on demand ([#617](https://github.com/pi-rust/rpi-extension/pull/617))
+- *(web)* render transcript when no history block boundary is registered and register boundaries from merged snapshot rows ([#619](https://github.com/pi-rust/rpi-extension/pull/619), [#620](https://github.com/pi-rust/rpi-extension/pull/620))
+
 ## [0.2.7-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.6...rpi-web-v0.2.7-preview) - 2026-12-21
 
 ### Fixed
@@ -14,6 +33,18 @@
 - *(web)* save the exact Unicode filename on iOS and iPadOS by fetching downloads as blobs before handing them to Safari, while other clients keep the direct attachment URL ([#602](https://github.com/pi-rust/rpi-extension/pull/602))
 - *(web)* scope touch press suppression to the tapped control so overlays keep their paint ([#601](https://github.com/pi-rust/rpi-extension/pull/601))
 - *(extcore)* report the first backend stop reason ([#599](https://github.com/pi-rust/rpi-extension/pull/599))
+
+## [0.2.11](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.10-preview...rpi-web-v0.2.11) - 2026-12-25
+
+### Added
+
+- *(web)* default-off web extension mount point (`/api/v1/extensions`, `/extensions/{name}`); only mounts extra routes when a plugin's web-assets manifest exists on disk, so stock rpi-web is unchanged
+- *(web)* built-in voice-input API: STT/polish proxy with Qwen(DashScope)/OpenAI/DeepSeek presets and custom OpenAI-compatible endpoints, config stored at `~/.rpi/agent/voice-input.json`
+- *(voice-input)* web dictation + prompt polish plugin: hold Space (desktop, 200ms) or the mic button (desktop/mobile), LLM polishes the transcript and inserts it at the caret, repeatable
+
+### Fixed
+
+- *(voice-input)* load only the published SDK 0.31.0 ABI slots; no more segfault from registering a Web handler into an unpublished slot the installed host interprets as `register_before_provider_headers`
 
 ## [0.2.10-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.9-preview...rpi-web-v0.2.10-preview) - 2026-12-24
 
@@ -73,6 +104,23 @@
 - Merge remote-tracking branch 'origin/main' into fix/web-touch-tap-residue-review
 - Merge remote-tracking branch 'origin/main' into review/pr586
 - Merge remote-tracking branch 'origin/main' into review/pr592
+
+## [0.2.13-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.12-preview...rpi-web-v0.2.13-preview) - 2026-12-25
+
+### Fixed
+
+- *(voice-input)* DeepSeek speech-to-text now routes to `POST /v1/tools/asr` with a file-only multipart body instead of the nonexistent `/audio/transcriptions` endpoint; default `deepseek-asr` model when the base URL is DeepSeek. The browser converts recordings to 16 kHz mono 16-bit PCM WAV for DeepSeek ASR and surfaces 8 MiB / 120 s / format errors clearly.
+- *(voice-input)* composer toolbar buttons are now frameless icon-only controls (12px icons matching the host attach icon, 36x34 touch targets on coarse pointers) with no hover/active/focus/tap feedback and no text or status labels beside the icons; recording/STT/polish timers and states live only in the top toast.
+- *(voice-input)* restore swipe-up-to-cancel: holding the mic and sliding up shows a visible cancel trace and top 「取消语音」 prompt; releasing past the threshold discards the recording without calling `/stt`.
+
+## [0.2.12-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.11...rpi-web-v0.2.12-preview) - 2026-12-25
+
+### Fixed
+
+- *(voice-input)* Space push-to-talk uses a 300ms threshold (short press types a normal space, long hold blocks all space characters) and has no max recording duration cap
+- *(voice-input)* recording, STT and polish stages all show 0.1s-step timers in the toast and button labels
+- *(voice-input)* clear touch tap residue (`:hover` / `:active` / `:focus` / tap-highlight) on mic and polish buttons following #468/#484/#595/#601
+- *(voice-input)* lift axum's 2 MiB default body limit and upstream/proxy request timeouts on the STT/polish routes so long recordings are never truncated or timed out
 
 ## [0.2.7](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.0...rpi-web-v0.2.7) - 2026-12-22
 

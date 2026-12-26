@@ -74,6 +74,16 @@ const capabilities = {
   autoName: false,
   parityComplete: false,
 };
+capabilities.supportedCommands.push(
+  "get_compaction_settings",
+  "set_compaction_settings",
+);
+
+const compactionSettings = {
+  enabled: true,
+  reserveTokens: 24_000,
+  keepRecentTokens: 20_000,
+};
 
 // Fixture clock for session metadata. It must stay inside the startup
 // auto-archive window (enabled by default at 15 days), otherwise the sweep
@@ -548,6 +558,23 @@ async function mockHost(
         case "get_auth_status":
           return route.fulfill({
             json: response({ providers: [] }, body.type),
+          });
+        case "get_compaction_settings":
+          return route.fulfill({
+            json: response({ ...compactionSettings }, body.type),
+          });
+        case "set_compaction_settings":
+          Object.assign(compactionSettings, {
+            enabled: body.enabled,
+            ...(typeof body.reserveTokens === "number"
+              ? { reserveTokens: body.reserveTokens }
+              : {}),
+            ...(typeof body.keepRecentTokens === "number"
+              ? { keepRecentTokens: body.keepRecentTokens }
+              : {}),
+          });
+          return route.fulfill({
+            json: response({ ...compactionSettings }, body.type),
           });
         default:
           return route.fulfill({ json: response({}, body.type ?? "mock") });

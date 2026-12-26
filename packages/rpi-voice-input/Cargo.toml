@@ -1,0 +1,33 @@
+[package]
+name = "rpi-voice-input"
+version = "0.1.0-voice.2"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Web voice dictation and prompt polish extension for rpi-web"
+readme = "README.md"
+keywords = ["rpi", "voice", "stt", "web", "plugin"]
+categories = ["development-tools"]
+
+[package.metadata.rpi.prebuilt]
+assets = ["web-assets/rpi_voice_input"]
+supported-targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rpi-plugin-sdk = { workspace = true }
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -17,6 +17,8 @@ export interface BulkSessionMetadataResult {
   skipped: { sessionId: string; code: string; error: string }[];
 }
 
+import type { WebExtensionDescriptor } from "./webExtensions";
+
 export interface Capabilities {
   desktopAttached?: boolean;
   desktopLivePrompt?: boolean;
@@ -41,6 +43,8 @@ export interface Capabilities {
    * requests that target the session, so browser-local typing does not count.
    */
   sessionIdleTimeoutSeconds?: number | null;
+  /** Optional UI extensions installed on the host (empty by default). */
+  webExtensions?: WebExtensionDescriptor[];
   /**
    * Whether the service asks a model for session names. It is a service
    * setting (`autoName` / `--no-auto-name`), not a browser preference, so the
@@ -205,6 +209,12 @@ export interface ContextUsage {
   compactionEnabled: boolean;
   estimated: boolean;
   trailingTokens: number;
+}
+
+export interface CompactionSettings {
+  enabled: boolean;
+  reserveTokens: number;
+  keepRecentTokens: number;
 }
 
 export interface RuntimeQueue {
@@ -1512,6 +1522,17 @@ export const api = {
     request<SessionSummary>(`/sessions/${id}/open`, { method: "POST", signal }),
   runtimeState: (id: string, signal?: AbortSignal) =>
     commandData<RuntimeState>(id, "get_state", {}, signal),
+  compactionSettings: (id: string) =>
+    commandData<CompactionSettings>(id, "get_compaction_settings", {}),
+  setCompactionSettings: (
+    id: string,
+    settings: {
+      enabled: boolean;
+      reserveTokens?: number;
+      keepRecentTokens?: number;
+    },
+  ) =>
+    commandData<CompactionSettings>(id, "set_compaction_settings", settings),
   stats: (id: string, signal?: AbortSignal) =>
     commandData<unknown>(id, "get_stats", {}, signal),
   branchOverview: (id: string, signal?: AbortSignal) =>

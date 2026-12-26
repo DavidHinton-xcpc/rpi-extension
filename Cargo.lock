@@ -3180,6 +3180,7 @@ name = "rpi-httpcore"
 version = "0.1.38"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "hyper",
  "hyper-util",
@@ -3642,8 +3643,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpi-voice-input"
+version = "0.1.0-voice.2"
+dependencies = [
+ "rpi-plugin-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "rpi-web"
-version = "0.2.14"
+version = "0.2.15-preview"
 dependencies = [
  "axum",
  "rpi-httpcore",

@@ -1463,6 +1463,7 @@ code {
 .settings-toggle input {
   accent-color: var(--blue);
 }
+.auto-compaction-settings,
 .auto-archive-settings,
 .footer-metric-settings {
   border-top: 1px solid var(--line);

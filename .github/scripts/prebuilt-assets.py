@@ -75,16 +75,61 @@ def platform_slug(target):
     return f"{os_name}-{arch}{suffix}"
 
 
-def archive_library(library, destination, notice=None):
-    entries = (library,) if notice is None else (library, notice)
+def package_sidecars(package):
+    """Return declared sidecar files under the package root, keyed by relative path."""
+    manifest = pathlib.Path(package["manifest_path"])
+    root = manifest.parent
+    metadata = package.get("metadata") or {}
+    rpi_metadata = metadata.get("rpi") or {}
+    prebuilt = rpi_metadata.get("prebuilt") or {}
+    deliveries = prebuilt.get("assets") or []
+    if not isinstance(deliveries, list):
+        raise ValueError(f"{package['name']} assets metadata must be a list")
+    sidecars = []
+    for entry in deliveries:
+        if not isinstance(entry, str) or not entry:
+            raise ValueError(f"{package['name']} has an invalid asset path")
+        source = root / entry
+        if not source.is_dir():
+            raise ValueError(f"{package['name']} asset directory is missing: {entry}")
+        for path in sorted(source.rglob("*")):
+            if path.is_dir():
+                continue
+            relative = path.relative_to(root).as_posix()
+            sidecars.append((relative, path))
+    return sidecars
+
+
+def archive_library(library, destination, notice=None, sidecars=()):
+    entries = [(library.name, library)]
+    if notice is not None:
+        entries.append((notice.name, notice))
+    if sidecars:
+        index = {"schema_version": 1, "assets": [
+            {
+                "path": relative,
+                "size": path.stat().st_size,
+                "sha256": digest(path),
+            }
+            for relative, path in sidecars
+        ]}
+        index_path = destination.parent / f".{destination.name}.runtime-assets.json"
+        write_json(index_path, index)
+        entries.append(("runtime-assets.json", index_path))
     if destination.suffix == ".zip":
         with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for path in entries:
-                archive.write(path, path.name)
+            for name, path in entries:
+                archive.write(path, name)
+            for relative, path in sidecars:
+                archive.write(path, relative)
     else:
         with tarfile.open(destination, "w:gz") as archive:
-            for path in entries:
-                archive.add(path, arcname=path.name)
+            for name, path in entries:
+                archive.add(path, arcname=name)
+            for relative, path in sidecars:
+                archive.add(path, arcname=relative)
+    if sidecars:
+        index_path.unlink(missing_ok=True)
 
 
 def package_notice(package_name, target):
@@ -194,7 +239,8 @@ def build(args):
             raise ValueError(f"{package['name']} repository metadata does not match the publishing repository")
         found.add(tag)
         archive = output / f"{package['name']}-{package['version']}-{args.target}.{archive_extension}"
-        archive_library(library, archive, package_notice(package["name"], args.target))
+        sidecars = package_sidecars(package)
+        archive_library(library, archive, package_notice(package["name"], args.target), sidecars)
         distribution = asset(archive, args.repository, tag)
         distribution["library"] = record["library"]
         fragment = {

@@ -65,6 +65,7 @@ import { FilePreview } from "./FilePreview";
 import { readPreviewLink } from "./previewLink";
 import type { ProjectFileLink } from "./messageLinks";
 import { speakableText, splitForSpeech } from "./speech";
+import { loadWebExtensions } from "./webExtensions";
 import { MarkdownBody } from "./MarkdownBody";
 import { ShellCommand } from "./ShellCommand";
 import { GrepResult, parseGrepOutput } from "./GrepResult";
@@ -122,6 +123,15 @@ import {
   writeSessionAutoArchivePreference,
   type SessionAutoArchivePreference,
 } from "./sessionAutoArchive";
+import {
+  clampCompactionPercent,
+  compactionPercentOptions,
+  DEFAULT_COMPACTION_SETTINGS,
+  normalizeCompactionSettings,
+  percentToReserveTokens,
+  reserveTokensToPercent,
+  type CompactionSettings as CompactionSettingsValue,
+} from "./compactionSettings";
 import { ResourcePanel } from "./ResourcePanel";
 import { useTheme } from "./useTheme";
 import { useComposerRuntimeLabels } from "./useComposerRuntimeLabels";
@@ -1010,6 +1020,15 @@ export default function App() {
   const [autoArchive, setAutoArchive] = useState<SessionAutoArchivePreference>(
     readSessionAutoArchivePreference,
   );
+  const [compactionSettings, setCompactionSettings] =
+    useState<CompactionSettingsValue | null>(null);
+  // Optimistic toggle state prevents the switch from snapping back while the
+  // host round-trip is in flight (or if the host temporarily rejects a write).
+  const [compactionEnabledDraft, setCompactionEnabledDraft] = useState<
+    boolean | null
+  >(null);
+  const [compactionError, setCompactionError] = useState("");
+  const [compactionBusy, setCompactionBusy] = useState(false);
   const [footerMetrics, setFooterMetrics] = useState<FooterMetricPreference>(
     readFooterMetricPreference,
   );
@@ -3923,6 +3942,16 @@ export default function App() {
         const caps = await api.capabilities();
         if (cancelled) return;
         setCapabilities(caps);
+        void loadWebExtensions(
+          caps.webExtensions,
+          () => document.querySelector<HTMLTextAreaElement>(".composer textarea"),
+          // Resolve the active session at call time: `sessionId` captured by
+          // this mount-only effect is null until the first session opens and
+          // goes stale after switching sessions, which dropped transcripts.
+          () => draftBySession.current.get(activeSessionRef.current ?? "") ?? "",
+          (value) => updateDraft(value, activeSessionRef.current),
+          (message) => note(message),
+        );
         if (
           caps.desktopAttached ||
           caps.supportedActions?.includes("projects")
@@ -4691,6 +4720,17 @@ export default function App() {
               ? previous
               : mergeRuntimeRead(previous, state),
           );
+          if (capabilities?.supportedCommands?.includes("get_compaction_settings")) {
+            void api
+              .compactionSettings(sessionId)
+              .then((settings) => {
+                if (isCurrent()) {
+                  setCompactionSettings(normalizeCompactionSettings(settings));
+                  setCompactionEnabledDraft(null);
+                }
+              })
+              .catch(() => null);
+          }
           const activeCompacting = state.activeOperation?.kind === "compact";
           if (activeCompacting || !state.activeOperation) {
             patchCompacting(activeCompacting);
@@ -7430,6 +7470,127 @@ export default function App() {
               ]}
             />
             {!desktopAttached && <>
+            {!desktopAttached &&
+              capabilities?.supportedCommands?.includes(
+                "get_compaction_settings",
+              ) && (
+                <div className="auto-compaction-settings">
+                  <div className="settings-row">
+                    <div className="settings-row-label">
+                      <label htmlFor="settings-auto-compaction-enabled">
+                        {language === "zh"
+                          ? "自动压缩会话上下文"
+                          : "Auto-compact conversation context"}
+                      </label>
+                      <span className="settings-row-hint">
+                        {language === "zh"
+                          ? "上下文占用达到上限时自动生成摘要，保留最近对话"
+                          : "Summarize automatically when context reaches the limit, keeping recent messages"}
+                      </span>
+                    </div>
+                    <label className="settings-switch">
+                      <input
+                        id="settings-auto-compaction-enabled"
+                        type="checkbox"
+                        checked={
+                          compactionEnabledDraft ??
+                          compactionSettings?.enabled ??
+                          true
+                        }
+                        disabled={compactionBusy || !sessionId}
+                        onChange={(event) => {
+                          const nextEnabled = event.target.checked;
+                          setCompactionEnabledDraft(nextEnabled);
+                          setCompactionError("");
+                          setCompactionBusy(true);
+                          void api
+                            .setCompactionSettings(sessionId, {
+                              enabled: nextEnabled,
+                            })
+                            .then((settings) => {
+                              setCompactionSettings(
+                                normalizeCompactionSettings(settings),
+                              );
+                              setCompactionEnabledDraft(null);
+                            })
+                            .catch((cause: unknown) => {
+                              setCompactionEnabledDraft(null);
+                              setCompactionError(errorText(cause));
+                            })
+                            .finally(() => setCompactionBusy(false));
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="settings-row settings-row-days">
+                    <div className="settings-row-label">
+                      <label htmlFor="settings-auto-compaction-threshold">
+                        {language === "zh"
+                          ? "自动压缩上限"
+                          : "Auto-compaction limit"}
+                      </label>
+                      <span className="settings-row-hint">
+                        {language === "zh"
+                          ? "上下文用量达到模型窗口的该百分比时触发压缩"
+                          : "Compact when context usage reaches this percent of the model window"}
+                      </span>
+                    </div>
+                    <MenuSelect
+                      id="settings-auto-compaction-threshold"
+                      label={
+                        language === "zh"
+                          ? "自动压缩上限"
+                          : "Auto-compaction limit"
+                      }
+                      value={String(
+                        reserveTokensToPercent(
+                          compactionSettings?.reserveTokens ??
+                            DEFAULT_COMPACTION_SETTINGS.reserveTokens,
+                          runtime?.context?.window ?? 0,
+                        ),
+                      )}
+                      disabled={compactionBusy || !sessionId}
+                      onChange={(value) => {
+                        const percent = clampCompactionPercent(value);
+                        const reserveTokens = percentToReserveTokens(
+                          percent,
+                          runtime?.context?.window ?? 0,
+                        );
+                        setCompactionError("");
+                        setCompactionBusy(true);
+                        void api
+                          .setCompactionSettings(sessionId, {
+                            enabled: compactionSettings?.enabled ?? true,
+                            reserveTokens,
+                          })
+                          .then((settings) => {
+                            setCompactionSettings(
+                              normalizeCompactionSettings(settings),
+                            );
+                            setCompactionEnabledDraft(null);
+                          })
+                          .catch((cause: unknown) =>
+                            setCompactionError(errorText(cause)),
+                          )
+                          .finally(() => setCompactionBusy(false));
+                      }}
+                      options={compactionPercentOptions(
+                        reserveTokensToPercent(
+                          compactionSettings?.reserveTokens ??
+                            DEFAULT_COMPACTION_SETTINGS.reserveTokens,
+                          runtime?.context?.window ?? 0,
+                        ),
+                      ).map((percent) => ({
+                        value: String(percent),
+                        label: `${percent}%`,
+                      }))}
+                    />
+                  </div>
+                  {compactionError && (
+                    <p className="form-hint update-error">{compactionError}</p>
+                  )}
+                </div>
+              )}
             <div className="auto-archive-settings">
               <div className="settings-row settings-row-days">
                 <div className="settings-row-label">

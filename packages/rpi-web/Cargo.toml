@@ -1,6 +1,6 @@
 [package]
 name = "rpi-web"
-version = "0.2.14"
+version = "0.2.15-preview"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

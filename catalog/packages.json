@@ -432,6 +432,22 @@
     "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-voice-v0.3.20/rpi-extension.json"
   },
   {
+    "name": "rpi-voice-input",
+    "nameZh": "rpi-voice-input",
+    "nameEn": "rpi-voice-input",
+    "descriptionZh": "在浏览器输入框旁提供按住说话、语音转文字与提示词润色。",
+    "descriptionEn": "Hold-to-dictate speech-to-text and prompt polish beside the browser composer.",
+    "description": "Hold-to-dictate speech-to-text and prompt polish beside the browser composer.",
+    "version": "0.1.0-voice.2",
+    "type": "extension",
+    "tool": null,
+    "inspiredBy": "Push-to-talk web dictation",
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-voice-input --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-voice-input-v0.1.0-voice.2/rpi-extension.json"
+  },
+  {
     "name": "rpi-server",
     "nameZh": "rpi-server",
     "nameEn": "rpi-server",
@@ -532,14 +548,14 @@
     "descriptionZh": "在浏览器中管理项目和会话，查看流式对话、工具交互、文件预览与 Git 差异。",
     "descriptionEn": "Manage projects and sessions in a browser with streamed conversations, tool interactions, file previews and Git diffs.",
     "description": "Manage projects and sessions in a browser with streamed conversations, tool interactions, file previews and Git diffs.",
-    "version": "0.2.14",
+    "version": "0.2.15-preview",
     "type": "extension",
     "tool": null,
     "inspiredBy": "Browser project and session workspace",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-web --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-web-v0.2.14/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-web-v0.2.15-preview/rpi-extension.json"
   },
   {
     "name": "rpi-edit-diagnostics",

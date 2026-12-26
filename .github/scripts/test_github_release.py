@@ -42,6 +42,16 @@ class GitHubReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected a stable package version"):
             release.select_tags(metadata, catalog, "all", self.repository)
 
+    def test_extension_preview_versions_are_skipped_in_all_and_rejected_when_requested(self):
+        fields = dict(repository=f"https://github.com/{self.repository}", targets=[{"crate_types": ["cdylib"]}])
+        voice = dict(id="vi", name="rpi-voice-input", version="0.1.0-voice.2", **fields)
+        demo = dict(id="demo", name="demo", version="1.2.3", **fields)
+        metadata = dict(packages=[voice, demo], workspace_members=["vi", "demo"])
+        catalog = [dict(name=p["name"], prebuilt_manifest="manifest") for p in metadata["packages"]]
+        self.assertEqual(release.select_tags(metadata, catalog, "all", self.repository), [self.tag])
+        with self.assertRaisesRegex(ValueError, "Preview package rpi-voice-input"):
+            release.select_tags(metadata, catalog, "rpi-voice-input", self.repository)
+
     def test_empty_prepare_fails_without_touching_github(self):
         with mock.patch.object(release, "api") as api:
             with self.assertRaisesRegex(ValueError, "No stable extension releases selected"):

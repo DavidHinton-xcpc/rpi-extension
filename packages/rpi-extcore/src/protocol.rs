@@ -35,6 +35,8 @@ pub const SUPPORTED_COMMANDS: &[&str] = &[
     "set_thinking_level",
     "get_available_tools",
     "set_active_tools",
+    "get_compaction_settings",
+    "set_compaction_settings",
     "ui_dialog_response",
     "ping",
     "stop",

@@ -7,6 +7,7 @@ use axum::{
 };
 use std::{path::PathBuf, sync::Arc};
 use tower_http::services::ServeDir;
+
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     pub project: PathBuf,
@@ -102,6 +103,7 @@ pub(crate) async fn run_until(
     };
     let socket = config.local_host_socket.clone();
     let frontend = frontend(Some(config.clone()));
+    let web_extensions = crate::web_extensions::discover_web_extensions(&config);
     let http = rpi_httpcore::AppConfig {
         service_name: "rpi-web",
         service_version: Some(env!("CARGO_PKG_VERSION")),
@@ -133,6 +135,7 @@ pub(crate) async fn run_until(
         host_area.as_deref(),
         socket,
         crate::web_docs::CLIENT_TOOLS,
+        web_extensions,
     )
     .await
     .map_err(|error| error as Box<dyn std::error::Error>)

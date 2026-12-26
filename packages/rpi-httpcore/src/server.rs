@@ -1,5 +1,6 @@
 use crate::{access::Admission, security::Security, transport::ConnectionRegistry};
 use axum::{middleware::from_fn_with_state, Router};
+use extensions::WebExtensionRegistry;
 use rpi_extcore::{
     external_tools::ClientTools,
     service::{BackendConfig, Service},
@@ -12,6 +13,7 @@ mod auth;
 mod children;
 mod delegations;
 mod events;
+pub(crate) mod extensions;
 mod listener;
 mod middleware;
 mod projects;
@@ -29,7 +31,7 @@ use response::HttpReply;
 const HTTP_SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
 
 #[derive(Clone)]
-struct AppState {
+pub(crate) struct AppState {
     backend: Arc<Service>,
     security: Arc<Security>,
     admission: Admission,
@@ -43,6 +45,8 @@ struct AppState {
     /// Whether the service asks a model for session names. Reported so a page
     /// can explain the behaviour without guessing from the build number.
     auto_name: bool,
+    /// Registered Web UI extensions (empty by default).
+    web_extensions: WebExtensionRegistry,
 }
 pub struct Listening {
     pub address: SocketAddr,
@@ -87,7 +91,17 @@ pub async fn serve_until_with_host_area(
     stop: impl std::future::Future<Output = ()> + Send + 'static,
     area: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    serve_with_native(config, frontend, on_listen, stop, area, None, None).await
+    serve_with_native(
+        config,
+        frontend,
+        on_listen,
+        stop,
+        area,
+        None,
+        None,
+        WebExtensionRegistry::default(),
+    )
+    .await
 }
 
 pub async fn serve_until_with_local_host_socket(
@@ -97,9 +111,20 @@ pub async fn serve_until_with_local_host_socket(
     stop: impl std::future::Future<Output = ()> + Send + 'static,
     socket: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    serve_with_native(config, frontend, on_listen, stop, None, Some(socket), None).await
+    serve_with_native(
+        config,
+        frontend,
+        on_listen,
+        stop,
+        None,
+        Some(socket),
+        None,
+        WebExtensionRegistry::default(),
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)] // pre-existing host area/socket/tools + web_extensions
 pub async fn serve_until_with_client_tools(
     config: crate::config::AppConfig,
     frontend: Router,
@@ -108,10 +133,22 @@ pub async fn serve_until_with_client_tools(
     area: Option<&str>,
     socket: Option<std::path::PathBuf>,
     tools: ClientTools,
+    web_extensions: WebExtensionRegistry,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    serve_with_native(config, frontend, on_listen, stop, area, socket, Some(tools)).await
+    serve_with_native(
+        config,
+        frontend,
+        on_listen,
+        stop,
+        area,
+        socket,
+        Some(tools),
+        web_extensions,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_with_native(
     mut config: crate::config::AppConfig,
     frontend: Router,
@@ -120,6 +157,7 @@ async fn serve_with_native(
     area: Option<&str>,
     socket: Option<std::path::PathBuf>,
     tools: Option<ClientTools>,
+    web_extensions: WebExtensionRegistry,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let admission = Admission::new(config.admission_limit).map_err(|_| {
         std::io::Error::new(
@@ -181,6 +219,7 @@ async fn serve_with_native(
         service_version: config.service_version,
         session_idle_timeout_seconds: config.session_timeout_seconds.filter(|s| *s > 0),
         auto_name: config.auto_name,
+        web_extensions: web_extensions.clone(),
     };
     let router = routes(state.clone())
         .merge(frontend)
@@ -314,6 +353,7 @@ fn app_state(
         service_version: config.service_version,
         session_idle_timeout_seconds: config.session_timeout_seconds.filter(|s| *s > 0),
         auto_name: config.auto_name,
+        web_extensions: WebExtensionRegistry::default(),
     }
 }
 
@@ -339,6 +379,7 @@ fn routes(state: AppState) -> Router {
         .merge(children::routes())
         .merge(delegations::routes())
         .merge(events::routes())
+        .merge(extensions::routes(state.web_extensions.clone()))
         .layer(from_fn_with_state(state.clone(), admit_owner))
         .layer(from_fn_with_state(state.clone(), touch_session_activity))
         .with_state(state)

@@ -37,6 +37,7 @@ pub(super) async fn capabilities(State(state): State<AppState>) -> Json<Value> {
     // Naming is decided server-side, so the page cannot toggle it. Reporting it
     // lets Settings describe the running service instead of implying a switch.
     value["autoName"] = json!(state.auto_name);
+    value["webExtensions"] = json!(state.web_extensions.list());
     Json(value)
 }
 

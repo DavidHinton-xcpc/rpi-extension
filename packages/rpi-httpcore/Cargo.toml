@@ -24,7 +24,8 @@ percent-encoding = "2"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 subtle = "2"
-reqwest.workspace = true
+base64 = "0.22"
+reqwest = { workspace = true, features = ["multipart"] }
 
 [dev-dependencies]
 reqwest.workspace = true
