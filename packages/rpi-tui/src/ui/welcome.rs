@@ -1,8 +1,9 @@
 //! Retained session header with the native responsive brand and live inventory.
+use super::layout::ThemedRule;
 use super::{safe_text, Screen};
 use crate::resource_browser::{Group, ResourceBrowser, SkillVisibility};
 use crate::session::Session;
-use rpi_tui::{theme, Container, DynamicBorder, Spacer, Text, TUI};
+use rpi_tui::{theme, Container, Spacer, Text, TUI};
 use std::sync::Arc;
 
 fn label(text: &str) -> String {
@@ -87,7 +88,7 @@ fn welcome(
     if let Some(list) = skills {
         header.add_child(list.row("Skills"));
     }
-    header.add_child(Arc::new(DynamicBorder::new()));
+    header.add_child(Arc::new(ThemedRule::new()));
     header
 }
 
@@ -115,7 +116,7 @@ impl Screen {
     }
 
     pub(crate) fn release_notes(&self, version: &str, markdown: &str, collapsed: bool) {
-        self.setup.add_child(Arc::new(DynamicBorder::new()));
+        self.setup.add_child(Arc::new(ThemedRule::new()));
         if collapsed {
             self.setup.add_child(Arc::new(Text::new(
                 format!("Updated to v{version}. Use /changelog to view release notes."),
@@ -133,7 +134,7 @@ impl Screen {
                 .add_child(Arc::new(rpi_tui::Markdown::new(safe_text(markdown), 1, 0)));
             self.setup.add_child(Arc::new(Spacer::new(1)));
         }
-        self.setup.add_child(Arc::new(DynamicBorder::new()));
+        self.setup.add_child(Arc::new(ThemedRule::new()));
         self.setup.add_child(Arc::new(Spacer::new(1)));
         self.terminal.request_render(false);
     }
@@ -148,7 +149,7 @@ impl Screen {
         }
         let c = theme().colors;
         self.setup
-            .add_child(Arc::new(DynamicBorder::with_color(c.accent)));
+            .add_child(Arc::new(ThemedRule::with_color(c.accent)));
         for text in [
             c.accent.fg(&rpi_tui::ansi::bold("Welcome to rpi!")),
             c.muted
@@ -158,7 +159,7 @@ impl Screen {
             self.setup.add_child(Arc::new(Text::new(text, 1, 0)));
         }
         self.setup
-            .add_child(Arc::new(DynamicBorder::with_color(c.accent)));
+            .add_child(Arc::new(ThemedRule::with_color(c.accent)));
         self.setup.add_child(Arc::new(Spacer::new(1)));
         if let Ok(mut file) = std::fs::File::create_new(path) {
             use std::io::Write;

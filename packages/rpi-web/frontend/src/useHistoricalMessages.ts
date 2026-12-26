@@ -12,6 +12,7 @@ type WindowState = {
   scope: string;
   target: HistoryTarget;
   cursor: Cursor;
+  downward: boolean;
   pages: LoadedPage[];
   nextBeforeId: string | null;
   nextAfterId: string | null;
@@ -53,7 +54,7 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
     request.current = null;
   }, [scope]);
 
-  const load = useCallback(async (target: HistoryTarget, cursor: Cursor) => {
+  const load = useCallback(async (target: HistoryTarget, cursor: Cursor, downward = false) => {
     // Keep a single in-flight bounded query while still allowing a newer
     // selection to cancel it and start from a fresh anchor.
     if (request.current) return false;
@@ -66,6 +67,7 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
       const keep = previous?.scope === scope && previous.target.entryId === target.entryId && previous.target.leafId === target.leafId;
       return {
         scope, target, cursor,
+        downward,
         pages: keep ? previous.pages : [],
         nextBeforeId: keep ? previous.nextBeforeId : null,
         nextAfterId: keep ? previous.nextAfterId : null,
@@ -81,6 +83,7 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
         return {
           ...previous,
           cursor,
+          downward,
           pages,
           nextBeforeId: direction === "after"
             ? previous.nextBeforeId
@@ -91,6 +94,13 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
           loading: false, error: "",
         };
       });
+      if (
+        downward &&
+        direction === "anchor" &&
+        page.hasMoreAfter &&
+        page.nextAfterId
+      )
+        void load(target, { afterId: page.nextAfterId });
     } catch (cause) {
       if (current()) setState(previous => previous?.scope === scope ? {
         ...previous, loading: false, error: cause instanceof Error ? cause.message : String(cause),
@@ -106,7 +116,8 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
     setState(null);
   }, []);
   const selected = state?.scope === scope ? state : null;
-  const rows = selected ? mergeRows(selected.pages) : [];
+  const allRows = selected ? mergeRows(selected.pages) : [];
+  const rows = selected?.downward ? allRows.slice(-48) : allRows;
   const pages = selected?.pages ?? [];
   const page = [...pages].reverse().find(entry => entry.direction === "anchor")?.page ?? pages.at(-1)?.page ?? null;
   return {
@@ -121,11 +132,11 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
     error: selected?.error ?? "",
     hasMoreBefore: Boolean(selected?.nextBeforeId),
     hasMoreAfter: Boolean(selected?.nextAfterId),
-    open: (target: HistoryTarget) => {
+    open: (target: HistoryTarget, downward = false) => {
       if (selected?.target.entryId === target.entryId && selected.target.leafId === target.leafId) return;
       request.current?.abort();
       request.current = null;
-      void load(target, { anchorId: target.entryId });
+      void load(target, { anchorId: target.entryId }, downward);
     },
     retry: () => { if (selected && !request.current) void load(selected.target, selected.cursor); },
     earlier: () => {

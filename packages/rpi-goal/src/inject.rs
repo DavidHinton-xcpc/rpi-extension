@@ -19,10 +19,17 @@ struct Pending {
     text: String,
 }
 
+struct PromptMarker {
+    revision: u64,
+    goal_id: String,
+    text: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Notices {
     pending: Mutex<Option<Pending>>,
     last: Mutex<Option<String>>,
+    prompt_marker: Mutex<Option<PromptMarker>>,
     revision: AtomicU64,
 }
 
@@ -35,7 +42,10 @@ pub fn queue(goal: &Goal, text: Option<String>) {
         .pending
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let revision = runtime::state()
+    if goal.waiting.is_none() {
+        clear_prompt_marker(&session.notices);
+    }
+    let revision = session
         .notices
         .revision
         .fetch_add(1, Ordering::Relaxed)
@@ -51,14 +61,27 @@ pub fn queue(goal: &Goal, text: Option<String>) {
 /// kept so a later boundary retries it.
 pub fn flush() -> bool {
     let session = runtime::state();
-    let claimed = session
-        .notices
-        .pending
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take();
-    let Some(notice) = claimed else {
-        return true;
+    let notice = {
+        let mut pending = session
+            .notices
+            .pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(notice) = pending.take() else {
+            return true;
+        };
+        // Arm before AppendEntry: the host may use the notice at its next
+        // boundary before this call returns. Don't hold either lock in the host.
+        *session
+            .notices
+            .prompt_marker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(PromptMarker {
+            revision: notice.revision,
+            goal_id: notice.goal.id.clone(),
+            text: notice.text.clone(),
+        });
+        notice
     };
     let result = append(&notice.goal, &notice.text);
     let mut slot = session
@@ -66,9 +89,22 @@ pub fn flush() -> bool {
         .pending
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    if result.is_err() {
+        let mut marker = session
+            .notices
+            .prompt_marker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if marker
+            .as_ref()
+            .is_some_and(|m| m.revision == notice.revision)
+        {
+            *marker = None;
+        }
+    }
     // A newer notice may have been queued *and* delivered while this host call
     // was in flight, so an empty slot alone cannot prove this one is current.
-    if runtime::state().notices.revision.load(Ordering::Relaxed) != notice.revision {
+    if session.notices.revision.load(Ordering::Relaxed) != notice.revision {
         return result.is_ok();
     }
     match result {
@@ -85,16 +121,40 @@ pub fn flush() -> bool {
 
 /// Drop any queued notice (the goal was cleared or replaced).
 pub fn discard() {
-    *runtime::state()
+    let session = runtime::state();
+    let mut pending = session
         .notices
         .pending
         .lock()
-        .unwrap_or_else(|p| p.into_inner()) = None;
-    runtime::state()
-        .notices
-        .revision
-        .fetch_add(1, Ordering::Relaxed);
+        .unwrap_or_else(|p| p.into_inner());
+    *pending = None;
+    session.notices.revision.fetch_add(1, Ordering::Relaxed);
+    clear_prompt_marker(&session.notices);
     remember(None);
+}
+
+fn clear_prompt_marker(notices: &Notices) {
+    notices
+        .prompt_marker
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+}
+
+/// The host flattens a custom notice to prompt text without its original kind.
+/// An exact paste of the most recently sent notice can be missed once, unless
+/// its append has failed. Older notices wake the goal like any other input.
+pub(crate) fn consume_prompt_marker(goal: Option<&Goal>, prompt: Option<&str>) -> bool {
+    let marker = runtime::state()
+        .notices
+        .prompt_marker
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    marker.is_some_and(|marker| {
+        goal.is_some_and(|goal| goal.waiting.is_some() && goal.id == marker.goal_id)
+            && prompt == Some(marker.text.as_str())
+    })
 }
 
 fn append(goal: &Goal, text: &str) -> Result<(), String> {

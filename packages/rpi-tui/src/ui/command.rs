@@ -1,7 +1,8 @@
 //! Native command continuations share the swapped editor slot. Their draft
 //! is private to the dialog and survives unrelated session updates.
+use super::layout::ThemedRule;
 use super::*;
-use rpi_tui::{DynamicBorder, Spacer};
+use rpi_tui::Spacer;
 
 impl Screen {
     pub(crate) fn command_dialog(
@@ -63,7 +64,7 @@ impl Screen {
         };
         let colors = theme().colors;
         let frame = Arc::new(Container::new());
-        frame.add_child(Arc::new(DynamicBorder::new()));
+        frame.add_child(Arc::new(ThemedRule::new()));
         frame.add_child(Arc::new(Spacer::new(1)));
         frame.add_child(Arc::new(Text::new(colors.accent.fg(&title), 1, 0)));
         frame.add_child(Arc::new(Spacer::new(1)));
@@ -71,7 +72,7 @@ impl Screen {
         frame.add_child(Arc::new(Spacer::new(1)));
         frame.add_child(Arc::new(Text::new(colors.muted.fg(hint), 1, 0)));
         frame.add_child(Arc::new(Spacer::new(1)));
-        frame.add_child(Arc::new(DynamicBorder::new()));
+        frame.add_child(Arc::new(ThemedRule::new()));
         self.install_dialog(
             &mut question,
             Question {

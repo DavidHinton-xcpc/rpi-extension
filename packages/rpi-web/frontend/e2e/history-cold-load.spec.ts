@@ -112,6 +112,10 @@ async function mockHost(page: Page) {
       });
     if (url.pathname.endsWith("/run-timings/query"))
       return route.fulfill({ json: { runs: [] } });
+    if (url.pathname === `/api/v1/sessions/${sessionId}`)
+      return route.fulfill({
+        json: { sessionId, projectId: "project-a", status: "ready" },
+      });
     if (url.pathname.endsWith("/events")) {
       if (url.pathname.includes(`/sessions/${sessionId}/`))
         return route.fulfill({
@@ -121,6 +125,12 @@ async function mockHost(page: Page) {
       return route.fulfill({ status: 204 });
     }
     const body = route.request().postDataJSON?.();
+    if (body?.type === "get_queue")
+      return route.fulfill({
+        json: response({ items: [], count: 0 }, body.type),
+      });
+    if (body?.type === "get_stats")
+      return route.fulfill({ json: response({ messageCount: 20 }, body.type) });
     if (body?.type === "get_state")
       return route.fulfill({
         json: response(
@@ -348,4 +358,48 @@ test("a stalled earlier-page read times out and retries instead of spinning fore
   );
   await expect(button).toHaveCount(0);
   expect(failedUrls.some((reason) => reason.includes("ABORTED"))).toBe(true);
+});
+
+test("one scroll loads one visible page until the reader returns to the top", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockHost(page);
+  const cursors: string[] = [];
+  await page.route(
+    `**/api/v1/sessions/${sessionId}/commands`,
+    async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.type !== "get_messages" || !body.beforeId)
+        return route.fallback();
+      cursors.push(body.beforeId);
+      const n = cursors.length;
+      const older = Array.from({ length: 48 }, (_, i) => ({
+        role: "user",
+        entryId: `page-${n}-${i}`,
+        content: `Earlier ${n} row ${i}\nSecond line\nThird line\nFourth line`,
+      }));
+      return route.fulfill({
+        json: response(
+          { messages: older, firstId: older[0].entryId, hasMore: n < 5 },
+          "get_messages",
+        ),
+      });
+    },
+  );
+  await page.goto("/");
+  const rows = page.locator(".message.user");
+  await expect(rows).toHaveCount(20);
+  await scrollPagingTo(page, 120);
+  await expect(rows.first()).toContainText("Earlier 1 row 0");
+  await expect
+    .poll(() => page.locator(".transcript").evaluate((el) => el.scrollTop))
+    .toBe(0);
+  await scrollPagingTo(page, 0);
+  expect(cursors).toEqual(["scroll-current-0"]);
+  await scrollPagingTo(page, 400);
+  await scrollPagingTo(page, 120);
+  await expect(rows.first()).toContainText("Earlier 2 row 0");
+  await scrollPagingTo(page, 0);
+  expect(cursors).toEqual(["scroll-current-0", "page-1-0"]);
 });

@@ -540,66 +540,170 @@ async fn saved_transcript(
     .flatten()
 }
 
+struct SessionRecords {
+    project: workspace::Project,
+    roots: Vec<Root>,
+    found: Vec<FileCall>,
+    records_cut: bool,
+}
+
+async fn session_records(
+    state: &Service,
+    project_id: &str,
+    raw_session_id: &str,
+) -> Result<SessionRecords, (ReplyKind, Value)> {
+    let session_id = raw_session_id.trim();
+    if session_id.is_empty() || session_id.len() > 512 {
+        return Err(failure(
+            ReplyKind::InvalidInput,
+            "sessionId must be a nonempty session id",
+        ));
+    }
+    // A related-files list belongs to one session on one project; a
+    // mismatched pair must never read another project's activity.
+    let registry = state.registry.read().await;
+    let owner = registry
+        .get(session_id)
+        .and_then(|entry| entry.project_id.clone())
+        .unwrap_or_else(|| state.default_project_id.clone());
+    drop(registry);
+    if owner != project_id {
+        return Err(failure(
+            ReplyKind::InvalidInput,
+            "session does not belong to this project",
+        ));
+    }
+    let project = state
+        .projects
+        .read()
+        .await
+        .entries
+        .iter()
+        .find(|project| project.id == project_id)
+        .cloned()
+        .ok_or_else(|| failure(ReplyKind::NotFound, "project is not configured"))?;
+    let roots = project_roots(&project).await;
+    let session = state.sessions.read().await.get(session_id).cloned();
+    let (found, records_cut) = match session {
+        Some(session) => live_records(&session).await?,
+        None => {
+            let path = saved_transcript(state, &project, session_id)
+                .await
+                .ok_or_else(|| failure(ReplyKind::NotFound, "session not found"))?;
+            let permit = state
+                .saved_session_workers
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| failure(ReplyKind::Conflict, "saved session reader is busy"))?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                saved_records(&path)
+            })
+            .await
+            .map_err(|_| failure(ReplyKind::Unavailable, "saved session reader stopped"))?
+            .map_err(|error| failure(ReplyKind::Unavailable, &error))?
+        }
+    };
+    Ok(SessionRecords {
+        project,
+        roots,
+        found,
+        records_cut,
+    })
+}
+
+/// Download one path listed in the session's Related files, using the same
+/// path and root the list resolved for that row.
+///
+/// The project-relative view already serves `project`/`worktree`/`readRoot`/
+/// `upload` rows; this path serves the remaining recorded rows (and any row
+/// whose browser URL names an absolute or out-of-root path) by checking that
+/// the path was genuinely recorded by this session and then applying the
+/// non-browsing attachment download boundary.
+pub async fn download_related_file(
+    state: &Service,
+    project_id: &str,
+    session_id: &str,
+    requested_path: &str,
+) -> Result<workspace::ProjectDownload, (ReplyKind, Value)> {
+    let records = session_records(state, project_id, session_id).await?;
+    let requested = requested_path.replace('\\', "/");
+    // Resolve the client target to the exact spelling a tool call recorded.
+    // The client may send an absolute path (outside/hidden rows) or a
+    // root-relative `relative` path (project/worktree/readRoot/upload rows).
+    let mut matched_raw: Option<String> = None;
+    for (_, raw, _) in &records.found {
+        let classified = classify(&records.roots, raw);
+        let absolute_from_raw = canonicalize_recorded_path(&records.project, raw);
+        let classified_root = classified
+            .root
+            .as_deref()
+            .map(str::to_owned)
+            .unwrap_or_else(|| workspace::display_root(&records.project.root));
+        let absolute_from_relative = canonicalize_recorded_path(
+            &records.project,
+            &format!(
+                "{}/{}",
+                classified_root.trim_end_matches('/'),
+                classified.relative,
+            ),
+        );
+        let candidates = [
+            raw.replace('\\', "/"),
+            classified.relative.replace('\\', "/"),
+            absolute_from_raw.clone(),
+            absolute_from_relative.clone(),
+        ];
+        if candidates.iter().any(|candidate| candidate == &requested) {
+            // Prefer the absolute spelling so workspace::download_recorded_at
+            // reads the same path regardless of which root spelling matched.
+            matched_raw = Some(if normalized_is_absolute(&requested) {
+                requested.clone()
+            } else {
+                absolute_from_relative
+            });
+            break;
+        }
+    }
+    let resolved = matched_raw.ok_or_else(|| {
+        failure(
+            ReplyKind::AccessDenied,
+            "file is not in the session's related files",
+        )
+    })?;
+    workspace::download_recorded_at(&resolved).await
+}
+
+fn normalized_is_absolute(path: &str) -> bool {
+    path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
+}
+
+fn canonicalize_recorded_path(project: &workspace::Project, raw: &str) -> String {
+    let normalized = raw.replace('\\', "/");
+    if normalized_is_absolute(&normalized) {
+        normalized
+    } else {
+        format!(
+            "{}/{}",
+            workspace::display_root(&project.root).trim_end_matches('/'),
+            normalized.trim_start_matches("./")
+        )
+    }
+}
+
 pub async fn related_files(
     state: &Service,
     project_id: String,
     query: RelatedFilesQuery,
 ) -> ServiceReply {
     async {
-        let session_id = query.session_id.trim();
-        if session_id.is_empty() || session_id.len() > 512 {
-            return Err(failure(
-                ReplyKind::InvalidInput,
-                "sessionId must be a nonempty session id",
-            ));
-        }
-        // A related-files list belongs to one session on one project; a
-        // mismatched pair must never read another project's activity.
-        let registry = state.registry.read().await;
-        let owner = registry
-            .get(session_id)
-            .and_then(|entry| entry.project_id.clone())
-            .unwrap_or_else(|| state.default_project_id.clone());
-        drop(registry);
-        if owner != project_id {
-            return Err(failure(
-                ReplyKind::InvalidInput,
-                "session does not belong to this project",
-            ));
-        }
-        let project = state
-            .projects
-            .read()
-            .await
-            .entries
-            .iter()
-            .find(|project| project.id == project_id)
-            .cloned()
-            .ok_or_else(|| failure(ReplyKind::NotFound, "project is not configured"))?;
-        let roots = project_roots(&project).await;
-        let session = state.sessions.read().await.get(session_id).cloned();
-        let (found, records_cut) = match session {
-            Some(session) => live_records(&session).await?,
-            None => {
-                let path = saved_transcript(state, &project, session_id)
-                    .await
-                    .ok_or_else(|| failure(ReplyKind::NotFound, "session not found"))?;
-                let permit = state
-                    .saved_session_workers
-                    .clone()
-                    .try_acquire_owned()
-                    .map_err(|_| failure(ReplyKind::Conflict, "saved session reader is busy"))?;
-                tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    saved_records(&path)
-                })
-                .await
-                .map_err(|_| failure(ReplyKind::Unavailable, "saved session reader stopped"))?
-                .map_err(|error| failure(ReplyKind::Unavailable, &error))?
-            }
-        };
-        serde_json::to_value(aggregate(&roots, records_cut, found))
-            .map_err(|_| failure(ReplyKind::Internal, "cannot encode related files"))
+        let records = session_records(state, &project_id, &query.session_id).await?;
+        serde_json::to_value(aggregate(
+            &records.roots,
+            records.records_cut,
+            records.found,
+        ))
+        .map_err(|_| failure(ReplyKind::Internal, "cannot encode related files"))
     }
     .await
     .into_reply()

@@ -34,6 +34,14 @@
 - *(web)* keep cold history loading spinning, retrying and gliding on mobile ([#606](https://github.com/pi-rust/rpi-extension/pull/606))
 - *(web)* open every related file in the shared preview instead of copying an unreadable path ([#605](https://github.com/pi-rust/rpi-extension/pull/605))
 
+## [0.2.14-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.11...rpi-web-v0.2.14-preview) - 2026-12-26
+
+### Fixed
+
+- *(web)* download every related file from the shared toolbar with its owning root and session context, including recorded paths outside the browsable roots ([#618](https://github.com/pi-rust/rpi-extension/pull/618))
+- *(web)* release loaded history outside the viewport and cold-load released images on demand ([#617](https://github.com/pi-rust/rpi-extension/pull/617))
+- *(web)* render transcript when no history block boundary is registered and register boundaries from merged snapshot rows ([#619](https://github.com/pi-rust/rpi-extension/pull/619), [#620](https://github.com/pi-rust/rpi-extension/pull/620))
+
 ## [Unreleased]
 
 ## [0.2.13-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.12-preview...rpi-web-v0.2.13-preview) - 2026-12-25

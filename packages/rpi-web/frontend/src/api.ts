@@ -320,6 +320,10 @@ export interface ModelDescriptor {
 }
 
 export interface ToolCatalog {
+  selectableTools?: string[];
+  effectiveActiveTools?: string[];
+  toolsEditable?: boolean;
+  toolRevision?: string;
   tools: string[];
   activeTools: string[];
 }
@@ -966,10 +970,11 @@ export const api = {
   download: async (
     projectId: string,
     path: string,
-    options: { root?: string; signal?: AbortSignal } = {},
+    options: { root?: string; sessionId?: string; signal?: AbortSignal } = {},
   ) => {
     const query = new URLSearchParams({ path });
     if (options.root) query.set("root", options.root);
+    if (options.sessionId) query.set("sessionId", options.sessionId);
     const response = await fetch(
       `/api/v1/projects/${encodeURIComponent(projectId)}/download?${query}`,
       {

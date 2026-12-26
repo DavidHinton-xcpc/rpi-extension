@@ -357,6 +357,8 @@ const messages = {
     scrollForEarlier:
       "Scroll up to load earlier messages automatically; click to retry",
     loadingEarlierMessages: "Loading earlier messages…",
+    historyBlockExpand: "Expand collapsed history",
+    imageColdLoad: "Load image",
     toolRead: "Read",
     toolReading: "Reading",
     toolSearched: "Searched",
@@ -862,6 +864,8 @@ const messages = {
     loadEarlier: "加载更早的消息",
     scrollForEarlier: "上滑自动加载更早消息；点击可重试",
     loadingEarlierMessages: "正在加载更早的消息…",
+    historyBlockExpand: "展开收起的历史",
+    imageColdLoad: "加载图片",
     toolRead: "已读取",
     toolReading: "正在读取",
     toolSearched: "已搜索",

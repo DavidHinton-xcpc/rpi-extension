@@ -601,6 +601,92 @@ pub async fn download_at(
     relative: &str,
 ) -> Result<ProjectDownload, (ReplyKind, Value)> {
     let path = resolve(&browse_root(project, root).await?, relative)?;
+    read_download(path).await
+}
+
+/// Download a session-related file without widening the browsable boundary.
+///
+/// Related files are collected from this project's own `read`/`write`/`edit`
+/// tool records. A tool can legitimately touch a path outside `readRoots` (for
+/// example `/tmp/…` or another checkout); downloading that recorded path is
+/// narrower than opening it to browsing or inline preview. Everything else is
+/// refused: relative traversal out of the project, hidden metadata (`.git`,
+/// `.env*`, `.rpi` other than browser uploads) and non-regular or oversized
+/// files. Symlinks and `..` components are canonicalized inside that regular
+/// path so an outside link cannot be used to disguise a hidden target.
+pub async fn download_recorded_at(
+    recorded_path: &str,
+) -> Result<ProjectDownload, (ReplyKind, Value)> {
+    let path = resolve_recorded(recorded_path)?;
+    read_download(path).await
+}
+
+/// Resolve a recorded tool path, refusing hidden metadata and anything that
+/// canonicalizes into a hidden directory (for example a symlink into `.git`).
+fn resolve_recorded(recorded: &str) -> Result<PathBuf, (ReplyKind, Value)> {
+    if recorded.contains(['\0']) || (!cfg!(windows) && recorded.contains(':')) {
+        return Err(failure(ReplyKind::InvalidInput, "invalid project path"));
+    }
+    let candidate = Path::new(recorded);
+    if !candidate.is_absolute() {
+        return Err(failure(
+            ReplyKind::InvalidInput,
+            "expected an absolute path",
+        ));
+    }
+    let normalized = recorded.replace('\\', "/");
+    let canonical = std::fs::canonicalize(candidate)
+        .map_err(|_| failure(ReplyKind::NotFound, "file not found"))?;
+    for text in [normalized, canonical.to_string_lossy().replace('\\', "/")] {
+        // Strip the root prefix before testing components: on Windows the
+        // drive letter (`C:`) is not a hidden name, and `/` yields no name.
+        let components: Vec<&str> = text
+            .split('/')
+            .filter(|part| !part.is_empty() && !part.contains(':'))
+            .collect();
+        if components
+            .iter()
+            .enumerate()
+            .any(|(index, name)| hidden_download_component(name, index, &components))
+        {
+            return Err(failure(
+                ReplyKind::AccessDenied,
+                "path is outside the browsable project",
+            ));
+        }
+    }
+    Ok(canonical)
+}
+
+fn hidden_download_component(name: &str, index: usize, components: &[&str]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with(".env") {
+        return true;
+    }
+    if !hidden(&lower) {
+        return false;
+    }
+    if index >= 3 || !lower.eq_ignore_ascii_case(".rpi") {
+        return true;
+    }
+    // Browser uploads are the one browsable `.rpi` exception; `.rpi` and
+    // `uploads` are the first two components in that case.
+    let upload = index == 0
+        && components.len() == 3
+        && components
+            .get(1)
+            .is_some_and(|next| next.eq_ignore_ascii_case("uploads"))
+        && components[2].as_bytes().get(36) == Some(&b'-')
+        && components[2]
+            .get(..36)
+            .is_some_and(|prefix| uuid::Uuid::parse_str(prefix).is_ok())
+        && components[2]
+            .get(37..)
+            .is_some_and(|suffix| !suffix.is_empty());
+    !upload
+}
+
+async fn read_download(path: PathBuf) -> Result<ProjectDownload, (ReplyKind, Value)> {
     let metadata = tokio::fs::metadata(&path)
         .await
         .map_err(|_| failure(ReplyKind::NotFound, "file not found"))?;

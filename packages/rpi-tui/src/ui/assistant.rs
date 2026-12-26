@@ -72,7 +72,7 @@ impl AssistantRow {
 
 impl Component for AssistantRow {
     fn render(&self, width: usize) -> Vec<String> {
-        let mut rows = self.message.render(width);
+        let mut rows = super::markdown::style_lines(self.message.render(width));
         if self.needs_row(width, rows.len()) {
             rows.push(String::new());
         }
@@ -80,7 +80,7 @@ impl Component for AssistantRow {
     }
 
     fn render_document(&self, width: usize) -> RenderedDocument {
-        let mut document = self.message.render_document(width);
+        let mut document = super::markdown::style_document(self.message.render_document(width));
         if self.needs_row(width, document.len()) {
             document.append(RenderedDocument::from_lines(vec![String::new()]));
         }

@@ -154,7 +154,9 @@ fn replacing_the_goal_makes_later_prompts_carry_the_new_objective_only() {
     support::sleep(120);
     let sends = support::sends_mentioning("Second objective");
     assert!(!sends.is_empty(), "the replacement must be continued");
-    let latest = sends.last().unwrap()["message"]["content"].as_str().unwrap();
+    let latest = sends.last().unwrap()["message"]["content"]
+        .as_str()
+        .unwrap();
     let goal = support::active_goal().unwrap();
     assert_ne!(goal["id"].as_str().unwrap(), first);
     assert!(!latest.contains(&first), "the stale goal id must not leak");

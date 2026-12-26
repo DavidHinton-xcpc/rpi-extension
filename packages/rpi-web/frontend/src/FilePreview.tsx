@@ -24,7 +24,7 @@ import { ProjectImageContext } from "./projectImages";
 import { projectFilePreviewKind } from "./projectFileKind";
 import { ProjectBaseContext, projectDirname } from "./projectBase";
 import { readPreviewLink, writePreviewLink } from "./previewLink";
-import { absoluteProjectPath } from "./projectPaths";
+import { absoluteProjectPath, isAbsoluteFilePath } from "./projectPaths";
 import {
   downloadErrorMessage,
   downloadProjectFileAsBlob,
@@ -105,10 +105,10 @@ export function FilePreview({
   const resolved =
     targetPath === file.path && targetRoot === file.root ? null : targetPath;
   const shownPath = targetPath;
-  const absolutePath = absoluteProjectPath(
-    targetRoot ?? project.path,
-    shownPath,
-  );
+  const absoluteTarget = isAbsoluteFilePath(shownPath);
+  const absolutePath = absoluteTarget
+    ? shownPath
+    : absoluteProjectPath(targetRoot ?? project.path, shownPath);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const targetRef = useRef<HTMLSpanElement>(null);
   const [attempt, setAttempt] = useState(0);
@@ -145,7 +145,12 @@ export function FilePreview({
   const [copied, setCopied] = useState("");
   const [downloadNotice, setDownloadNotice] = useState("");
   /** Let the browser navigate the opaque attachment response directly. */
-  const downloadUrl = projectDownloadUrl(project.id, shownPath, targetRoot);
+  const downloadUrl = projectDownloadUrl(
+    project.id,
+    shownPath,
+    targetRoot,
+    file.sessionId,
+  );
   const downloadName = projectDownloadName(shownPath);
   /**
    * iPadOS Safari mis-decodes non-ASCII attachment names when saved through
@@ -166,6 +171,7 @@ export function FilePreview({
     setDownloadNotice("");
     void downloadProjectFileAsBlob(project.id, shownPath, {
       root: targetRoot,
+      sessionId: file.sessionId,
       fileName: downloadName,
     }).catch((cause: unknown) =>
       setDownloadNotice(downloadErrorMessage(cause, zh)),
@@ -307,6 +313,7 @@ export function FilePreview({
             cause instanceof ApiError &&
             cause.status === 404 &&
             !file.root &&
+            !absoluteTarget &&
             cause.code !== "route-missing"
           ) {
             const lookup = await lookupProjectPath(project.id, targetPath, {
@@ -459,6 +466,7 @@ export function FilePreview({
           <button
             type="button"
             className="file-preview-icon"
+            disabled={absoluteTarget}
             aria-label={t("copyRelativePath")}
             title={t("copyRelativePath")}
             onClick={() => void copy(shownPath, t("relativePathCopied"))}

@@ -1,5 +1,6 @@
 //! The terminal event loop owns the active palette and polls only its file.
 //! Switching to a preset or closing the screen leaves no background watcher.
+use super::layout::{self, ThemeLayout};
 use super::Screen;
 use crate::appearance::ThemeChoice;
 use rpi_tui::{theme, theme_json::ThemeJson, TUI};
@@ -33,9 +34,37 @@ fn apply_file(path: &Path) -> Result<(), String> {
             path.display()
         ));
     }
-    let parsed = ThemeJson::from_file(path)
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        // Match the original two-layer wording: native ThemeJson::from_file
+        // emits "cannot read theme file ...", then apply_file wraps it.
+        format!(
+            "cannot load theme {}: cannot read theme file {}: {error}",
+            path.display(),
+            path.display()
+        )
+    })?;
+    // The extension owns the `layout` contract: validate and resolve it here
+    // before handing the palette over to the pinned native renderer.
+    let mut root: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        format!(
+            "cannot load theme {}: invalid theme JSON: {error}",
+            path.display()
+        )
+    })?;
+    let layout = ThemeLayout::parse(root.get("layout"))
+        .map_err(|error| format!("cannot load theme {}: {error}", path.display()))?;
+    if let Some(obj) = root.as_object_mut() {
+        // The pinned native ThemeJson predates the `layout` key; strip it so
+        // colors still go through the native parser while the extension owns
+        // layout application below.
+        obj.remove("layout");
+    }
+    let native_text = serde_json::to_string(&root)
+        .map_err(|error| format!("cannot load theme {}: {error}", path.display()))?;
+    let mut parsed = ThemeJson::parse(&native_text)
         .and_then(|json| json.to_theme())
         .map_err(|error| format!("cannot load theme {}: {error}", path.display()))?;
+    layout.apply(&mut parsed);
     theme::set_theme(parsed);
     Ok(())
 }
@@ -53,7 +82,7 @@ impl Screen {
     pub(crate) fn apply_theme(&self, choice: &ThemeChoice, spec: &str) -> Result<(), String> {
         let watch = match choice {
             ThemeChoice::Preset(_, preset) => {
-                theme::apply_theme_preset(*preset);
+                layout::set_preset(*preset);
                 None
             }
             ThemeChoice::File(_, path) => {
@@ -97,7 +126,7 @@ impl Screen {
             watch.path.clone()
         };
         match apply_file(&path) {
-            Ok(()) => {
+            Ok(_) => {
                 let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or("theme");
                 self.save_theme(label);
             }
@@ -124,11 +153,106 @@ impl Screen {
         } else {
             let spec = active.spec.take().unwrap_or_default();
             active.watch = None;
-            theme::apply_theme_preset(theme::ThemePreset::Dark);
+            layout::set_preset(theme::ThemePreset::Dark);
             self.notice(&format!(
                 "Theme \"{spec}\" is no longer available; reverted to the default dark theme."
             ));
             self.terminal.request_render(true);
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_entry_tests {
+    use super::*;
+
+    fn write_theme(dir: &std::path::Path, json: &str) -> std::path::PathBuf {
+        let path = dir.join("theme.json");
+        std::fs::write(&path, json).unwrap();
+        path
+    }
+
+    #[test]
+    fn layout_block_from_theme_file_reaches_native_theme() {
+        let _display = layout::test_display();
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_theme(
+            dir.path(),
+            r#"{"name":"layout-test","colors":{},"layout":{"toolPanelPaddingX":5,"toolPanelPaddingY":3,"borderStyle":"double","cornerStyle":"rounded"}}"#,
+        );
+        apply_file(&path).unwrap();
+        let applied = theme::theme();
+        assert_eq!(applied.spacing.tool_panel_padding_x, 5);
+        assert_eq!(applied.spacing.tool_panel_padding_y, 3);
+        assert!(matches!(applied.border_style, theme::BorderStyle::Double));
+        assert!(matches!(applied.corner_style, theme::CornerStyle::Rounded));
+    }
+
+    #[test]
+    fn theme_without_layout_keeps_native_defaults() {
+        let _display = layout::test_display();
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_theme(dir.path(), r#"{"name":"plain","colors":{}}"#);
+        apply_file(&path).unwrap();
+        let applied = theme::theme();
+        assert_eq!(applied.spacing.tool_panel_padding_x, 2);
+        assert_eq!(applied.spacing.tool_panel_padding_y, 1);
+    }
+
+    #[test]
+    fn layout_entry_reaches_rendered_tables_and_rules() {
+        let _display = layout::test_display();
+        use crate::ui::layout;
+        use crate::ui::markdown;
+        use rpi_tui::Component;
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_theme(
+            dir.path(),
+            r#"{"name":"render-test","colors":{},"layout":{"borderStyle":"double","cornerStyle":"rounded"}}"#,
+        );
+        // Entry: the theme file resolves into the active layout.
+        apply_file(&path).unwrap();
+        // Render: a table and a dialog rule both follow the resolved characters.
+        let out = markdown::ThemedMarkdown::new("| a |\n|---|\n| 1 |".to_string()).render(20);
+        let text = out.join("\n");
+        assert!(text.contains("╭"), "{:?}", out);
+        assert!(text.contains("═"), "{:?}", out);
+        assert!(text.contains("╮"), "{:?}", out);
+        let rule = layout::ThemedRule::new().render(20);
+        assert_eq!(rule.len(), 1);
+        assert!(rule[0].contains('═'), "{:?}", rule);
+    }
+
+    #[test]
+    fn oversized_padding_keeps_the_previous_theme() {
+        let _display = layout::test_display();
+        use crate::ui::layout;
+        let dir = tempfile::tempdir().unwrap();
+        let good = write_theme(
+            dir.path(),
+            r#"{"name":"good","colors":{},"layout":{"toolPanelPaddingX":4}}"#,
+        );
+        apply_file(&good).unwrap();
+        assert_eq!(theme::theme().spacing.tool_panel_padding_x, 4);
+        let bad = write_theme(
+            dir.path(),
+            r#"{"name":"bad","colors":{},"layout":{"toolPanelPaddingY":100000000}}"#,
+        );
+        let err = apply_file(&bad).unwrap_err();
+        assert!(err.contains("toolPanelPaddingY"), "{err}");
+        // The previous valid theme stays applied.
+        assert_eq!(theme::theme().spacing.tool_panel_padding_x, 4);
+    }
+
+    #[test]
+    fn invalid_layout_key_keeps_previous_theme() {
+        let _display = layout::test_display();
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_theme(
+            dir.path(),
+            r#"{"name":"bad","colors":{},"layout":{"bogus":1}}"#,
+        );
+        let err = apply_file(&path).unwrap_err();
+        assert!(err.contains("bogus"), "{err}");
     }
 }

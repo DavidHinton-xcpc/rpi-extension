@@ -19,6 +19,18 @@ pub(super) struct Panels {
     size: (usize, usize, usize),
 }
 
+fn parse_hex_rgb(value: &str) -> Option<(u8, u8, u8)> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((
+        u8::from_str_radix(&hex[0..2], 16).ok()?,
+        u8::from_str_radix(&hex[2..4], 16).ok()?,
+        u8::from_str_radix(&hex[4..6], 16).ok()?,
+    ))
+}
+
 fn highlight(line: &str, spec: &Value) -> String {
     let mut rest = line;
     let mut out = String::new();
@@ -36,7 +48,10 @@ fn highlight(line: &str, spec: &Value) -> String {
                 let color = match h["color"].as_str()? {
                     "warning" => colors.warning,
                     "error" => colors.error,
-                    _ => return None,
+                    hex => {
+                        let (r, g, b) = parse_hex_rgb(hex)?;
+                        rpi_tui::theme::Color::Rgb(r, g, b)
+                    }
                 };
                 Some((at, pattern, color))
             })
@@ -80,7 +95,9 @@ impl Component for Panel {
         let border = spec["border"] == true;
         let inner = width.saturating_sub(if border { 4 } else { 0 });
         let border = border && height >= 2;
-        let color = rpi_tui::theme().colors.dim;
+        let palette = rpi_tui::theme();
+        let color = palette.colors.dim;
+        let chars = super::layout::border_chars(&palette);
         let lines = spec["title"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -94,7 +111,12 @@ impl Component for Panel {
             );
         let mut rows = Vec::new();
         if border {
-            rows.push(color.fg(&format!("┌{}┐", "─".repeat(width - 2))));
+            rows.push(color.fg(&format!(
+                "{}{}{}",
+                chars.top_left,
+                chars.horizontal.repeat(width - 2),
+                chars.top_right
+            )));
         }
         for text in lines.take(height - if border { 2 } else { 0 }) {
             let clean: String = rpi_tui::strip_ansi(text)
@@ -106,15 +128,20 @@ impl Component for Panel {
                 let padding = " ".repeat(inner.saturating_sub(rpi_tui::visible_width(&row)));
                 format!(
                     "{}{row}{}",
-                    color.fg("│ "),
-                    color.fg(&format!("{padding} │"))
+                    color.fg(&format!("{} ", chars.vertical)),
+                    color.fg(&format!("{padding} {}", chars.vertical))
                 )
             } else {
                 row
             });
         }
         if border {
-            rows.push(color.fg(&format!("└{}┘", "─".repeat(width - 2))));
+            rows.push(color.fg(&format!(
+                "{}{}{}",
+                chars.bottom_left,
+                chars.horizontal.repeat(width - 2),
+                chars.bottom_right
+            )));
         }
         if self.align {
             let anchor = spec["anchor"].as_str().unwrap_or("top-right");
@@ -352,5 +379,34 @@ impl Drop for Panels {
         for handle in self.handles.drain(..) {
             handle.hide();
         }
+    }
+}
+
+#[cfg(test)]
+mod hex_color_tests {
+    use super::{highlight, parse_hex_rgb};
+
+    #[test]
+    fn parses_rrggbb_colors_and_rejects_invalid_values() {
+        assert_eq!(parse_hex_rgb("#9333ea"), Some((0x93, 0x33, 0xea)));
+        assert_eq!(parse_hex_rgb("#16A34A"), Some((0x16, 0xa3, 0x4a)));
+        for bad in ["#123", "#gggggg", "red", "#1234567", "#12zz00"] {
+            assert_eq!(parse_hex_rgb(bad), None);
+        }
+    }
+
+    #[test]
+    fn highlight_renders_hex_rgb_and_keeps_unknown_colors_unhighlighted() {
+        let spec = serde_json::json!({
+            "highlights": [
+                {"text": "model", "color": "#9333ea"},
+                {"text": "other", "color": "purple"}
+            ]
+        });
+        let out = highlight("model | other", &spec);
+        assert!(out.contains(&rpi_tui::theme::Color::Rgb(0x93, 0x33, 0xea).fg("model")));
+        let dim_other = rpi_tui::theme().colors.dim.fg(" | other");
+        assert!(out.contains(&dim_other));
+        assert_eq!(rpi_tui::strip_ansi(&out), "model | other");
     }
 }

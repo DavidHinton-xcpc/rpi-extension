@@ -105,9 +105,8 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    /// During a run the last completed assistant message can already have
-    /// usage while a tool is waiting for input. The settlement snapshot
-    /// replaces these provisional totals, including after event recovery.
+    /// Keep this as a transient display fallback. Native usage replaces it at
+    /// the next settlement refresh and remains the authoritative ledger.
     pub fn record_assistant(&mut self, message: &Value) {
         let usage = &message["usage"];
         let count = |field: &str| usage[field].as_i64().unwrap_or_default().max(0);
@@ -236,25 +235,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn live_usage_counts_completed_messages_and_preserves_context_on_abort() {
-        let mut metrics = Metrics {
-            window: 1000,
-            ..Default::default()
-        };
+    fn message_usage_fallback_is_replaced_by_native_settlement_data() {
+        let state = json!({"context":{"window":1000}});
+        let mut metrics = Metrics::read(&state, &Value::Null);
         metrics.record_assistant(&json!({"usage":{
             "input":10, "output":5, "cacheRead":8, "cacheWrite":2, "cost":{"total":0.25}
         }}));
-        assert_eq!(metrics.hit_rate, Some(40.0));
-        assert_eq!(metrics.percent, Some(2.5));
-        metrics.record_assistant(&json!({"usage":{"input":5, "output":1, "totalTokens":30}}));
-        assert_eq!(metrics.percent, Some(3.0));
-        metrics.record_assistant(&json!({"stopReason":"aborted", "usage":{"input":1}}));
-        assert_eq!(metrics.usage.input, 16);
-        assert_eq!(metrics.usage.output, 6);
-        assert_eq!(metrics.usage.cache_read, 8);
-        assert_eq!(metrics.usage.cache_write, 2);
-        assert_eq!(metrics.usage.cost, 0.25);
-        assert_eq!(metrics.percent, Some(3.0));
+        assert_eq!(metrics.usage.input, 10);
+        assert_eq!(metrics.usage.output, 5);
+
+        let settled = Metrics::read(
+            &json!({"stats":{"totalTokens":15},"context":{"window":1000}}),
+            &Value::Null,
+        );
+        assert_eq!(settled.usage.input, 0);
+        assert_eq!(settled.usage.output, 15);
     }
 
     #[test]

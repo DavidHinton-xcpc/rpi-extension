@@ -40,7 +40,7 @@ pub(crate) enum Pick {
         count: usize,
     },
     AddProvider,
-    ToggleTool(String),
+    ToggleTool(String, Option<String>),
     Theme(crate::appearance::ThemeChoice),
     InlineImages(bool),
     HideThinking(bool),
@@ -240,7 +240,7 @@ fn item(index: usize, row: &OptionRow) -> SelectItem {
                 .with_description(&format!("{kind} · remove saved credentials"))
                 .with_search_text(&clean(&format!("{display} {provider} {kind} logout")));
         }
-        Pick::ToggleTool(name) => {
+        Pick::ToggleTool(name, _) => {
             return SelectItem::new(&key, &label)
                 .with_search_text(&clean(name))
                 .with_description(tool_description(name))
@@ -718,7 +718,7 @@ mod tests {
             vec![OptionRow {
                 label: format!("[{mark}] read"),
                 current: false,
-                pick: Pick::ToggleTool("read".into()),
+                pick: Pick::ToggleTool("read".into(), None),
             }]
         };
         let mut picker = OptionsPicker::new("Filter tools", rows('x'))

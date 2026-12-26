@@ -6,9 +6,11 @@ export function projectDownloadUrl(
   projectId: string,
   path: string,
   root?: string,
+  sessionId?: string,
 ) {
   const query = new URLSearchParams({ path });
   if (root) query.set("root", root);
+  if (sessionId) query.set("sessionId", sessionId);
   return `/api/v1/projects/${encodeURIComponent(projectId)}/download?${query}`;
 }
 
@@ -36,10 +38,16 @@ export function downloadsUseBlob() {
 export async function downloadProjectFileAsBlob(
   projectId: string,
   path: string,
-  options: { root?: string; fileName?: string; signal?: AbortSignal } = {},
+  options: {
+    root?: string;
+    sessionId?: string;
+    fileName?: string;
+    signal?: AbortSignal;
+  } = {},
 ) {
   const blob = await api.download(projectId, path, {
     root: options.root,
+    sessionId: options.sessionId,
     signal: options.signal,
   });
   const url = URL.createObjectURL(blob);

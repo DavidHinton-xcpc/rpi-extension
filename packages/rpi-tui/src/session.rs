@@ -110,7 +110,7 @@ impl Session {
             let destination = target.available_tools().await?;
             if let Some(tools) = tool_override(&source, &destination) {
                 target
-                    .command(json!({"type":"set_active_tools","tools":tools}))
+                    .command(tool_selection_request(&destination, tools))
                     .await?;
             }
         }
@@ -308,14 +308,40 @@ impl Session {
     }
 }
 
+pub(crate) fn tool_selection_request(catalog: &Value, tools: &[Value]) -> Value {
+    let mut request = json!({"type":"set_active_tools","tools": tools});
+    if let Some(revision) = catalog.get("toolRevision") {
+        request["expectedToolRevision"] = revision.clone();
+    }
+    request
+}
+
+pub(crate) fn selectable_tools(catalog: &Value) -> Option<&Vec<Value>> {
+    catalog
+        .get("selectableTools")
+        .unwrap_or(&catalog["tools"])
+        .as_array()
+}
+
 // A raw empty override can enable every tool. Keep it out of this path.
 fn tool_override<'a>(source: &'a Value, target: &Value) -> Option<&'a [Value]> {
     let tools = source["activeTools"].as_array()?;
-    let available = target["tools"].as_array()?;
+    let available = selectable_tools(target)?;
+    if source["followsRegistry"] == true {
+        return None;
+    }
+    // The host returns effective names in registry order. A picker appends
+    // newly checked rows, so the same selection can have a different order.
+    if let Some(effective) = source.get("effectiveActiveTools") {
+        let active = effective.as_array()?;
+        if tools.len() != active.len() || !active.iter().all(|name| tools.contains(name)) {
+            return None;
+        }
+    }
     (source["toolsEditable"] == true
         && target["toolsEditable"] == true
         && !tools.is_empty()
-        && source["activeTools"] != target["activeTools"]
+        && (target["followsRegistry"] == true || source["activeTools"] != target["activeTools"])
         && tools
             .iter()
             .all(|name| name.is_string() && available.contains(name)))
@@ -374,6 +400,46 @@ mod tests {
         assert!(check_model_route(&data, "other", "one").is_ok());
         data["exactProviderMatch"] = json!(true);
         assert!(check_model_route(&data, "first", "ONE").is_ok());
+    }
+
+    #[test]
+    fn stale_or_default_selections_do_not_cross_sessions() {
+        let mut source =
+            json!({"toolsEditable":true,"activeTools":["query"],"effectiveActiveTools":[]});
+        let mut dest =
+            json!({"toolRevision":"next","toolsEditable":true,"activeTools":[],"tools":["query"]});
+        assert!(tool_override(&source, &dest).is_none());
+        source["effectiveActiveTools"] = json!(["query"]);
+        source["followsRegistry"] = json!(true);
+        assert!(tool_override(&source, &dest).is_none());
+        source["followsRegistry"] = json!(false);
+        let tools = tool_override(&source, &dest).unwrap();
+        assert_eq!(
+            tool_selection_request(&dest, tools)["expectedToolRevision"],
+            "next"
+        );
+        assert!(tool_selection_request(&source, tools)
+            .get("expectedToolRevision")
+            .is_none());
+        dest["selectableTools"] = json!([]);
+        assert!(tool_override(&source, &dest).is_none());
+    }
+
+    #[test]
+    fn explicit_tool_choices_survive_registry_order_and_matching_defaults() {
+        let mut source = json!({"toolsEditable":true, "followsRegistry":false,
+            "activeTools":["edit", "read"], "effectiveActiveTools":["read", "edit"]});
+        let mut target = json!({"toolsEditable":true, "followsRegistry":true,
+            "tools":["edit", "read"], "activeTools":["read"]});
+        assert_eq!(
+            tool_override(&source, &target).unwrap(),
+            [json!("edit"), json!("read")]
+        );
+        // Explicitly selecting every current tool freezes the list on future refreshes.
+        target["activeTools"] = source["activeTools"].clone();
+        assert!(tool_override(&source, &target).is_some());
+        source["effectiveActiveTools"] = json!(["read", "other"]);
+        assert!(tool_override(&source, &target).is_none());
     }
 
     #[test]

@@ -10489,6 +10489,84 @@ test("same model IDs from different providers keep their identity in runtime sel
   await expect(page.locator(".inspector")).toContainText("8k");
 });
 
+test("tool settings use effective selection, guard stale edits and refresh fixed permissions", async ({
+  page,
+}) => {
+  await mockHost(page);
+  let writes = 0;
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        supportedCommands: [
+          ...capabilities.supportedCommands,
+          "get_available_models",
+          "set_model",
+          "get_available_tools",
+          "set_active_tools",
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/sessions/*/commands", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === "get_available_models")
+      return route.fulfill({
+        json: response(
+          { models: [{ id: "model", name: "Model", provider: "mock" }] },
+          body.type,
+        ),
+      });
+    if (body.type === "get_available_tools") {
+      return route.fulfill({
+        json: response(
+          {
+            tools: ["read", "query", "hidden"],
+            selectableTools: ["read", "query"],
+            activeTools: ["retired", "query"],
+            effectiveActiveTools: writes === 1 ? ["query"] : ["read"],
+            toolRevision: `view-${writes}`,
+            toolsEditable: writes < 2,
+          },
+          body.type,
+        ),
+      });
+    }
+    if (body.type === "set_active_tools") {
+      expect(body.expectedToolRevision).toBe(`view-${writes}`);
+      expect(body.tools).toEqual(
+        writes ? ["query", "read"] : ["read", "query"],
+      );
+      writes++;
+      if (writes === 1)
+        return route.fulfill({
+          status: 409,
+          json: { error: "Tool selection changed" },
+        });
+      return route.fulfill({ json: response({}, body.type) });
+    }
+    return route.fallback();
+  });
+  await page.goto("/");
+  await openRuntimeSettings(page);
+  const read = page.getByRole("checkbox", { name: "read", exact: true });
+  const query = page.getByRole("checkbox", { name: "query", exact: true });
+  await expect(read).toBeChecked();
+  await expect(read).toBeDisabled();
+  await expect(
+    page.getByRole("checkbox", { name: "hidden", exact: true }),
+  ).toHaveCount(0);
+  await expect(query).not.toBeChecked();
+  await query.click();
+  await expect(query).toBeChecked();
+  await expect(read).toBeEnabled();
+  await read.click();
+  await expect(read).toBeChecked();
+  await expect(query).not.toBeChecked();
+  await expect(query).toBeDisabled();
+  expect(writes).toBe(2);
+});
+
 test("a late tool change cannot replace the next chat tool catalog", async ({
   page,
 }) => {
@@ -11954,7 +12032,8 @@ test("upward paging: advances the cursor for the next page without duplicate row
   await expect(page.locator(".message.user")).toHaveCount(20);
   await scrollPagingTo(page, 120);
   await expect(page.locator(".message.user")).toHaveCount(21);
-  // Release the held second page, then scroll away and back to trigger it.
+  // Holding the response must not hide an early second request.
+  expect(cursors).toEqual(["scroll-current-0"]);
   releaseSecond();
   await scrollPagingTo(page, 400);
   await scrollPagingTo(page, 120);

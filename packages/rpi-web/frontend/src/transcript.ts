@@ -670,7 +670,14 @@ export type Row = RowContent & {
 type RowContent =
   | { kind: "boundary"; id: string }
   | { kind: "text"; id: string; role: "user" | "assistant"; text: string }
-  | { kind: "image"; id: string; role: "user" | "assistant"; image: ImageBlock }
+  | {
+      kind: "image";
+      id: string;
+      role: "user" | "assistant";
+      image: ImageBlock;
+      /** Payload stripped while the owning block is released. */
+      released?: boolean;
+    }
   | { kind: "thinking"; id: string; text: string }
   | {
       kind: "tool";

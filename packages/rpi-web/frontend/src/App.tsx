@@ -37,6 +37,7 @@ import {
   ListOrdered,
   ListTodo,
   Loader2,
+  Image,
   LogOut,
   Maximize2,
   Minimize2,
@@ -135,6 +136,10 @@ import { ResourcePanel } from "./ResourcePanel";
 import { useTheme } from "./useTheme";
 import { useComposerRuntimeLabels } from "./useComposerRuntimeLabels";
 import { useHistoricalMessages } from "./useHistoricalMessages";
+import {
+  segmentBlocks,
+  stripReleasedImages,
+} from "./historyBlocks";
 import { AskCard } from "./AskCard";
 import { askInfo, isAskTool } from "./ask";
 import { DelegationCard } from "./DelegationCard";
@@ -1242,6 +1247,16 @@ export default function App() {
   const followingRef = useRef(true);
   const [following, setFollowing] = useState(true);
   const [liveRows, setRows] = useState<Row[]>([]);
+  const [blockStarts, setBlockStarts] = useState<string[]>([]);
+  const [releasedBlocks, setReleasedBlocks] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [coldImageLoading, setColdImageLoading] = useState("");
+  const blocksSession = useRef("");
+  const blockActivity = useRef(0);
+  const blockScanFrame = useRef(0);
+  const releasedBlocksRef = useRef(releasedBlocks);
+  releasedBlocksRef.current = releasedBlocks;
   const [bufferedAssistant, setBufferedAssistant] = useState<
     (BufferedAssistantView & { binding: string }) | null
   >(null);
@@ -1527,6 +1542,111 @@ export default function App() {
     () => groupConsecutiveGoalWaits(transcriptRows),
     [transcriptRows],
   );
+  useEffect(() => {
+    if (blocksSession.current !== sessionId) {
+      blocksSession.current = sessionId;
+      setBlockStarts([]);
+      setReleasedBlocks(new Set());
+      releasedBlocksRef.current = new Set();
+    }
+  }, [sessionId]);
+  const blocks = useMemo(
+    () => segmentBlocks(displayedRows, blockStarts),
+    [displayedRows, blockStarts],
+  );
+  const renderedBlocks = useMemo(
+    () =>
+      blocks.map((block) =>
+        releasedBlocks.has(block.cursor)
+          ? { ...block, rows: stripReleasedImages(block.rows) }
+          : block,
+      ),
+    [blocks, releasedBlocks],
+  );
+  const expandBlock = useCallback((cursor: string) => {
+    setReleasedBlocks((previous) => {
+      if (!previous.has(cursor)) return previous;
+      const next = new Set(previous);
+      next.delete(cursor);
+      return next;
+    });
+  }, []);
+  const loadColdImage = useCallback(
+    async (row: Extract<Row, { kind: "image" }>) => {
+      const entryId = row.id.replace(/:(image|b)\d+$/, "");
+      if (!entryId || coldImageLoading === row.id || !sessionId) return;
+      setColdImageLoading(row.id);
+      try {
+        const page = await api.messageWindow(sessionId, {
+          anchorId: entryId,
+          limit: 1,
+        });
+        const loaded = rowsFromMessages(page.messages);
+        const image = loaded.find((candidate) => candidate.kind === "image");
+        if (image) {
+          setRows((previous) =>
+            previous.map((candidate) =>
+              candidate.kind === "image" && candidate.id === row.id
+                ? { ...candidate, image: image.image, released: false }
+                : candidate,
+            ),
+          );
+        }
+      } finally {
+        setColdImageLoading("");
+      }
+    },
+    [sessionId, coldImageLoading],
+  );
+  const scanBlocks = useCallback(() => {
+    const idle = performance.now() - blockActivity.current >= 25_000;
+    const node = transcriptRef.current;
+    if (!node || !renderedBlocks.length) return;
+    const box = node.getBoundingClientRect();
+    const margin = Math.max(box.height, 240);
+    const releaseOutside = following || idle;
+    const rects: { cursor: string; top: number; bottom: number }[] = [];
+    node.querySelectorAll<HTMLElement>("[data-block-top]").forEach((element) => {
+      const cursor = element.dataset.blockTop;
+      if (!cursor) return;
+      const rect = element.getBoundingClientRect();
+      rects.push({ cursor, top: rect.top, bottom: rect.bottom });
+    });
+    if (!rects.length) return;
+    const tailCursor = renderedBlocks[renderedBlocks.length - 1]?.cursor ?? "";
+    const next = new Set(releasedBlocksRef.current);
+    let changed = false;
+    for (const rect of rects) {
+      const outside =
+        rect.bottom < box.top - margin || rect.top > box.bottom + margin;
+      if (!outside && next.has(rect.cursor)) {
+        next.delete(rect.cursor);
+        changed = true;
+      } else if (
+        outside &&
+        rect.cursor !== tailCursor &&
+        releaseOutside &&
+        !next.has(rect.cursor)
+      ) {
+        next.add(rect.cursor);
+        changed = true;
+      }
+    }
+    if (changed) {
+      releasedBlocksRef.current = next;
+      setReleasedBlocks(next);
+    }
+    // Only user activity updates the idle anchor; scanning itself must not
+    // postpone the 30s idle release.
+    if (releaseOutside) blockActivity.current = performance.now();
+  }, [following, renderedBlocks]);
+  useEffect(() => {
+    if (!blocks.length) return;
+    const timer = window.setInterval(() => {
+      if (performance.now() - blockActivity.current >= 25_000) scanBlocks();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [blocks.length, scanBlocks]);
   // The footer totals every finished native run in the session. Per-row timing
   // queries are bounded by the visible transcript window and can exclude older
   // rounds after pagination or a history jump.
@@ -4334,12 +4454,18 @@ export default function App() {
         streamingAssistant.current = null;
         setAssistantStreamRevision((revision) => revision + 1);
         const restored = installTranscriptWindow(snapshot);
-        setRows((previous) =>
-          retainDelegationProgress(
+        setRows((previous) => {
+          const merged = retainDelegationProgress(
             restoreRowsWithNotes(restored, previous),
             previous,
-          ),
-        );
+          );
+          const firstRestored = merged[0]?.id ?? "";
+          if (firstRestored)
+            setBlockStarts((starts) =>
+              starts.includes(firstRestored) ? starts : [firstRestored, ...starts],
+            );
+          return merged;
+        });
         setLeafId(snapshot.leafId ?? "");
         setInterrupted(Boolean(snapshot.pendingResume));
         setFailedRun(
@@ -5827,10 +5953,15 @@ export default function App() {
           signal.aborted
         )
           return;
-        if (failedEarlierCursor.current === cursor)
-          failedEarlierCursor.current = null;
+        autoEarlierRetries.current.delete(cursor);
         const older = rowsFromMessages(page.messages);
         const nextId = page.firstId ?? "";
+        const blockStart = older[0]?.id ?? nextId;
+        setBlockStarts((previous) =>
+          previous.includes(blockStart)
+            ? previous
+            : [blockStart, ...previous],
+        );
         const more = Boolean(
           ("hasMoreBefore" in page ? page.hasMoreBefore : page.hasMore) &&
           nextId &&
@@ -5861,7 +5992,8 @@ export default function App() {
           // layout away from the bottom, or override someone who scrolled down.
           earlierGlide.current = { navigation, firstId: nextId };
         }
-        if (automatic && more) continueEarlier.current = navigation;
+        if (automatic && more && older.length === 0)
+          continueEarlier.current = navigation;
       } catch (cause) {
         if (
           navigation !== navigationRevision.current ||
@@ -5927,27 +6059,15 @@ export default function App() {
     earlierGlide.current = null;
     if (glide.navigation !== navigationRevision.current) return;
     if (firstId !== glide.firstId) return;
-    const frame = requestAnimationFrame(() => {
-      const current = transcriptRef.current;
-      if (!current) return;
-      // Release the reading anchor first so ResizeObserver does not pull the
-      // viewport back to the pre-page offset on the next layout pass.
-      releaseTranscriptAnchor();
-      followingRef.current = false;
-      setFollowing(false);
-      current.scrollTop = 0;
-      // A programmatic glide to the top is not a wheel gesture; allow the next
-      // manual gesture to trigger the following cold page.
-      autoEarlierCursor.current = null;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [
-    firstId,
-    loadingEarlier,
-    rows,
-    releaseTranscriptAnchor,
-    sessionId,
-  ]);
+    const node = transcriptRef.current;
+    if (!node || followingRef.current) return;
+    // The anchor restoration and the glide can both produce scroll events.
+    // Consume the new cursor before paint. Leaving the top or pressing the
+    // button explicitly re-arms it, even when there are many pages left.
+    autoEarlierCursor.current = `${glide.navigation}:${sessionId}:${firstId}`;
+    releaseTranscriptAnchor();
+    node.scrollTop = 0;
+  }, [firstId, loadingEarlier, rows, releaseTranscriptAnchor, sessionId]);
 
   useEffect(() => {
     if (loadingEarlier || continueEarlier.current === null) return;
@@ -8129,6 +8249,12 @@ export default function App() {
                 }}
                 onScroll={(event) => {
                   const node = event.currentTarget;
+                  if (!blockScanFrame.current)
+                    blockScanFrame.current = requestAnimationFrame(() => {
+                      blockScanFrame.current = 0;
+                      scanBlocks();
+                    });
+                  blockActivity.current = performance.now();
                   if (historical.active) {
                     followingRef.current = false;
                     setFollowing(false);
@@ -8345,7 +8471,22 @@ export default function App() {
                       sessionId={sessionId}
                       enabled={!desktopAttached && !loadingSession && !connectionFailed}
                     >
-                      {displayedRows.map((row) => {
+                      {renderedBlocks.map((block) => {
+                        if (releasedBlocks.has(block.cursor))
+                          return (
+                            <button
+                              key={block.cursor}
+                              type="button"
+                              className="history-block-collapsed"
+                              data-block-top={block.cursor}
+                              onClick={() => expandBlock(block.cursor)}
+                              aria-label={t("historyBlockExpand")}
+                              title={t("historyBlockExpand")}
+                            >
+                              <span aria-hidden="true">···</span>
+                            </button>
+                          );
+                        return block.rows.map((row, index) => {
                         // A historical window may begin mid-run, without all run
                         // boundaries. Keep every update visible instead of folding
                         // separate executions into an apparently current todo card.
@@ -8358,6 +8499,9 @@ export default function App() {
                           <div
                             className="transcript-row"
                             data-transcript-row={row.id}
+                            data-block-top={
+                              index === 0 ? block.cursor : undefined
+                            }
                             key={row.id}
                           >
                             {group !== null && !foldedTool && (
@@ -8401,6 +8545,10 @@ export default function App() {
                                     `${streamingAssistant.current}:`,
                                   )
                                 }
+                                onLoadColdImage={loadColdImage}
+                                coldImagePending={
+                                  coldImageLoading === row.id
+                                }
                               />
                             )}
                             {!desktopAttached && group !== null && !foldedTool &&
@@ -8421,6 +8569,7 @@ export default function App() {
                             ))}
                           </div>
                         );
+                      });
                       })}
                     </ToolProgramProvider>
                     {visibleBufferedAssistant?.rows.map((row) => (
@@ -8471,7 +8620,7 @@ export default function App() {
                     followingRef.current = false;
                     setFollowing(false);
                     continueEarlier.current = null;
-                    historical.open(target);
+                    historical.open(target, true);
                   }}
                   rows={displayedRows}
                   transcript={transcriptRef}
@@ -9573,6 +9722,38 @@ function ImagePreview({
   );
 }
 
+function ImageColdEntry({
+  row,
+  language,
+  onLoad,
+  pending,
+}: {
+  row: Extract<Row, { kind: "image" }>;
+  language: Language;
+  onLoad?: (row: Extract<Row, { kind: "image" }>) => void;
+  pending?: boolean;
+}) {
+  const t = (key: MessageKey) => translate(language, key);
+  return (
+    <figure className="transcript-image image-cold">
+      <button
+        type="button"
+        className="image-cold-entry"
+        onClick={() => void onLoad?.(row)}
+        disabled={pending || !onLoad}
+        aria-label={t("imageColdLoad")}
+        title={t("imageColdLoad")}
+      >
+        {pending ? (
+          <Loader2 size={14} className="spin" aria-hidden="true" />
+        ) : (
+          <Image size={14} aria-hidden="true" />
+        )}
+      </button>
+    </figure>
+  );
+}
+
 const RowView = memo(function RowView({
   row,
   language,
@@ -9588,6 +9769,8 @@ const RowView = memo(function RowView({
   rewindPending,
   assistantStreamRevision,
   thinkingStreaming,
+  onLoadColdImage,
+  coldImagePending,
 }: {
   row: Row;
   language: Language;
@@ -9604,6 +9787,8 @@ const RowView = memo(function RowView({
   /** Changes when a streaming assistant turn starts or ends. */
   assistantStreamRevision?: number;
   thinkingStreaming?: boolean;
+  onLoadColdImage?: (row: Extract<Row, { kind: "image" }>) => void;
+  coldImagePending?: boolean;
 }) {
   const t = (key: MessageKey) => translate(language, key);
   if (row.kind === "boundary") return null;
@@ -9657,6 +9842,15 @@ const RowView = memo(function RowView({
   }
 
   if (row.kind === "image") {
+    if (row.released || (!row.image.url && !row.image.data))
+      return (
+        <ImageColdEntry
+          row={row}
+          language={language}
+          onLoad={onLoadColdImage}
+          pending={coldImagePending}
+        />
+      );
     return <ImagePreview image={row.image} language={language} />;
   }
   if (row.kind === "thinking") {
@@ -10736,7 +10930,12 @@ function RuntimePanel({
       entry.id === runtime?.modelId && entry.provider === runtime?.provider,
   );
   const level = normalizeLevel(runtime?.thinkingLevel);
-  const active = new Set(catalog?.activeTools ?? runtime?.activeTools ?? []);
+  const active = new Set(
+    catalog?.effectiveActiveTools ??
+      catalog?.activeTools ??
+      runtime?.activeTools ??
+      [],
+  );
   const heading = (
     <div className="panel-heading">
       <h2>{t("runtimeAndContext")}</h2>
@@ -10933,32 +11132,47 @@ function RuntimePanel({
       <h3 className="panel-heading">{zh ? "启用的工具" : "Active tools"}</h3>
       {catalog ? (
         <div className="tool-stack">
-          {catalog.tools.map((tool) => (
+          {(catalog.selectableTools ?? catalog.tools).map((tool) => (
             <label key={tool} className="stat-row">
               <span>{tool}</span>
               <input
                 type="checkbox"
                 checked={active.has(tool)}
-                disabled={!supported.has("set_active_tools") || pending !== ""}
+                disabled={
+                  !supported.has("set_active_tools") ||
+                  catalog.toolsEditable === false ||
+                  (catalog.toolRevision !== undefined &&
+                    active.size === 1 &&
+                    active.has(tool)) ||
+                  pending !== ""
+                }
                 onChange={(event) => {
                   const next = new Set(active);
                   if (event.target.checked) next.add(tool);
                   else next.delete(tool);
-                  const tools = [...next];
-                  void run(
-                    "tools",
-                    async () => {
+                  const revision = settingsRevision.current;
+                  void run("tools", async () => {
+                    try {
                       await commandData(sessionId, "set_active_tools", {
-                        tools,
+                        tools: [...next],
+                        expectedToolRevision: catalog.toolRevision,
                       });
-                      return api.runtimeState(sessionId);
-                    },
-                    (state) =>
-                      setCatalog({
-                        tools: catalog.tools,
-                        activeTools: state?.activeTools ?? tools,
-                      }),
-                  );
+                    } finally {
+                      // A rejected write may mean another client replaced a tool.
+                      if (
+                        mounted.current &&
+                        settingsRevision.current === revision
+                      ) {
+                        const fresh = await api.tools(sessionId);
+                        if (
+                          mounted.current &&
+                          settingsRevision.current === revision
+                        )
+                          setCatalog(fresh);
+                      }
+                    }
+                    return api.runtimeState(sessionId);
+                  });
                 }}
               />
             </label>
