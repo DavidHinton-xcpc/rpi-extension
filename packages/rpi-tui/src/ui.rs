@@ -2650,9 +2650,41 @@ impl Screen {
     }
 }
 
+// Regular mode stops with CRLF at the hardware cursor, which normally sits
+// inside the editor. Let the renderer move to the last painted row using its
+// own scrollback ledger. No fixed footer height or absolute row is reliable.
+struct ExitLayout(Arc<dyn Component>);
+
+impl Component for ExitLayout {
+    fn render(&self, width: usize) -> Vec<String> {
+        let mut lines = self.0.render(width);
+        if let Some(last) = lines.last_mut() {
+            // The main-screen renderer uses the last row with a cursor marker
+            // and strips all markers before diffing the text.
+            last.insert_str(0, rpi_tui::CURSOR_MARKER);
+        }
+        lines
+    }
+
+    fn invalidate(&self) {
+        self.0.invalidate();
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
 impl Drop for Screen {
     fn drop(&mut self) {
         drop(self.input.take());
+        if !self.fullscreen && !std::thread::panicking() {
+            if let Some(root) = self.terminal.get_layout_root() {
+                self.terminal
+                    .set_layout_root(Some(Arc::new(ExitLayout(root))));
+                self.terminal.render_now(false);
+            }
+        }
         self.terminal.stop(Default::default());
     }
 }

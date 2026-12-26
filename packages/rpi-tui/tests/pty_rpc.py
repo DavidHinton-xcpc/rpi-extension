@@ -302,6 +302,45 @@ def configure(root, port, version):
     }
 
 
+def verify_regular_exit(host, tui, extension, root, port, version):
+    """Replay real terminal cells, including the output after raw mode ends."""
+    from tui_screen import screen
+    env = configure(root, port, version)
+    (root / "agent/.setup_done").touch()
+    commands = ([tui, "--rpi", host, "--tui-mode", "regular"],
+                [host, "--extension", extension, "--tui", "--tui-screen=regular"])
+    for command in commands:
+        for footer, rows in (("full", 2), ("context", 1), ("hidden", 0)):
+            with Terminal([*command, "--tui-footer", footer], root / "project", env) as terminal:
+                terminal.resize(60, 140)
+                terminal.wait_for(b"\x1b]7501;state=idle:app=rpi-tui", visible=False)
+                terminal.send(b"exit draft")
+                terminal.wait_screen("exit draft")
+                # A PTY read can stop in the middle of the bottom border.
+                deadline = time.monotonic() + 5
+                while True:
+                    before, _ = screen(terminal.output, *terminal.size)
+                    border = before.index(" exit draft") + 1
+                    if (before[border] == "─" * terminal.size[1]
+                            and (not rows or before[border + 1].endswith("/project"))
+                            and (rows != 2 or "parity-model" in before[border + 2])
+                            and terminal.output.rfind(b"\x1b[?2026l") > terminal.output.rfind(b"\x1b[?2026h")):
+                        break
+                    assert time.monotonic() < deadline, (footer, before)
+                    terminal.receive(.05)
+                terminal.send(b"\x03\x03\x03\x03")
+                terminal.finish(0)
+                terminal.assert_restored()
+                assert ALT_ENTER not in terminal.output and ALT_EXIT not in terminal.output
+                assert b"^C" not in terminal.output
+                after, cursor = screen(terminal.output, *terminal.size)
+                hint = border + rows + 1
+                assert after[border:hint] == before[border:hint], (footer, before, after)
+                assert re.fullmatch(r"To resume this session: rpi --session [0-9a-f-]{36}", after[hint]), after
+                assert after[hint + 1:hint + 3] == ["", "Goodbye!"], after
+                assert cursor == (hint + 3, 0), (footer, cursor, after)
+
+
 def verify_transcript(terminal, server):
     terminal.wait_for(b"(fixture) parity-model", timeout=90)
     terminal.resize(33, 100)
@@ -1973,6 +2012,8 @@ def main():
                     verify_installed_default(host, tui, extension, root, server, version,
                                              args.installer_tests.resolve(), args.cwd_extension)
                     return
+                verify_regular_exit(host, tui, extension, root / "exit", server.server_port, version)
+                print("PASS regular Ctrl+C restores the shell below all footer modes", flush=True)
                 env = configure(root, server.server_port, version)
                 extensions = root / "agent" / "extensions"
                 extensions.mkdir()

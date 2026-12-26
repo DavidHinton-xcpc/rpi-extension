@@ -142,8 +142,10 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
         result = run_local(service.clone(), &mut screen, options.open, options.launcher_session.as_deref(), mode, initial, suggest_bin, remote) => result,
         _ = &mut stop => Ok(None),
     };
-    drop(screen);
+    // Keep the input reader in raw mode through child shutdown. Otherwise
+    // a repeated Ctrl+C can echo into the transcript before the exit hint.
     service.shutdown().await;
+    drop(screen);
     if let Some((id, mode)) = result? {
         use std::io::Write;
         let mut out = std::io::stdout().lock();

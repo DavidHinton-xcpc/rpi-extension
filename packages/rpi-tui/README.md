@@ -199,6 +199,8 @@ paths leave the arrow keys available for editor movement and history.
 `/thinking LEVEL` sets the reasoning level directly. `/quit` and Ctrl+D with an
 empty draft exit. Saved local sessions print a resume command on exit.
 Temporary sessions omit it. Ctrl+C clears the draft. Press it twice to exit.
+In regular mode the exit messages and shell prompt appear below the last
+terminal row, preserving the editor, footer and conversation in scrollback.
 In fullscreen mode, Page Up and Page Down scroll by one viewport with
 four lines of overlap. At the edge of the viewport they
 switch history pages. End jumps to the latest message. Use `/history older`,
