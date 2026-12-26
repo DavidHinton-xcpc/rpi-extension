@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.2.15-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.14-preview...rpi-web-v0.2.15-preview) - 2026-12-29
+
+### Added
+
+- *(web)* default-off web extension mount point (`/api/v1/extensions`, `/extensions/{name}`); only mounts extra routes when a plugin's web-assets manifest exists on disk, so stock rpi-web is unchanged
+- *(web)* built-in voice-input API: STT/polish proxy with Qwen(DashScope)/OpenAI/DeepSeek presets and custom OpenAI-compatible endpoints, config stored at `~/.rpi/agent/voice-input.json`
+- *(web)* auto-compaction settings section in Settings, persisted per session through the host command
+- *(voice-input)* web dictation + prompt polish plugin: hold Space or the mic button, LLM polishes the transcript and inserts it at the caret, repeatable
+- *(voice-input)* DeepSeek native ASR routing through `POST /v1/tools/asr`, client-side 16 kHz mono WAV conversion, and DashScope `qwen-audio-3.1-asr-flash`
+- *(voice-input)* swiping up while holding the mic cancels with a visible trace; icon-only frameless composer toolbar with 0.1s timers in the top toast
+
+### Fixed
+
+- *(voice-input)* load only the published SDK 0.31.0 ABI slots; no more segfault from registering a Web handler into an unpublished slot the installed host interprets as `register_before_provider_headers`
+- *(voice-input)* retry `getUserMedia` without audio effects on `NotReadableError`, fix recording races on the permission prompt and stale-session draft drops
+- *(web)* download every related file from the shared toolbar with its owning root and session context, including recorded paths outside the browsable roots ([#618](https://github.com/pi-rust/rpi-extension/pull/618))
+- *(web)* release loaded history outside the viewport and cold-load released images on demand ([#617](https://github.com/pi-rust/rpi-extension/pull/617))
+- *(web)* render transcript when no history block boundary is registered and register boundaries from merged snapshot rows ([#619](https://github.com/pi-rust/rpi-extension/pull/619), [#620](https://github.com/pi-rust/rpi-extension/pull/620))
+
 ## [0.2.7-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.6...rpi-web-v0.2.7-preview) - 2026-12-21
 
 ### Fixed
