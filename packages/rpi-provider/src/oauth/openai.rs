@@ -1,6 +1,7 @@
 //! Sign in with ChatGPT for the native OpenAI Responses provider.
 use super::{
-    credential, envelope, interaction, post_token, random_value, required_string, take_login, Login,
+    agent_dir, credential, envelope, interaction, post_token, random_value, required_string,
+    take_login, Login,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -8,7 +9,7 @@ use std::{
     borrow::Cow,
     fs,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -82,20 +83,6 @@ fn authorize_url(device: Uuid, pending: &Pending, nonce: &str) -> Url {
         ("nonce", nonce),
     ]);
     url
-}
-
-fn agent_dir() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("RPI_CODING_AGENT_DIR") {
-        let path = PathBuf::from(path);
-        return if path.is_absolute() {
-            Ok(path)
-        } else {
-            Err("RPI_CODING_AGENT_DIR must be absolute".into())
-        };
-    }
-    dirs::home_dir()
-        .map(|home| home.join(".rpi").join("agent"))
-        .ok_or_else(|| "Could not locate the rpi agent directory".into())
 }
 
 fn read_device_id(path: &Path) -> io::Result<Uuid> {

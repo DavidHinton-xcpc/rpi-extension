@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.9](https://github.com/pi-rust/rpi-extension/compare/rpi-goal-v0.2.8...rpi-goal-v0.2.9) - 2026-12-26
+
+### Fixed
+
+- *(rpi-goal)* keep goal_wait quiet after its own notice ([#609](https://github.com/pi-rust/rpi-extension/pull/609))
+
 ## [0.2.8](https://github.com/pi-rust/rpi-extension/compare/rpi-goal-v0.2.7...rpi-goal-v0.2.8) - 2026-12-04
 
 ### Fixed

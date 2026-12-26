@@ -43,8 +43,8 @@ fn load() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
 async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
     let (session, providers) = load();
     let snapshot = session.snapshot().expect("bundle loaded");
-    assert_eq!(providers.len(), 9);
-    assert_eq!(snapshot.providers().len(), 9);
+    assert_eq!(providers.len(), 10);
+    assert_eq!(snapshot.providers().len(), 10);
     let oauth = rpi_extensions::list_oauth_providers(snapshot);
     let mut oauth_ids: Vec<_> = oauth.iter().map(|provider| provider.id.as_str()).collect();
     oauth_ids.sort_unstable();
@@ -56,7 +56,8 @@ async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
             "openai",
             "openai-codex",
             "opencode-go",
-            "openrouter"
+            "openrouter",
+            "workbuddy"
         ]
     );
     // Native OpenAI Responses supplies its own provider and catalog.
@@ -72,6 +73,7 @@ async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
         ("antigravity", None, true),
         ("openai-codex", None, true),
         ("github-copilot", None, true),
+        ("workbuddy", None, true),
     ] {
         let manifest = snapshot
             .provider_manifest(id)
@@ -271,6 +273,7 @@ async fn exercise_requests(retention: rpi_ai::CacheRetention) {
                 | rpi_provider::codex::PROVIDER_ID
                 | rpi_provider::google::PROVIDER_ID
                 | "github-copilot"
+                | "workbuddy"
         )
     }) {
         let mut model = provider.models()[0].clone();

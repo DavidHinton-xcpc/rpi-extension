@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-One native extension registers nine inference providers and adds browser
+One native extension registers ten inference providers and adds browser
 sign-in for the host's OpenAI Responses provider. Models and credentials retain
 their own provider IDs in `models.json` and `auth.json`.
 
@@ -13,6 +13,7 @@ their own provider IDs in `models.json` and `auth.json`.
 | `google` | Six Gemini models and latest aliases | `GEMINI_API_KEY` or host-supplied credential |
 | `openrouter` | `openrouter/auto` | Browser authorization or `OPENROUTER_API_KEY` |
 | `opencode-go` | 33 models, starting with `kimi-k3` | OpenCode Console authorization or `OPENCODE_API_KEY` |
+| `workbuddy` | `auto` and models discovered at login | WorkBuddy Code China via the official Agent SDK |
 | `llama-cpp` | `local` | Anonymous or `LLAMA_CPP_API_KEY` |
 | `proxy` | `default` | Anonymous or `PROXY_API_KEY` |
 | `antigravity` | Six models, including `antigravity-gemini-3.8-flash` | OAuth only |
@@ -124,6 +125,43 @@ into the terminal. rpi Web checks device approval automatically. Inference uses
 `x-opencode-session`. The workspace controls available models. Refresh rotates
 the token, so a workspace API key is an option for independent processes that
 share a credential directory. [OpenCode Go](https://opencode.ai/docs/console/go/)
+
+### WorkBuddy (China)
+
+WorkBuddy and WorkBuddy Code [share credits for the same account](https://www.workbuddy.cn/docs/workbuddy/Pricing).
+Install Node.js 22 and the [official Agent SDK](https://www.codebuddy.cn/docs/cli/sdk)
+on the machine running rpi. The SDK includes the CLI. Only `workbuddy` uses Node.
+
+```sh
+prefix="${RPI_CODING_AGENT_DIR:-$HOME/.rpi/agent}/workbuddy"
+npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund @tencent-ai/agent-sdk@0.3.322
+rpi auth login --provider workbuddy
+rpi --list-models workbuddy
+rpi --provider workbuddy --model auto
+```
+
+If prompted, open the Tencent URL and complete sign-in. Enter the code printed by
+rpi back in the terminal to check completion. An existing SDK login can finish
+immediately. The SDK manages its own login. rpi stores an account binding in
+`auth.json` and a model catalog in `workbuddy/models.json` under the agent
+directory. `rpi auth logout --provider workbuddy` removes the rpi binding and
+leaves the shared CLI login intact. Run login again after switching accounts or
+to refresh the catalog. Restart or reload existing sessions to see new models.
+`auto` delegates model selection to the SDK, including when discovery fails.
+
+The SDK runs with its built-in tools disabled. Only rpi tools are exposed via
+MCP, with permissions and execution handled by rpi. Each registration can keep
+up to 16 tool requests pending for five minutes each. New queries and expired
+continuations replay earlier text and tool history as structured user input.
+Earlier images and thinking blocks are omitted from this replay. Usage reports
+tokens where available. Check WorkBuddy for actual credit charges.
+
+To run the offline SDK test after building the extension, use the same npm prefix.
+It substitutes a local CLI fixture and requires no account.
+
+```sh
+RPI_TEST_WORKBUDDY_SDK="$prefix" cargo test --locked -p rpi-provider --test workbuddy -- --ignored
+```
 
 ### Antigravity
 

@@ -42,7 +42,7 @@ fn providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
         &session,
         tokio::runtime::Handle::current(),
     );
-    assert_eq!(providers.len(), 9);
+    assert_eq!(providers.len(), 10);
     (session, providers)
 }
 
@@ -58,6 +58,7 @@ fn chat_providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>
                 && provider.id() != rpi_provider::codex::PROVIDER_ID
                 && provider.id() != rpi_provider::google::PROVIDER_ID
                 && provider.id() != "github-copilot"
+                && provider.id() != "workbuddy"
         })
         .collect();
     (session, chat)

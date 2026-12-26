@@ -36,6 +36,8 @@ rpi_plugin_sdk::string_handler! {
             writeln!(text, "| `{id}` | {company} | `{}` |", api.as_str())
                 .expect("writing to a String is infallible");
         }
+        writeln!(text, "| `workbuddy` | Tencent | `{}` |", crate::workbuddy::API)
+            .expect("writing to a String is infallible");
         text.push_str("\n`openai` uses the host's model catalog and transport. This extension adds ChatGPT browser sign-in.");
         let reply = serde_json::json!({"kind": "message", "markdown": true, "text": text});
         i32::from(!out.write(reply.to_string()))

@@ -5,6 +5,7 @@ mod opencode_go;
 mod openrouter;
 #[cfg(test)]
 mod tests;
+mod workbuddy;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rpi_plugin_sdk::{callbacks::free_string, StbStringRef};
@@ -22,6 +23,7 @@ const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
 struct State {
+    workbuddy: Mutex<Option<workbuddy::Login>>,
     openai: Mutex<Option<openai::Pending>>,
     github_copilot: Mutex<Option<github_copilot::DeviceLogin>>,
     openrouter: Mutex<Option<Login>>,
@@ -51,6 +53,8 @@ pub(crate) fn register(api: &rpi_plugin_sdk::PluginApi) -> i32 {
         Err(status) => return status,
     };
     for manifest in [
+        json!({"id": crate::workbuddy::ID, "displayName": "WorkBuddy (China subscription)",
+               "loginLabel": "Sign in with WorkBuddy Code", "isSubscription": true}),
         json!({"id": "openai", "displayName": "OpenAI (ChatGPT subscription)",
                "loginLabel": "Sign in with ChatGPT", "supportsPkce": true, "isSubscription": true}),
         json!({"id": crate::github_copilot::PROVIDER_ID, "displayName": "GitHub Copilot",
@@ -86,6 +90,7 @@ rpi_plugin_sdk::string_handler! {
             let input = &request["input"];
             let action = request["action"].as_str().unwrap_or_default();
             match request["providerId"].as_str() {
+                Some(crate::workbuddy::ID) => workbuddy::action(&state.workbuddy, action, input),
                 Some("openai") => openai::action(&state.openai, action, input),
                 Some(crate::github_copilot::PROVIDER_ID) => {
                     github_copilot::action(&state.github_copilot, action, input)
@@ -108,6 +113,20 @@ rpi_plugin_sdk::string_handler! {
         out.write(body.to_string());
         status
     }
+}
+
+pub(crate) fn agent_dir() -> Result<std::path::PathBuf, String> {
+    if let Some(path) = std::env::var_os("RPI_CODING_AGENT_DIR") {
+        let path = std::path::PathBuf::from(path);
+        return if path.is_absolute() {
+            Ok(path)
+        } else {
+            Err("RPI_CODING_AGENT_DIR must be absolute".into())
+        };
+    }
+    dirs::home_dir()
+        .map(|home| home.join(".rpi").join("agent"))
+        .ok_or_else(|| "Could not locate the rpi agent directory".into())
 }
 
 fn random_value() -> Result<String, String> {

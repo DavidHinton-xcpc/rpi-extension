@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.23](https://github.com/pi-rust/rpi-extension/compare/rpi-codemode-v0.1.22...rpi-codemode-v0.1.23) - 2026-12-26
+
+### Added
+
+- *(codemode)* carry optional structured MCP output through child results ([#569](https://github.com/pi-rust/rpi-extension/pull/569))
+
+### Other
+
+- Integrate CodeMode, Workflow and tool presentation changes with terminal and Web regressions ([#584](https://github.com/pi-rust/rpi-extension/pull/584))
+
 ## [0.1.22](https://github.com/pi-rust/rpi-extension/compare/rpi-codemode-v0.1.21...rpi-codemode-v0.1.22) - 2026-12-22
 
 ### Other

@@ -12,6 +12,7 @@ pub mod openrouter;
 pub mod proxy;
 mod registration;
 mod transport;
+mod workbuddy;
 
 /// The plugin entry. The allow covers the lint that `rpi_plugin_sdk::export_plugin!` expands
 /// into, which this crate cannot change. The module keeps the allow off the rest of the crate.
@@ -19,7 +20,7 @@ mod transport;
 mod entry {
     use crate::{
         antigravity, codex, deepseek, github_copilot, google, inventory, llama_cpp, oauth,
-        opencode_go, openrouter, proxy,
+        opencode_go, openrouter, proxy, workbuddy,
     };
 
     // The shared-image Host provides registration lifecycle hooks. Legacy Hosts
@@ -36,6 +37,7 @@ mod entry {
             codex::register,
             github_copilot::register,
             opencode_go::register,
+            workbuddy::register,
             oauth::register,
         ] {
             let result = register(api);

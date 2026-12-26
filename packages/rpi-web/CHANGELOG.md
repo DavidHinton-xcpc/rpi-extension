@@ -63,6 +63,48 @@
 
 ## [Unreleased]
 
+## [0.2.14](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.7...rpi-web-v0.2.14) - 2026-12-26
+
+### Added
+
+- *(web)* release loaded history outside the viewport ([#617](https://github.com/pi-rust/rpi-extension/pull/617))
+
+### Fixed
+
+- *(web)* register history block boundary from merged snapshot rows ([#620](https://github.com/pi-rust/rpi-extension/pull/620))
+- *(web)* render transcript when no history block boundary is registered ([#619](https://github.com/pi-rust/rpi-extension/pull/619))
+- *(web)* make every related file download from the shared actions ([#618](https://github.com/pi-rust/rpi-extension/pull/618))
+- *(web)* stop automatic paging after one visible history page ([#607](https://github.com/pi-rust/rpi-extension/pull/607))
+- *(web)* preserve the recorded absolute path for external previews
+- *(web)* open every related file in the shared preview
+- *(web)* keep cold history loading spinning, retrying and gliding
+- *(web)* preserve Unicode download names on iPadOS Safari ([#602](https://github.com/pi-rust/rpi-extension/pull/602))
+- *(web)* scope touch press suppression to the tapped control ([#601](https://github.com/pi-rust/rpi-extension/pull/601))
+- *(web)* keep pointer hover while suppressing touch residue
+- *(web)* clear touch tap highlights immediately
+- *(web)* keep selected checkbox filled in every state
+- *(web)* prefer the embedded frontend bundle over stale disk directories
+
+### Other
+
+- *(web)* prepare 0.2.14-preview ([#621](https://github.com/pi-rust/rpi-extension/pull/621))
+- Guard tool selection in the standalone terminal and Web settings ([#581](https://github.com/pi-rust/rpi-extension/pull/581))
+- Merge pull request #608 from pi-rust/chore/web-preview-0.2.10-preview
+- *(web)* prepare 0.2.10-preview
+- Include the one-page history fix from #607
+- *(web)* check the request count before releasing page two
+- Include the updated paging fixture from the preview branch
+- *(web)* hold second paging response to remove upward-paging race
+- Merge pull request #606 from pi-rust/fix/web-history-cold-load-main
+- *(web)* cover stalled and timed-out cold history paging
+- Integrate CodeMode, Workflow and tool presentation changes with terminal and Web regressions ([#584](https://github.com/pi-rust/rpi-extension/pull/584))
+- *(web)* prepare 0.2.9-preview ([#604](https://github.com/pi-rust/rpi-extension/pull/604))
+- Merge pull request #595 from pi-rust/fix/web-touch-tap-residue
+- Merge pull request #592 from pi-rust/fix/web-checkbox-fill
+- Merge remote-tracking branch 'origin/main' into fix/web-touch-tap-residue-review
+- Merge remote-tracking branch 'origin/main' into review/pr586
+- Merge remote-tracking branch 'origin/main' into review/pr592
+
 ## [0.2.13-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.12-preview...rpi-web-v0.2.13-preview) - 2026-12-25
 
 ### Fixed

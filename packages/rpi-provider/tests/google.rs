@@ -187,7 +187,7 @@ async fn drain(
 #[tokio::test]
 async fn catalog_and_registration_declare_the_google_provider() {
     let (session, providers) = load();
-    assert_eq!(providers.len(), 9);
+    assert_eq!(providers.len(), 10);
     let provider = google(&providers);
     assert_eq!(provider.models().len(), 6);
     for model in provider.models() {

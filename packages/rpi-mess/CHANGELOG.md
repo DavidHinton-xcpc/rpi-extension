@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.8](https://github.com/pi-rust/rpi-extension/compare/rpi-mess-v0.1.7...rpi-mess-v0.1.8) - 2026-12-26
+
+### Other
+
+- updated the following local packages: rpi-extcore
+
 ## [0.1.7](https://github.com/pi-rust/rpi-extension/compare/rpi-mess-v0.1.6...rpi-mess-v0.1.7) - 2026-12-22
 
 ### Added

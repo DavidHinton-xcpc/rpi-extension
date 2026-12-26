@@ -23,9 +23,10 @@ PY
 
 ## What the extension ships today
 
-One dynamic library (`rpi-provider`, SDK pinned to `=0.31.0`), nine provider ids
-and 53 catalog entries. `github-copilot` only adds browser sign-in for the host's
-`openai` provider, so it ships no catalog of its own:
+One dynamic library (`rpi-provider`, SDK pinned to `=0.31.0`), ten provider
+ids, 53 fixed catalog entries, and WorkBuddy's `auto` plus models discovered at
+login. `github-copilot` only adds browser sign-in for the host's `openai`
+provider, so it ships no catalog of its own:
 
 | provider | models | wire API | auth | implementation |
 | --- | --- | --- | --- | --- |
@@ -33,6 +34,7 @@ and 53 catalog entries. `github-copilot` only adds browser sign-in for the host'
 | `google` | 6 | `google-generative-ai` (Developer API) | `GEMINI_API_KEY` | own conversion, SSE and retry; seed catalog without prices |
 | `openrouter` | 1 (`openrouter/auto`) | `openai-completions` | `OPENROUTER_API_KEY` or browser authorization | SDK protocol + referer/title headers |
 | `opencode-go` | 33 chat models | `openai-completions` | `OPENCODE_API_KEY` or browser authorization | SDK protocol + session routing header |
+| `workbuddy` | `auto` + discovered | `codebuddy-agent-sdk` | official SDK browser sign-in | Node SDK bridge + MCP tool callbacks |
 | `llama-cpp` | 1 (`local`) | `openai-completions` | optional | local server + `/v1/models` management |
 | `proxy` | 1 (`default`) | `openai-completions` | optional | generic OpenAI-compatible proxy |
 | `antigravity` | 6 | `google-generative-ai` (Cloud Code Assist envelope) | OAuth only | own conversion, SSE, project discovery |
@@ -151,7 +153,10 @@ Three import constraints apply to this bucket:
 | Cloudflare account scoping | `cloudflare-ai-gateway`, `cloudflare-workers-ai` | account id + gateway name folded into the base URL |
 | Dynamic model filtering | `github-copilot` | catalog filtered by `availableModelIds` carried in the OAuth credential |
 
-The extension registers five OAuth providers. `antigravity`, `openai-codex`,
+WorkBuddy uses Tencent's official Agent SDK and its browser sign-in, with rpi
+tools bridged through MCP. It is not part of the pi-ai provider catalog.
+
+The extension registers seven OAuth providers. `antigravity`, `openai-codex`,
 and `openai` use PKCE with manual paste. `openrouter` exchanges the displayed
 code for an API key. `opencode-go` checks device authorization after the user
 confirms and respects the server's polling interval. `github-copilot` also

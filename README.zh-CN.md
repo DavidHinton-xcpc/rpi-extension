@@ -127,9 +127,10 @@ all-target 包 Clippy 通过、**1109 个宿主测试通过 / 6 忽略 / 0 失�
 
 ## 模型提供方集成
 
-`rpi-provider` 集成 DeepSeek、OpenRouter、OpenCode Go、llama.cpp、Proxy、
-Antigravity 和 OpenAI Codex。一个原生插件入口登记各家的模型目录和鉴权策略。
-扩展还为宿主内置的 OpenAI 提供方增加 ChatGPT 浏览器登录。
+`rpi-provider` 集成 DeepSeek、Google Gemini、OpenRouter、OpenCode Go、
+WorkBuddy、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。一个原生插件入口
+登记各家的模型目录和鉴权策略。扩展还为宿主内置的 OpenAI 提供方增加
+ChatGPT 浏览器登录。
 
 ```bash
 rpi install rpi-provider --github pi-rust/rpi-extension

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.1.19](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.18...rpi-provider-v0.1.19) - 2026-12-26
+
+### Added
+
+- *(provider)* add WorkBuddy subscription provider ([#623](https://github.com/pi-rust/rpi-extension/pull/623))
+
+### Other
+
+- Integrate CodeMode, Workflow and tool presentation changes with terminal and Web regressions ([#584](https://github.com/pi-rust/rpi-extension/pull/584))
+
 ## [0.1.18](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.17...rpi-provider-v0.1.18) - 2026-12-22
 
 ### Added

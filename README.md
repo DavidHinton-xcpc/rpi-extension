@@ -148,10 +148,10 @@ See the [parity status matrix](docs/codemode-full-parity-matrix.md).
 
 ## Provider integrations
 
-`rpi-provider` bundles DeepSeek, OpenRouter, OpenCode Go, llama.cpp, Proxy,
-Antigravity and OpenAI Codex. One native plugin entry registers their model
-catalogs and authentication policies. The package also adds ChatGPT sign-in
-for the host’s built-in OpenAI provider.
+`rpi-provider` bundles DeepSeek, Google Gemini, OpenRouter, OpenCode Go,
+WorkBuddy, llama.cpp, Proxy, Antigravity and OpenAI Codex. One native plugin
+entry registers their model catalogs and authentication policies. The package
+also adds ChatGPT sign-in for the host’s built-in OpenAI provider.
 
 ```bash
 rpi install rpi-provider --github pi-rust/rpi-extension

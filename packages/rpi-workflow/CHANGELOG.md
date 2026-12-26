@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/pi-rust/rpi-extension/compare/rpi-workflow-v0.1.2...rpi-workflow-v0.1.3) - 2026-12-26
+
+### Other
+
+- Integrate CodeMode, Workflow and tool presentation changes with terminal and Web regressions ([#584](https://github.com/pi-rust/rpi-extension/pull/584))
+
 ## [0.1.2](https://github.com/pi-rust/rpi-extension/compare/rpi-workflow-v0.1.1...rpi-workflow-v0.1.2) - 2026-12-22
 
 ### Other

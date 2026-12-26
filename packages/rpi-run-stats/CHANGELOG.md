@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.12](https://github.com/pi-rust/rpi-extension/compare/rpi-run-stats-v0.1.11...rpi-run-stats-v0.1.12) - 2026-12-26
+
+### Other
+
+- *(stats)* centralize usage ownership in native host
+
 ## [0.1.11](https://github.com/pi-rust/rpi-extension/compare/rpi-run-stats-v0.1.10...rpi-run-stats-v0.1.11) - 2026-12-22
 
 ### Other

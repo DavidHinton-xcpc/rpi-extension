@@ -4,7 +4,7 @@
 
 如果已有提供商配置，可直接查看 [安装和迁移](#安装升级与迁移)。排查凭据时先运行 `rpi auth check --provider <id> --json`，再选择对应提供商下的模型。英文版提供简明安装步骤，以下保留完整的提供商参考。
 
-一个可安装的原生扩展包，统一维护 DeepSeek、Google Gemini、OpenRouter、OpenCode Go、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。
+一个可安装的原生扩展包，统一维护 DeepSeek、Google Gemini、OpenRouter、OpenCode Go、WorkBuddy、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。
 只有一个 Cargo package、一个动态库和一个插件入口；供应商实现分别放在模块中。
 核心继续保留 OpenAI / Anthropic 通用协议，CLI 不依赖供应商包。
 
@@ -15,12 +15,13 @@
 | `google` | 6 个 Gemini 目录模型及 latest 别名 | 必须认证，`GEMINI_API_KEY` |
 | `openrouter` | `openrouter/auto` | 浏览器授权或 `OPENROUTER_API_KEY` |
 | `opencode-go` | `kimi-k3` 等 33 个目录模型 | OpenCode Console 浏览器授权或 `OPENCODE_API_KEY` |
+| `workbuddy` | `auto` 和登录时发现的模型 | 腾讯官方 Agent SDK，使用 WorkBuddy Code 中国区账号 |
 | `llama-cpp` | `local` | 可匿名，可选 `LLAMA_CPP_API_KEY` |
 | `proxy` | `default` | 可匿名，可选 `PROXY_API_KEY` |
 | `antigravity` | `antigravity-gemini-3.8-flash` 等 6 个目录模型 | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 | `openai-codex` | `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-5.6-luna` | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 
-包名 `rpi-provider` 与 provider ID 不同。一次安装注册九份目录，认证仍按 provider ID
+包名 `rpi-provider` 与 provider ID 不同。一次安装注册十份目录，认证仍按 provider ID
 隔离，不能借用 `OPENAI_API_KEY` 或其他供应商的 key。已有 models.json、auth.json 的
 provider ID 不变，无需合并凭据。匿名目录就绪不代表本地服务已经启动，使用时指定 provider。
 
@@ -76,7 +77,7 @@ rpi --provider proxy --model default --base-url http://localhost:8080/v1
 
 也可以直接设置相应环境变量。`auth check` 只检查本地就绪状态，不发网络请求。
 默认凭据优先级仍由宿主管理：显式 `--api-key` → auth.json → models.json → 专属 env。
-扩展为 `github-copilot`、`openai`、`openrouter`、`opencode-go`、`antigravity` 和 `openai-codex` 注册 OAuth 登录。
+扩展为 `github-copilot`、`openai`、`openrouter`、`opencode-go`、`workbuddy`、`antigravity` 和 `openai-codex` 注册 OAuth 登录。
 
 ## ChatGPT 订阅与 OpenRouter 登录
 
@@ -118,6 +119,33 @@ rpi --provider opencode-go --model kimi-k3
 33 个目录模型来自 pi-ai 1.6.0 的聊天模型清单，统一通过 OpenCode Go 的 `/openai/v1/chat/completions` 路由。扩展使用 `rpi-provider` User-Agent，并把宿主会话 ID 作为 `x-opencode-session` 发送。模型可用性取决于工作区权限、地区和 OpenCode 当前的目录。 [OpenCode Go 文档](https://opencode.ai/docs/console/go/)
 
 支持请求前 OAuth 续期的宿主会自动刷新。OpenCode Console 的 refresh token 每次刷新后都会轮换。并行运行多个共享同一凭据目录的进程时，可以使用工作区 API key。 [OpenCode OAuth 行为](https://docs.openclaw.ai/providers/opencode)
+
+## WorkBuddy 中国区订阅
+
+[腾讯定价说明](https://www.workbuddy.cn/docs/workbuddy/Pricing)确认 WorkBuddy 和 WorkBuddy Code 同账号共享积分。
+在运行 rpi 的机器上安装 Node.js 22 和[官方 Agent SDK](https://www.codebuddy.cn/docs/cli/sdk)。SDK 自带 CLI，其他 provider 无需安装这项依赖。
+
+```sh
+prefix="${RPI_CODING_AGENT_DIR:-$HOME/.rpi/agent}/workbuddy"
+npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund @tencent-ai/agent-sdk@0.3.322
+rpi auth login --provider workbuddy
+rpi --list-models workbuddy
+rpi --provider workbuddy --model auto
+```
+
+如终端显示授权链接，请打开腾讯登录页，完成登录后在终端输入 rpi 显示的确认码。SDK 已登录时可直接完成绑定。
+SDK 管理登录凭据，rpi 在 `auth.json` 保存账号绑定标识，并在 agent 目录的 `workbuddy/models.json` 缓存模型清单。
+`rpi auth logout --provider workbuddy` 仅解除 rpi 绑定，保留 CLI 登录状态。切换账号或刷新模型清单时重新运行登录命令。
+已运行的会话需要重载或重启才能看到新模型。`auto` 使用 SDK 默认模型，获取清单失败时仍可选择。
+
+SDK 禁用内置工具，通过 MCP 仅暴露 rpi 工具，权限检查和执行由 rpi 负责。每个注册实例最多保留 16 个等待工具结果的请求，每个最多等待 5 分钟。
+新请求和等待超时后的续接会把先前的文本和工具记录作为 JSON 放进用户消息重放，省略历史图片和思考块。用量显示 SDK 返回的 token 统计，实际积分消耗以 WorkBuddy 账单为准。
+
+构建扩展后，可用同一 npm 目录运行离线测试。测试使用真实 SDK 和模拟 CLI，无需登录账号。
+
+```sh
+RPI_TEST_WORKBUDDY_SDK="$prefix" cargo test --locked -p rpi-provider --test workbuddy -- --ignored
+```
 
 ## Antigravity 行为与登录
 
