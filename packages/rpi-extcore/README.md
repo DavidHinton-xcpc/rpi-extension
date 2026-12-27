@@ -89,6 +89,12 @@ children reject duplicates but can shut down and reopen.
 
 ## Transport-neutral native resources
 
+For ordinary discovery, set `host::NativeStartupOptions::exclude_skills` to
+`Some("mail,goal".into())` with `HostSession::spawn_options_with_startup` or
+`Service::with_native_startup`. This forwards `--exclude-skills` to an owned
+RPC child. A compatible native host filters exact skill names on startup and
+reload. Exact resource selection rejects this discovery flag.
+
 `resources::ResourceSelection`, `Service::apply_resources`,
 `resource_configuration` / `resource_operation` / `resource_operations`,
 `manage_resources`, `release_idle_resources` and `resource_project_fence` expose

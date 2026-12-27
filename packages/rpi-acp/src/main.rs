@@ -33,13 +33,14 @@ const USAGE: &str = "\
 rpi-acp-bridge - ACP stdio agent for rpi
 
 USAGE:
-    rpi-acp-bridge [--bypass]
+    rpi-acp-bridge [--bypass] [--exclude-skills <name,...>]
     rpi-acp-bridge [--setup [--provider <ID>]] [--install-zed [OPTIONS]] [--print-zed]
 
 With no arguments it serves ACP on stdin/stdout (this is how Zed launches it).
 
 COMMANDS:
     --bypass        Serve ACP without permission-gate approvals
+    --exclude-skills <name,...>  Exclude named skills from each native session (repeatable)
     --setup         Log in to a provider, then exit 0 once credentials are usable.
                     This is the ACP `terminal` auth method: an ACP client runs
                     the same command it uses to start the agent, plus --setup.
@@ -81,10 +82,6 @@ fn main() {
 /// `None` falls through to the ACP server so an ACP client can spawn us bare.
 fn subcommand(args: Vec<String>) -> Option<i32> {
     match args.first().map(String::as_str)? {
-        "--bypass" if args.len() == 1 => {
-            rpi_acp::session::set_permission_bypass(true);
-            None
-        }
         "--help" | "-h" | "help" => {
             print!("{USAGE}");
             Some(0)
@@ -98,8 +95,38 @@ fn subcommand(args: Vec<String>) -> Option<i32> {
             Some(0)
         }
         "--install-zed" | "install-zed" => Some(install_zed(&args[1..])),
-        _ => Some(fail("unknown command (try --help)")),
+        _ => match server_bypass(&args) {
+            Ok(bypass) => {
+                rpi_acp::session::set_permission_bypass(bypass);
+                None
+            }
+            Err(error) => Some(fail(error)),
+        },
     }
+}
+
+/// Validate the bridge's narrower server CLI. Session startup forwards the
+/// skill arguments from the same argv as the plugin entrypoint.
+fn server_bypass(args: &[String]) -> Result<bool, &'static str> {
+    let mut bypass = false;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        if arg == "--bypass" && !bypass {
+            bypass = true;
+            continue;
+        }
+        let value = if arg == "--exclude-skills" {
+            args.next().filter(|v| !v.starts_with('-') || *v == "-")
+        } else if let Some(value) = arg.strip_prefix("--exclude-skills=") {
+            Some(value)
+        } else {
+            return Err("unknown command (try --help)");
+        };
+        if !value.is_some_and(|v| v.split(',').any(|name| !name.trim().is_empty())) {
+            return Err("--exclude-skills requires at least one name");
+        }
+    }
+    Ok(bypass)
 }
 
 fn install_zed(rest: &[String]) -> i32 {
@@ -193,4 +220,25 @@ fn serve() {
 
     let code = runtime.block_on(rpi_acp::protocol::serve_stdio(input, pending));
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_accepts_skill_exclusions_without_relaxing_permission_policy() {
+        let parse =
+            |args: &[&str]| server_bypass(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            parse(&["--exclude-skills", "mail,goal", "--exclude-skills=resume"]),
+            Ok(false)
+        );
+        assert_eq!(parse(&["--bypass", "--exclude-skills=mail"]), Ok(true));
+        assert_eq!(parse(&["--exclude-skills", "mail", "--bypass"]), Ok(true));
+        assert!(parse(&["--exclude-skills"]).is_err());
+        assert!(parse(&["--exclude-skills", "--bypass"]).is_err());
+        assert!(parse(&["--exclude-skills= , "]).is_err());
+        assert!(parse(&["--exclude-skills=mail", "--unknown"]).is_err());
+    }
 }

@@ -31,6 +31,15 @@ cargo build --locked --release -p rpi-acp --bin rpi-acp-bridge
 rpi-acp-bridge --setup
 ```
 
+## 按启动参数排除技能
+
+```sh
+rpi --acp --exclude-skills mail,goal
+rpi-acp-bridge --exclude-skills mail,goal --exclude-skills=resume
+```
+
+需要使用支持 `--exclude-skills` 的原生 `rpi`。每次新建或恢复会话时，子进程都会收到当前 ACP 进程的排除列表。重启服务时须重新传入。若不同角色需要不同列表，请分别启动 ACP 进程。原生宿主在正常发现并去重后按完整名称过滤技能，区分大小写，执行 `/reload` 时也会过滤。被排除的技能不会出现在系统提示词和 ACP 命令列表中。其他资源按原规则加载，文件访问和工具权限不变。
+
 ## 对话和会话恢复
 
 - 客户端可接收文本、思考内容、工具进度、文件差异和计划更新。模型、思考级别和 `/compact` 取决于原生宿主能力。兼容宿主支持有大小限制的 PNG/JPEG 提示输入。

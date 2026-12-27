@@ -5,6 +5,10 @@ loop and rendering. It uses the same `rpi-extcore` session, event and transcript
 services as Web and ACP. The native RPC host owns the agent, tools and saved
 transcripts. The standalone binary uses pipes to its local RPC child.
 
+With a native host that supports skill exclusion, use `rpi-tui --exclude-skills mail,goal`
+or `rpi --tui --exclude-skills mail,goal` to omit specific skills after discovery.
+Repeat the flag to add names. This applies to native sessions and resource reloads.
+
 ## Install and run
 
 Use a host build whose `rpi install --help` lists `rpi install rpi-tui`.

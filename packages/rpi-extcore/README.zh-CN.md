@@ -30,6 +30,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 ```
 
+在 `HostSession::spawn_options_with_startup` 或 `Service::with_native_startup` 中设置 `host::NativeStartupOptions::exclude_skills` 为 `Some("mail,goal".into())`，即可将 `--exclude-skills` 传给自有 RPC 子进程。兼容的原生宿主在启动和重载时按完整名称过滤技能。精确资源选择与该参数互斥。
+
 ## 会话和事件
 
 - `HostSession::begin_prompt` 建立事件订阅、取得运行租约并提交提示。原生 `agent_settled` 提供最终运行结果。兼容宿主还可用 `begin_compaction` 触发上下文压缩。

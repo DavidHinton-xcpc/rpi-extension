@@ -185,6 +185,17 @@ impl LaunchOptions {
             "--no-approve" | "-na" => native.project_approved = Some(false),
             "--no-extensions" | "-ne" => native.no_extensions = true,
             "--no-skills" | "-ns" => native.no_skills = true,
+            "--exclude-skills" => {
+                let names = text()?;
+                if !names.split(',').any(|name| !name.trim().is_empty()) {
+                    return Err("--exclude-skills requires at least one name".into());
+                }
+                let excluded = native.exclude_skills.get_or_insert_with(String::new);
+                if !excluded.is_empty() {
+                    excluded.push(',');
+                }
+                excluded.push_str(&names);
+            }
             "--no-prompt-templates" | "-np" => native.no_prompt_templates = true,
             "--no-context-files" | "-nc" => native.no_context_files = true,
             "--no-tools" | "-nt" => native.no_tools = true,
@@ -290,6 +301,25 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0]["message"], "first");
         assert_eq!(messages[1]["message"], "second");
+    }
+
+    #[test]
+    fn native_skill_exclusions_survive_both_launch_paths() {
+        let flags =
+            ["--exclude-skills", "mail,goal", "--exclude-skills=review"].map(OsString::from);
+        let hosted = LaunchOptions::from_host_args(flags.clone()).unwrap();
+        let mut standalone = LaunchOptions::default();
+        let mut args = flags.into_iter();
+        while let Some(arg) = args.next() {
+            assert!(standalone.parse_option(&arg, &mut args).unwrap());
+        }
+        for options in [hosted, standalone] {
+            assert_eq!(
+                options.native.exclude_skills.as_deref(),
+                Some("mail,goal,review")
+            );
+        }
+        assert!(LaunchOptions::from_host_args(["--exclude-skills= ,".into()]).is_err());
     }
 
     #[test]

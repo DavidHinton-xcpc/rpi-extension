@@ -17,7 +17,7 @@
 //! We spawn one child per ACP session with `current_dir = session/new.cwd`, so
 //! the agent's tools run in the client's workspace.
 
-use rpi_extcore::host::{HostSession, SessionOptions};
+use rpi_extcore::host::{HostSession, NativeStartupOptions, SessionOptions};
 use rpi_extcore::run::PromptRun;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -53,35 +53,28 @@ pub(crate) fn permission_bypass() -> bool {
 #[cfg(test)]
 use rpi_extcore::process::configure_permission_gate;
 
-/// Read `--model` / `--provider` from this process's own argv. A Zed launch
-/// such as `rpi --acp --model gateway/model` carries the model in the host's
-/// command line; the child `rpi --mode rpc` does not inherit it automatically,
-/// so it is forwarded here. Supports both `--flag value` and `--flag=value`.
-fn forwarded_model_provider() -> (Option<String>, Option<String>) {
-    forwarded_model_provider_from(&std::env::args().collect::<Vec<_>>())
-}
-
-/// Parse `--model` / `--provider` from an argv slice (testable, no env access).
-fn forwarded_model_provider_from(args: &[String]) -> (Option<String>, Option<String>) {
-    let mut model = None;
-    let mut provider = None;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if let Some(value) = arg.strip_prefix("--model=") {
-            model = Some(value.to_string());
-        } else if arg == "--model" {
-            model = args.get(index + 1).cloned();
-            index += 1;
-        } else if let Some(value) = arg.strip_prefix("--provider=") {
-            provider = Some(value.to_string());
-        } else if arg == "--provider" {
-            provider = args.get(index + 1).cloned();
-            index += 1;
+/// Both entrypoints carry native options in their own argv. Only forward
+/// explicitly supported flags to the RPC child, including on load/resume.
+fn forwarded_startup_from(args: &[String]) -> NativeStartupOptions {
+    let mut startup = NativeStartupOptions::default();
+    let mut exclusions = Vec::new();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(flag, v)| (flag, Some(v)));
+        let mut value = || inline.or_else(|| args.next());
+        match flag {
+            "--model" => startup.model = value().map(str::to_owned),
+            "--provider" => startup.provider = value().map(str::to_owned),
+            "--exclude-skills" => exclusions.extend(value()),
+            _ => {}
         }
-        index += 1;
     }
-    (model, provider)
+    if !exclusions.is_empty() {
+        startup.exclude_skills = Some(exclusions.join(","));
+    }
+    startup
 }
 
 #[derive(Default)]
@@ -124,21 +117,26 @@ impl Session {
         bypass: bool,
     ) -> Result<Arc<Self>, String> {
         let directory = crate::history::session_directory(&id)?;
-        let (model, provider) = forwarded_model_provider();
-        let rpc = HostSession::spawn_options(SessionOptions {
-            executable: resolve_rpi_executable(),
-            project: cwd,
-            session_id: id,
-            session_dir: Some(directory.clone()),
-            saved_session: saved.map(Path::to_path_buf),
-            fork_source: None,
-            timings_dir: directory.join("tool-timings"),
-            model,
-            provider,
-            permission_gate: !env_flag("RPI_ACP_NO_PERMISSION_GATE"),
-            bypass,
-            resources: None,
-        })
+        let startup = forwarded_startup_from(&std::env::args().skip(1).collect::<Vec<_>>());
+        let rpc = HostSession::spawn_options_with_startup(
+            SessionOptions {
+                executable: resolve_rpi_executable(),
+                project: cwd,
+                session_id: id,
+                session_dir: Some(directory.clone()),
+                saved_session: saved.map(Path::to_path_buf),
+                fork_source: None,
+                timings_dir: directory.join("tool-timings"),
+                model: None,
+                provider: None,
+                permission_gate: !env_flag("RPI_ACP_NO_PERMISSION_GATE"),
+                bypass,
+                resources: None,
+            },
+            &startup,
+            None,
+            saved.is_some(),
+        )
         .await?;
         Self::attach(rpc, Some(directory), saved.is_some()).await
     }
@@ -2737,7 +2735,35 @@ mod tests {
     }
 
     #[test]
+    fn forwards_repeated_skill_exclusions_with_native_model_flags() {
+        let args = [
+            "--acp",
+            "--exclude-skills",
+            "mail,goal",
+            "--model=custom",
+            "--exclude-skills=resume",
+            "--provider",
+            "fixture",
+        ]
+        .map(String::from);
+        assert_eq!(
+            forwarded_startup_from(&args),
+            NativeStartupOptions {
+                exclude_skills: Some("mail,goal,resume".into()),
+                model: Some("custom".into()),
+                provider: Some("fixture".into()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(forwarded_startup_from(&[]), NativeStartupOptions::default());
+    }
+
+    #[test]
     fn forwarded_model_provider_parses_both_forms() {
+        let forwarded_model_provider_from = |args: &[String]| {
+            let options = forwarded_startup_from(args);
+            (options.model, options.provider)
+        };
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             forwarded_model_provider_from(&args(&["--model", "gateway/model"])),

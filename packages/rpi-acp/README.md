@@ -672,6 +672,23 @@ You can pass ordinary rpi flags through `args`, e.g.
 `["--acp", "--model", "gateway/model"]`. The child session inherits the process
 environment, so provider API keys work as usual.
 
+### Exclude skills for an ACP launch
+
+```sh
+rpi --acp --exclude-skills mail,goal
+rpi-acp-bridge --exclude-skills mail,goal --exclude-skills=resume
+```
+
+Each new or restored native child gets the launch exclusions. Use a native
+`rpi` that supports `--exclude-skills` and pass the flag again when restarting
+the server. To give workers and reviewers different lists, launch a separate
+ACP process for each list. Native matches exact, case-sensitive skill names
+after discovery and on `/reload`. Excluded skills disappear from the system
+prompt and the ACP command list. Other resources keep their usual discovery
+rules. This does not restrict access to files or disable tools.
+
+Run `python3 -B packages/rpi-acp/tests/exclude_skills.py --bridge <bridge> --rpi <rpi> --extension <plugin>` with absolute paths to check both entrypoints without model calls.
+
 ### Skip permission approvals
 
 To skip bash/write/edit approval prompts, add `--bypass` to the existing Zed

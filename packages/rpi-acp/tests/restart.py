@@ -80,12 +80,29 @@ class Client:
         self.process.stderr.close()
 
 
-def replay_updates(updates, session_id):
-    from compact_protocol import controls
+def announced_skills(frame, session_id):
+    """Real hosts advertise skills and extension commands alongside compact."""
+    params = frame.get("params", {})
+    update = params.get("update", {})
+    if update.get("sessionUpdate") != "available_commands_update":
+        return None
+    assert frame["method"] == "session/update" and params["sessionId"] == session_id, frame
+    assert "_meta" not in frame and "_meta" not in update, frame
+    commands = update["availableCommands"]
+    names = {item["name"] for item in commands}
+    assert "compact" in names and len(names) == len(commands), frame
+    for item in commands:
+        assert isinstance(item.get("description"), str) and item["description"], item
+        if item["name"] == "compact" or item["name"].startswith("skill:"):
+            assert item.get("input", {}).get("hint"), item
+    return {name for name in names if name.startswith("skill:")}
 
-    frames, _ = controls(updates, session_id)
+
+def replay_updates(updates, session_id):
     history = []
-    for frame in frames:
+    for frame in updates:
+        if announced_skills(frame, session_id) is not None:
+            continue
         params = frame.get("params", {})
         update = params.get("update", {})
         if update.get("sessionUpdate") == "usage_update":

@@ -442,6 +442,8 @@ pub struct NativeStartupOptions {
     pub extensions: Vec<PathBuf>,
     pub extension_dirs: Vec<PathBuf>,
     pub skills: Vec<PathBuf>,
+    /// Comma-separated skill names removed by native after normal discovery.
+    pub exclude_skills: Option<String>,
     pub prompt_templates: Vec<PathBuf>,
     /// Do not forward the RPC child's raw stderr to this process's stderr.
     /// A terminal frontend (the TUI) owns the terminal while the child runs;
@@ -507,6 +509,7 @@ impl NativeStartupOptions {
             || self.project_only
             || self.no_extensions
             || self.no_skills
+            || self.exclude_skills.is_some()
             || self.no_prompt_templates
             || self.no_context_files
             || self.no_tools
@@ -580,6 +583,7 @@ impl NativeStartupOptions {
             ("--system-prompt", &self.system_prompt),
             ("--tools", &self.tools),
             ("--exclude-tools", &self.exclude_tools),
+            ("--exclude-skills", &self.exclude_skills),
         ] {
             if let Some(value) = value {
                 native_value(command, flag, value);
@@ -3130,6 +3134,22 @@ mod tests {
     include!("host_file_io_tests.rs");
     include!("host_retirement_tests.rs");
     include!("host_execution_tests.rs");
+
+    #[test]
+    fn skill_exclusions_are_native_discovery_options() {
+        let mut command = tokio::process::Command::new("rpi");
+        let mut startup = NativeStartupOptions::default();
+        startup.append_to(&mut command);
+        assert_eq!(command.as_std().get_args().count(), 0);
+        startup.exclude_skills = Some("mail,goal".into());
+        assert!(startup.validate_exact_flags().is_err());
+        startup.skills.push("extra".into());
+        startup.append_to(&mut command);
+        assert_eq!(
+            command.as_std().get_args().collect::<Vec<_>>(),
+            ["--exclude-skills", "mail,goal", "--skill", "extra"]
+        );
+    }
 
     #[tokio::test]
     async fn raw_ring_is_lazy_and_reused_across_subscriptions() {
