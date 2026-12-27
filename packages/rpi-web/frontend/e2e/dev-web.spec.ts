@@ -21375,7 +21375,12 @@ test("settings hide a footer readout without touching the values or the details 
   ).toHaveCount(0);
 });
 
-test("keeps a hidden work readout until the user restores footer defaults", async ({ page }) => {
+test("footer readout settings are switches only, with TTFT and tokens/s opt-in", async ({
+  page,
+}) => {
+  // The restore-defaults button is gone: every readout is a switch, so a
+  // reset is just toggling the three defaults back on. The timing readouts
+  // are not in the default row because they read "—" until a model streams.
   await page.addInitScript(() => {
     if (localStorage.getItem("rpi-web-footer-metrics") === null) {
       localStorage.setItem("rpi-web-footer-metrics", "[]");
@@ -21383,18 +21388,158 @@ test("keeps a hidden work readout until the user restores footer defaults", asyn
   });
   await mockHost(page);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Mock session" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
   const metrics = page.locator(".slim-metrics .composer-metric");
   await expect(metrics).toHaveCount(0);
   await page.keyboard.press("Control+,");
   const settings = page.getByRole("dialog");
+  const section = settings.locator(".footer-metric-collapse");
+  await section.locator(".footer-metric-summary").click();
+  // No restore button: the section contains switches only.
+  await expect(section.getByRole("button")).toHaveCount(0);
+  const ttft = section.locator("#settings-footer-ttft");
+  const tbt = section.locator("#settings-footer-tbt");
+  await expect(ttft).not.toBeChecked();
+  await expect(tbt).not.toBeChecked();
+  await expect(section.locator("label[for='settings-footer-ttft']")).toHaveText(
+    "Time to first token (TTFT)",
+  );
+  await expect(section.locator("label[for='settings-footer-tbt']")).toHaveText(
+    "Generation speed (tokens/s)",
+  );
+  // The switches sit after the run count, in footer order.
+  await expect(section.locator("input[type=checkbox]")).toHaveCount(11);
+  await expect(section.locator("input[type=checkbox]").nth(9)).toHaveAttribute(
+    "id",
+    "settings-footer-ttft",
+  );
+  await expect(section.locator("input[type=checkbox]").nth(10)).toHaveAttribute(
+    "id",
+    "settings-footer-tbt",
+  );
+  await tbt.check();
+  await ttft.check();
+  await page.keyboard.press("Escape");
+  await expect(metrics).toHaveCount(2);
+  await expect(metrics.nth(0)).toHaveAttribute(
+    "aria-label",
+    "Time to first token (TTFT): —",
+  );
+  await expect(metrics.nth(1)).toHaveAttribute(
+    "aria-label",
+    "Generation speed (tokens/s): —",
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        JSON.parse(localStorage.getItem("rpi-web-footer-metrics") ?? "null"),
+      ),
+    )
+    .toEqual(["ttft", "tbt"]);
+  // Each switch is a plain toggle: turning the default readouts back on is
+  // the reset, and it survives a reload without a dedicated button.
+  await page.keyboard.press("Control+,");
   await settings.locator(".footer-metric-summary").click();
-  await settings.getByRole("button", { name: "Restore default footer readouts" }).click();
-  await expect(settings.locator("#settings-footer-work")).toBeChecked();
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("rpi-web-footer-metrics")))
-    .toBe('["cache","context","work"]');
+  await settings.locator("#settings-footer-work").check();
+  await expect
+    .poll(() =>
+      page.evaluate(() => localStorage.getItem("rpi-web-footer-metrics")),
+    )
+    .toBe('["work","ttft","tbt"]');
+  await page.keyboard.press("Escape");
+  await expect(metrics).toHaveCount(3);
   await page.reload();
   await expect(metrics).toHaveCount(3);
+  await expect(metrics.nth(0)).toHaveAttribute("aria-label", /^Session work/);
+});
+
+test("footer TTFT and tokens/s measure the live stream from agent_start to the last chunk", async ({
+  page,
+}) => {
+  // The timing readouts are measured on the page from when native frames
+  // arrive: TTFT is agent_start → first assistant message_start, and the
+  // rate is usage output / (message_end − message_start). The frames below
+  // are spaced in real time so the arithmetic is observable end to end.
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-footer-metrics", '["ttft","tbt"]');
+    localStorage.setItem("rpi-web-language", "en");
+    class TimedEventSource extends EventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        const emit = (name: string, data: unknown, lastEventId: string) =>
+          this.dispatchEvent(
+            new MessageEvent(name, {
+              data: JSON.stringify(data),
+              lastEventId,
+            }),
+          );
+        document.addEventListener("test-footer-frames", () => {
+          emit("agent_start", { type: "agent_start" }, "5");
+          setTimeout(
+            () =>
+              emit(
+                "message_start",
+                {
+                  type: "message_start",
+                  message: { role: "assistant", content: [] },
+                },
+                "6",
+              ),
+            400,
+          );
+          setTimeout(
+            () =>
+              emit(
+                "message_end",
+                {
+                  type: "message_end",
+                  message: {
+                    role: "assistant",
+                    content: [{ type: "text", text: "timed reply" }],
+                    usage: { input: 20, output: 200, totalTokens: 220 },
+                  },
+                },
+                "7",
+              ),
+            1000,
+          );
+        });
+      }
+    }
+    globalThis.EventSource = TimedEventSource;
+  });
+  await mockHost(page);
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  const metrics = page.locator(".slim-metrics .composer-metric");
+  await expect(metrics).toHaveCount(2);
+  // Nothing has streamed yet: both readouts wait instead of guessing.
+  await expect(metrics.nth(0)).toHaveAttribute(
+    "aria-label",
+    /^Time to first token \(TTFT\): —$/,
+  );
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("test-footer-frames")),
+  );
+  // First chunk after ~400 ms: TTFT shows sub-second precision.
+  await expect(metrics.nth(0)).toHaveAttribute(
+    "aria-label",
+    /^Time to first token \(TTFT\): [3-6]\d\dms$/,
+  );
+  // 200 tokens over the ~600 ms between first and last chunk ≈ 300-360 t/s.
+  await expect(metrics.nth(1)).toHaveAttribute(
+    "aria-label",
+    /^Generation speed \(tokens\/s\): (2[5-9]\d|3\d\d|4[0-2]\d)t\/s$/,
+  );
+  await expect(metrics.nth(0).locator("strong")).toHaveText(/^\d+ms$/);
+  await expect(metrics.nth(1).locator("strong")).toHaveText(/^\d+t\/s$/);
+  // The settings labels stay stable while the values move.
+  await expect(metrics.nth(0).locator("span")).toHaveText("TTFT");
+  await expect(metrics.nth(1).locator("span")).toHaveText("TBT");
 });
 
 test("optional footer readouts use existing session data and fit on mobile", async ({

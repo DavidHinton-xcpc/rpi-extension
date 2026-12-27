@@ -57,7 +57,9 @@ import {
   Timer,
   Volume2,
   VolumeX,
+  Watch,
   X,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { useInstallApp } from "./installApp";
@@ -100,7 +102,6 @@ import {
 } from "./sessionRuntimePreference";
 import { rememberConnectionError } from "./connectionErrors";
 import {
-  DEFAULT_FOOTER_METRICS,
   FOOTER_METRICS,
   FOOTER_METRIC_LABELS,
   normalizeFooterMetrics,
@@ -109,6 +110,13 @@ import {
   type FooterMetric,
   type FooterMetricPreference,
 } from "./footerMetrics";
+import {
+  formatFooterTokensPerSecond,
+  formatFooterTtft,
+  reduceFooterTiming,
+  EMPTY_FOOTER_TIMING_CLOCK,
+  type FooterTimingClock,
+} from "./footerTiming";
 import {
   readToolMessageDisplay,
   writeToolMessageDisplay,
@@ -147,6 +155,7 @@ import {
   latestMessageStats,
   mergeRuntimeRead,
   messageContext,
+  messageOutputTokens,
 } from "./messageStats";
 import {
   delegationInfo,
@@ -717,6 +726,8 @@ const FOOTER_METRIC_ICONS: Partial<Record<FooterMetric, LucideIcon>> = {
   cache: Database,
   context: Gauge,
   work: Timer,
+  ttft: Watch,
+  tbt: Zap,
 };
 
 function formatFooterTokens(value: number | null) {
@@ -1031,6 +1042,21 @@ export default function App() {
   const [compactionBusy, setCompactionBusy] = useState(false);
   const [footerMetrics, setFooterMetrics] = useState<FooterMetricPreference>(
     readFooterMetricPreference,
+  );
+  // TTFT and tokens/s are measured from the native event stream's arrival on
+  // this page, so they only describe the session this page is attached to.
+  const [footerTiming, setFooterTiming] = useState<FooterTimingClock>(
+    EMPTY_FOOTER_TIMING_CLOCK,
+  );
+  const footerTimingRef = useRef(footerTiming);
+  const feedFooterTiming = useCallback(
+    (event: Parameters<typeof reduceFooterTiming>[1]) => {
+      const next = reduceFooterTiming(footerTimingRef.current, event);
+      if (next === footerTimingRef.current) return;
+      footerTimingRef.current = next;
+      setFooterTiming(next);
+    },
+    [],
   );
   // The startup sweep reads the preference once, through a ref: a settings
   // change must not re-run session bootstrap or move the restored chat.
@@ -2046,6 +2072,8 @@ export default function App() {
     cached: formatFooterTokens(cachedTokenCount(displayStats)),
     tools: loadedToolCallCount == null ? "—" : String(loadedToolCallCount),
     runs: operationCounts ? String(operationCounts.run ?? 0) : "—",
+    ttft: formatFooterTtft(footerTiming.ttftMs),
+    tbt: formatFooterTokensPerSecond(footerTiming.tokensPerSecond),
   };
   const [levels, setLevels] = useState<string[]>([]);
   const [modelPending, setModelPending] = useState(false);
@@ -3450,8 +3478,23 @@ export default function App() {
       if (seq) lastSeq.current = seq;
       setSeen((count) => count + 1);
       applyEvent(event, seq);
+      // Timing readouts measure when live frames reach this page. Replayed
+      // snapshot frames never pass through here, so they cannot fake a TTFT.
+      feedFooterTiming({
+        type: event.type,
+        at: Date.now(),
+        command: event.command,
+        role:
+          event.type === "message_start" || event.type === "message_end"
+            ? roleOf(event.message)
+            : undefined,
+        outputTokens:
+          event.type === "message_end"
+            ? messageOutputTokens(event.message)
+            : null,
+      });
     },
-    [applyEvent],
+    [applyEvent, feedFooterTiming],
   );
 
   const clearAccess = useCallback(() => {
@@ -6876,6 +6919,9 @@ export default function App() {
     }
     setLoadingSession(Boolean(id));
     setPreviewRows(null);
+    // Timing is measured from live frames of the attached session only.
+    footerTimingRef.current = EMPTY_FOOTER_TIMING_CLOCK;
+    setFooterTiming(EMPTY_FOOTER_TIMING_CLOCK);
     // A preview restored from `?file=` belongs to the view that asked for it.
     setLinkedPreview(null);
     rowsSessionRef.current = id;
@@ -7705,14 +7751,6 @@ export default function App() {
                     </span>
                   </div>
                 ))}
-                <div className="settings-row">
-                  <button
-                    type="button"
-                    onClick={() => setFooterMetrics([...DEFAULT_FOOTER_METRICS])}
-                  >
-                    {t("restoreFooterDefaults")}
-                  </button>
-                </div>
               </details>
             </div>
             {capabilities?.autoName !== undefined && (

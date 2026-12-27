@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
 import {
+  DEFAULT_FOOTER_METRICS,
+  FOOTER_METRICS,
+  FOOTER_METRIC_LABELS,
   FOOTER_METRICS_STORAGE_KEY,
   normalizeFooterMetrics,
 } from "../src/footerMetrics";
@@ -38,4 +41,26 @@ test("a stored record cannot add an unknown readout or lose the canonical order"
 test("the storage key is the one the composer reads", () => {
   // The UI test asserts the persisted record by key; keep them one constant.
   expect(FOOTER_METRICS_STORAGE_KEY).toBe("rpi-web-footer-metrics");
+});
+
+test("TTFT and tokens/s are known readouts that stay out of the default row", () => {
+  // A stored preference naming the timing readouts survives a reload, in
+  // canonical order after the run count.
+  expect(normalizeFooterMetrics(["tbt", "ttft", "cache"])).toEqual([
+    "cache",
+    "ttft",
+    "tbt",
+  ]);
+  expect(normalizeFooterMetrics(["ttft"])).toEqual(["ttft"]);
+  // They are opt-in: a fresh profile and a malformed record keep the
+  // historical row, because both read "—" until a model has streamed here.
+  expect(normalizeFooterMetrics(null)).toEqual(["cache", "context", "work"]);
+  expect(DEFAULT_FOOTER_METRICS).not.toContain("ttft");
+  expect(DEFAULT_FOOTER_METRICS).not.toContain("tbt");
+  // Every readout has a label pair the footer can render.
+  for (const metric of FOOTER_METRICS) {
+    expect(FOOTER_METRIC_LABELS[metric].label).toBeTruthy();
+  }
+  expect(FOOTER_METRIC_LABELS.ttft.shortLabel).toBe("footerTTFT");
+  expect(FOOTER_METRIC_LABELS.tbt.shortLabel).toBe("footerTBT");
 });
