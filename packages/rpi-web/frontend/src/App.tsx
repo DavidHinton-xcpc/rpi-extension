@@ -2658,6 +2658,7 @@ export default function App() {
     });
   }, [runActive, sessionId, settleTick]);
   const noteSeq = useRef(0);
+  const [extensionNotes, setExtensionNotes] = useState<string[]>([]);
   const snapshotMessageIds = useRef(new Set<string>());
   const currentAssistant = useRef<string | null>(null);
   const currentUser = useRef<string | null>(null);
@@ -3962,7 +3963,7 @@ export default function App() {
           // goes stale after switching sessions, which dropped transcripts.
           () => draftBySession.current.get(activeSessionRef.current ?? "") ?? "",
           (value) => updateDraft(value, activeSessionRef.current),
-          (message) => note(message),
+          (message) => setExtensionNotes((pending) => [...pending, message]),
         );
         if (
           caps.desktopAttached ||
@@ -4131,6 +4132,15 @@ export default function App() {
     createSession,
     refreshSessions,
   ]);
+
+  // Session selection clears the transcript. Append even fast extension
+  // failures after the initial snapshot so the notice stays visible at the tail.
+  useEffect(() => {
+    if (!sessionSelectionInitialized || loadingSession || !extensionNotes.length)
+      return;
+    extensionNotes.forEach(note);
+    setExtensionNotes([]);
+  }, [extensionNotes, loadingSession, sessionSelectionInitialized]);
 
   const sessionWebSocket = !desktopAttached && capabilities?.sessionWebSocket === true;
   const needsInventoryStream = !sessionId || connectionFailed || status === "closed";

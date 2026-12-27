@@ -26,9 +26,18 @@ with tempfile.TemporaryDirectory(prefix='rpi-web-startup-') as directory:
     root = Path(directory)
     agent = root / 'agent'
     extensions = agent / 'extensions'
-    extensions.mkdir(parents=True)
+    missing = extensions / 'web-assets' / 'missing_ui'
+    (missing / 'ui').mkdir(parents=True)
+    (missing / 'manifest.json').write_text(json.dumps({
+        'name': 'missing-ui', 'ui': '/extensions/missing-ui/main.js'}), encoding='utf-8')
+    healthy = extensions / 'healthy'
+    healthy.mkdir()
+    (healthy / 'manifest.json').write_text(json.dumps({
+        'name': 'healthy', 'ui': '/extensions/healthy/main.js'}), encoding='utf-8')
+    (healthy / 'main.js').write_text('export {}', encoding='utf-8')
     (root / '.rpi').mkdir()
-    env = dict(os.environ, RPI_CODING_AGENT_DIR=str(agent), RPI_EXTENSIONS_DIR=str(extensions),
+    env = dict(os.environ, RPI_AGENT_DIR=str(agent), RPI_CODING_AGENT_DIR=str(agent),
+               RPI_EXTENSIONS_DIR=str(extensions),
                RPI_OFFLINE='1', ANTHROPIC_API_KEY='fixture-only')
     env.pop('RPI_WEB_ALLOWED_HOSTS', None)
     env.pop('RPI_WEB_PASSWORD', None)
@@ -82,6 +91,10 @@ with tempfile.TemporaryDirectory(prefix='rpi-web-startup-') as directory:
                         time.sleep(.1)
                     else:
                         raise AssertionError('No startup page: ' + text)
+                    warning = '[rpi-web] warning: plugin missing-ui '
+                    assert text.count(warning) == 1 and 'warning: plugin healthy ' not in text, text
+                    expected = str(missing / 'ui' / 'main.js')
+                    assert expected in text.replace('\\\\', '\\'), text
                     url = match[1]
                     port = urlsplit(url).port
                     assert port and port != 0
@@ -93,6 +106,11 @@ with tempfile.TemporaryDirectory(prefix='rpi-web-startup-') as directory:
                     assert urlsplit(url).hostname not in ['0.0.0.0', '::']
                     with opener.open(url + '/api/v1/health', timeout=10) as response:
                         assert json.load(response)['ok']
+                    with opener.open(url + '/api/v1/extensions', timeout=10) as response:
+                        names = {item['name'] for item in json.load(response)['extensions']}
+                        assert names == {'missing-ui', 'healthy'}, names
+                    with opener.open(url + '/extensions/healthy/main.js', timeout=10) as response:
+                        assert response.read() == b'export {}'
                     with opener.open(url, timeout=10) as response:
                         assert '<html' in response.read().decode().lower()
                     checked.append({'mode': mode, 'bind': bind, 'actualPort': True, 'http': True})

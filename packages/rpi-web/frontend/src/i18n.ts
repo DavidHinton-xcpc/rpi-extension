@@ -189,6 +189,7 @@ const messages = {
     saveQueueEdit: "Update queued message",
     queueKindNotResubmittable:
       "This {kind} queued message cannot be re-queued; copy its text before cancelling it.",
+    extensionUiFailed: "Plugin {name} UI failed to load.",
     queueRestored: "Restored {count} queued message(s) to the composer",
     queueRestoreImages:
       "{count} queued image(s) could not be restored to the composer",
@@ -705,6 +706,7 @@ const messages = {
     saveQueueEdit: "更新排队消息",
     queueKindNotResubmittable:
       "这条{kind}排队消息无法重新入队；请先复制内容再取消。",
+    extensionUiFailed: "插件 {name} 界面加载失败。",
     queueRestored: "已将 {count} 条排队消息恢复到输入框",
     queueRestoreImages: "有 {count} 张排队图片无法恢复到输入框",
     followUp: "后续消息",

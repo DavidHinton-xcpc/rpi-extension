@@ -163,6 +163,98 @@ async function mockHost(
   );
 }
 
+test("a missing UI warns, survives session selection and permits retry", async ({
+  page,
+}) => {
+  await mockHost(page);
+  const [voice] = capabilities.webExtensions;
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  // Force the failure before session selection resets the transcript.
+  const warning = page.waitForEvent(
+    "console",
+    (message) =>
+      message.type() === "warning" && message.text().includes(voice.ui),
+  );
+  await page.route("**/api/v1/projects", async (route) => {
+    await warning;
+    return route.fallback();
+  });
+  // Offer the same URL again to exercise the loader's retry and success cache.
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: { ...capabilities, webExtensions: [voice, voice, voice] },
+    }),
+  );
+  let attempts = 0;
+  await page.route(`**${voice.ui}`, (route) => {
+    attempts++;
+    return attempts === 1 ? route.fulfill({ status: 404 }) : route.fallback();
+  });
+  await page.goto(`/?session=${sessionId}`);
+  await expect(page.locator(".composer .vi-mic")).toBeVisible();
+  await expect(page.locator(".transcript-note")).toHaveText(
+    "Plugin rpi-voice-input UI failed to load.",
+  );
+  expect(warnings.filter((text) => text.includes(voice.ui))).toHaveLength(1);
+  expect(attempts).toBe(2);
+  const composer = page.locator(".composer textarea");
+  await composer.fill("still editable");
+  await expect(composer).toHaveValue("still editable");
+});
+
+for (const [failure, script] of [
+  ["module evaluation", 'throw new Error("evaluation failed")'],
+  ["missing bridge", "export {}"],
+  [
+    "async registration",
+    'window.__RPI_VOICE_INPUT__ = { async register() { throw new Error("registration failed") } }',
+  ],
+  [
+    "registration",
+    'window.__RPI_VOICE_INPUT__ = { register() { throw new Error("registration failed") } }',
+  ],
+]) {
+  test(`voice UI ${failure} failure leaves other plugins and the composer usable`, async ({
+    page,
+  }) => {
+    await mockHost(page);
+    await page.addInitScript(() =>
+      localStorage.setItem("rpi-web-language", "zh"),
+    );
+    const [voice] = capabilities.webExtensions;
+    const other = { name: "other", ui: "/extensions/other/entry.js" };
+    await page.route("**/api/v1/capabilities", (route) =>
+      route.fulfill({
+        json: { ...capabilities, webExtensions: [voice, other] },
+      }),
+    );
+    await page.route(`**${voice.ui}`, (route) =>
+      route.fulfill({ contentType: "text/javascript", body: script }),
+    );
+    await page.route(`**${other.ui}`, (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: 'document.body.dataset.other = "ready"',
+      }),
+    );
+    const warning = page.waitForEvent(
+      "console",
+      (message) =>
+        message.type() === "warning" && message.text().includes(voice.ui),
+    );
+    await page.goto(`/?session=${sessionId}`);
+    await warning;
+    await expect(page.locator("body")).toHaveAttribute("data-other", "ready");
+    await expect(page.locator(".transcript-note")).toHaveText(
+      "插件 rpi-voice-input 界面加载失败。",
+    );
+    await expect(page.locator(".composer textarea")).toBeEditable();
+  });
+}
+
 test.describe("rpi-voice-input core behaviors", () => {
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {

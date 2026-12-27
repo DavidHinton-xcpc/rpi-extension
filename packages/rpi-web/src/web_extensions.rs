@@ -8,7 +8,7 @@
 
 use rpi_httpcore::WebExtensionRegistry;
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::server::AppConfig;
 
@@ -40,6 +40,43 @@ fn agent_dir() -> Option<PathBuf> {
         std::env::var_os("HOME")
     }?;
     Some(PathBuf::from(home).join(".rpi").join("agent"))
+}
+
+// Only probe files under the same mount and directory used by the HTTP route.
+// In particular, never treat a manifest URL as an arbitrary filesystem path.
+fn check_ui(name: &str, ui: &str, assets: &Path) -> Result<(), String> {
+    let prefix = format!("/extensions/{name}/");
+    let path = ui.split(['?', '#']).next().unwrap_or_default();
+    let Some(file) = path.strip_prefix(&prefix).filter(|file| {
+        file.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && !part.contains(['\\', ':', '%'])
+                && !part.chars().any(char::is_control)
+        })
+    }) else {
+        return Err(format!(
+            "cannot validate UI mount, expected a local file under {prefix}"
+        ));
+    };
+    // Join URL segments separately so diagnostics use native separators on Windows.
+    let expected = assets.join(file.split('/').collect::<PathBuf>());
+    let mut current = assets.to_owned();
+    for part in file.split('/') {
+        current.push(part);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.is_symlink() => {
+                return Err(format!(
+                    "cannot validate UI through a symlink, expected {expected:?}"
+                ));
+            }
+            Ok(meta) if current == expected && meta.is_file() => return Ok(()),
+            Ok(meta) if meta.is_dir() => continue,
+            _ => break,
+        }
+    }
+    Err(format!(
+        "UI file missing or inaccessible, expected {expected:?}"
+    ))
 }
 
 pub(crate) fn discover_web_extensions(_config: &AppConfig) -> WebExtensionRegistry {
@@ -90,10 +127,15 @@ pub(crate) fn discover_web_extensions(_config: &AppConfig) -> WebExtensionRegist
             .api_prefix
             .unwrap_or_else(|| format!("/api/v1/extensions/{}", manifest.name));
         let name = manifest.name.clone();
+        let ui_dir = assets_dir.join("ui");
+        let assets_dir = if ui_dir.is_dir() { ui_dir } else { assets_dir };
         let ui = if manifest.ui.is_empty() {
             format!("/extensions/{name}/voice-input.js")
         } else {
-            manifest.ui.clone()
+            if let Err(problem) = check_ui(&name, &manifest.ui, &assets_dir) {
+                eprintln!("[rpi-web] warning: plugin {name} {problem}");
+            }
+            manifest.ui
         };
         let assets_prefix = manifest
             .assets_prefix
@@ -108,15 +150,50 @@ pub(crate) fn discover_web_extensions(_config: &AppConfig) -> WebExtensionRegist
                 api_prefix: Some(api_prefix),
                 capabilities: manifest.capabilities,
             },
-            {
-                let ui_dir = assets_dir.join("ui");
-                if ui_dir.is_dir() {
-                    ui_dir
-                } else {
-                    assets_dir
-                }
-            },
+            assets_dir,
         );
     }
     registry
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declared_ui_requires_a_regular_file_and_ignores_url_suffixes() {
+        let root = std::env::temp_dir().join(format!("rpi-ui-{}", uuid::Uuid::new_v4()));
+        let expected = root.join("nested").join("entry.js");
+        let ui = "/extensions/demo/nested/entry.js?v=1#mount";
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        let error = check_ui("demo", ui, &root).unwrap_err();
+        assert!(error.contains(&format!("{expected:?}")));
+        assert!(check_ui("demo", "/extensions/demo/nested", &root).is_err());
+        std::fs::write(&expected, "").unwrap();
+        check_ui("demo", ui, &root).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("nested"), root.join("alias")).unwrap();
+            assert!(check_ui("demo", "/extensions/demo/alias/entry.js", &root).is_err());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_unsafe_or_unrelated_mounts_before_probing() {
+        for ui in [
+            "https://example.org/ui.js",
+            "/extensions/other/ui.js",
+            "/extensions/demo/",
+            "/extensions/demo//outside",
+            "/extensions/demo/sub/../outside",
+            "/extensions/demo/%2e%2e/outside",
+            r"/extensions/demo/..\outside",
+            "/extensions/demo/C:/outside",
+            "/extensions/demo/ui.js\nlog",
+        ] {
+            let error = check_ui("demo", ui, Path::new("assets")).unwrap_err();
+            assert!(error.contains("cannot validate UI mount"), "{ui:?}");
+        }
+    }
 }
