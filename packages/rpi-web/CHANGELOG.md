@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.16-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.15-preview...rpi-web-v0.2.16-preview) - 2026-12-27
+
+### Added
+
+- *(web)* opt-in footer readouts for time to first token (TTFT) and generation speed (tokens/s), measured from live native stream frames ([#635](https://github.com/pi-rust/rpi-extension/pull/635))
+
+### Changed
+
+- *(web)* footer readout settings are switches only; removed the redundant restore-defaults button ([#635](https://github.com/pi-rust/rpi-extension/pull/635))
+
+### Fixed
+
+- *(web)* report missing plugin UI assets and mount failures without breaking the composer ([#632](https://github.com/pi-rust/rpi-extension/pull/632))
+- *(web)* always show a dismiss button on the error banner and prevent narrow-screen overflow ([#625](https://github.com/pi-rust/rpi-extension/pull/625))
+- *(web)* hide empty-session welcome copy while the soft keyboard is open ([#610](https://github.com/pi-rust/rpi-extension/pull/610))
+- *(web)* mobile layout and touch interaction refinements
+
 ## [0.2.15-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.14-preview...rpi-web-v0.2.15-preview) - 2026-12-29
 
 ### Added
