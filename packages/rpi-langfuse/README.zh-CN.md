@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+`rpi-context-api` 提供首输出判定和 Token 分项解析。首个非空文本、思考或工具调用增量都可触发首输出。Trace、Span、评分、内容策略和网络上报继续使用 Langfuse 自身的配置，不读取其他扩展的历史库或快照。
+
 Langfuse 集成插件，为 rpi 提供 LLM 可观测性追踪。
 
 ## 功能

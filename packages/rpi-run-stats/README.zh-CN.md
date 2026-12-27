@@ -4,6 +4,8 @@
 
 [原生事件预览](../../docs/native-plugin-events.md)支持在明确授权后将任务完成数和总数显示在 Run Stats 中。常规安装保持原有行为。
 
+同时加载 `rpi-context` 时，此扩展读取同进程、同会话的临时实时帧，独立负责 F8、`/stats` 和终端样式。采集器缺失时沿用 `rpi-context-api` 的计时逻辑独立运行。显示开关不改变历史和上下文设置。
+
 在 rpi 交互终端的内置用量栏下方显示一行实时监控。支持 `regular` 原生滚屏和全屏模式。宿主需支持 `UiComponent` action 22。
 
 ```sh

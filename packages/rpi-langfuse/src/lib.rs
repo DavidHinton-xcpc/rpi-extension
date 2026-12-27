@@ -758,11 +758,10 @@ struct CostDetails {
 }
 
 fn parse_usage(value: &Value) -> Option<PiUsage> {
-    let input = value.get("input")?.as_u64()?;
-    let output = value.get("output")?.as_u64()?;
-    let cache_read = value.get("cacheRead")?.as_u64()?;
-    let cache_write = value.get("cacheWrite")?.as_u64()?;
-    let reasoning = value.get("reasoning").and_then(Value::as_u64);
+    let usage = rpi_context_api::Usage::parse(value);
+    let (input, output, cache_read, cache_write, reasoning) = (
+        usage.input?, usage.output?, usage.read?, usage.write?, usage.reasoning,
+    );
 
     let cost = value.get("cost").and_then(|c| {
         Some(CostDetails {
@@ -2199,6 +2198,14 @@ fn on_before_provider_request(event, _user_data) {
 }
 }
 
+// Older hosts expose accumulated text instead of typed stream deltas.
+fn starts_completion(data: &Value) -> bool {
+    rpi_context_api::output_delta(data)
+        || (data.get("assistantMessageEvent").is_none()
+            && data.get("type").is_none()
+            && !extract_text(&data["content"]).is_empty())
+}
+
 rpi_plugin_sdk::event_handler! {
 fn on_message_update(event, _user_data) {
     if !is_enabled() {
@@ -2221,10 +2228,7 @@ fn on_message_update(event, _user_data) {
     let data_str = event.message_text().unwrap_or_default();
     let data: Value = serde_json::from_str(&data_str).unwrap_or(Value::Null);
 
-    let content = data.get("content").unwrap_or(&Value::Null);
-    let text = extract_text(content);
-
-    if !text.is_empty() {
+    if starts_completion(&data) {
         gen.saw_first_token = true;
         update_observation(
             &gen.obs_id,
@@ -4286,6 +4290,16 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["id"], "call_1");
         assert_eq!(calls[0]["function"]["name"], "bash");
+    }
+
+    #[test]
+    fn completion_start_uses_the_shared_delta_contract() {
+        for kind in ["thinking_delta", "toolcall_delta", "text_delta"] {
+            assert!(starts_completion(&json!({"assistantMessageEvent":{"type":kind,"delta":"x"}})));
+        }
+        assert!(!starts_completion(&json!({"type":"start","content":"previous"})));
+        assert!(!starts_completion(&json!({"type":"text_delta","delta":""})));
+        assert!(starts_completion(&json!({"content":"legacy"})));
     }
 
     #[test]

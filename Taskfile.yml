@@ -167,6 +167,8 @@ tasks:
       - cargo publish --dry-run --allow-dirty -p rpi-codegraph
       - cargo publish --dry-run --allow-dirty -p rpi-ask-user
       - cargo publish --dry-run --allow-dirty -p rpi-permissions
+      - cargo publish --dry-run --allow-dirty -p rpi-context-api
+      - cargo publish --dry-run --allow-dirty -p rpi-context
       - cargo publish --dry-run --allow-dirty -p rpi-langfuse
       - cargo publish --dry-run --allow-dirty -p rpi-websearch
       - cargo publish --dry-run --allow-dirty -p rpi-webfetch
@@ -191,6 +193,8 @@ tasks:
       - cargo publish --allow-dirty -p rpi-codegraph
       - cargo publish --allow-dirty -p rpi-ask-user
       - cargo publish --allow-dirty -p rpi-permissions
+      - cargo publish --allow-dirty -p rpi-context-api
+      - cargo publish --allow-dirty -p rpi-context
       - cargo publish --allow-dirty -p rpi-langfuse
       - cargo publish --allow-dirty -p rpi-websearch
       - cargo publish --allow-dirty -p rpi-webfetch

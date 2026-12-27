@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md)
 
+`rpi-context-api` supplies usage parsing and first-output detection for nonempty text, thinking and tool-call deltas. Trace and span identity, scoring, payload policy and transport stay local to the Langfuse integration. No collector database or snapshot is read.
+
 Export native rpi session, model, tool, turn, and compaction observations to Langfuse. The native extension uses OTLP over HTTP JSON and sends the Langfuse v4 ingestion version header. The three model-facing tools work with the same configured Langfuse project.
 
 ## Install and configure tracing
