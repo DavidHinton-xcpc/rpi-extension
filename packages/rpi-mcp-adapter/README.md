@@ -108,6 +108,15 @@ transport for each invocation, without automatic initialization, persistent
 session reuse, configured auth, or DELETE cleanup; use managed tools for normal
 MCP sessions.
 
+`mcp_call` and live MCP tools accept up to **4 images and 4 MiB of base64
+`data` combined** per result. Within those limits, the adapter preserves the
+original blocks, `details.mcpResult` and `structuredContent`. Over either limit
+it returns a short error before copying the result into details. Request fewer
+or smaller images or ask for file paths. Check for side effects before another
+call. The adapter never retries an oversized result. See
+[image limits and provider requests](../../docs/architecture/extension-core.md#image-limits-and-provider-requests)
+for the separate native `RPI_MAX_REQUEST_BYTES` setting across turns.
+
 Requests/responses have a 16 MiB transport limit, not a promise of model-context
 fit. Tool/resource discovery aggregates at most 100 pages and 16384 entries;
 exceeding bounds or repeated cursors is an error, not a partial-success page.

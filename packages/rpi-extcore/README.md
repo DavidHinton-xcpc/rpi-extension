@@ -467,6 +467,12 @@ otherwise ambiguous. Discovery drop cancels its `Control` and retains the blocki
 worker join before runtime shutdown. No raw MCP/native errors containing server
 configuration are forwarded by this bridge.
 
+Session-owned external tools may return at most four images per call. The
+bridge checks their combined base64 bytes before decoding and retains the
+1 MiB limit on the full response. Oversized results return a tool error without
+repeating the call. See [image limits and provider requests](../../docs/architecture/extension-core.md#image-limits-and-provider-requests)
+for the native host's cross-turn `RPI_MAX_REQUEST_BYTES` setting.
+
 Native names are `mcp_` plus the first 60 hexadecimal SHA-256 digits of a
 length-delimited `(server name, tool name)` tuple. Original labels appear only
 in bounded descriptions. Schemas must already have an object root with

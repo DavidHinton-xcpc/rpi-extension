@@ -32,6 +32,15 @@ fn raw_results_are_preserved_and_unsupported_content_is_an_error() {
 }
 
 #[test]
+fn combined_image_bytes_are_checked_before_decoding_external_results() {
+    let image = json!({"type":"image","data":"A".repeat(MAX_FRAME / 2 + 4),"mimeType":"image/png"});
+    // Invalid base64 in the first block would fail a decode-first implementation.
+    let mut raw = json!({"content":vec![image; 2]});
+    raw["content"][0]["data"] = json!("!".repeat(MAX_FRAME / 2));
+    assert!(validate_result(raw).unwrap_err().contains("smaller images"));
+}
+
+#[test]
 fn invalid_configuration_does_not_echo_secrets() {
     let config = Configuration {
         cwd: PathBuf::from("C:/fixture"),

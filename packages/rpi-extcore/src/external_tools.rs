@@ -608,6 +608,8 @@ fn validate_result(value: Value) -> Result<Value, &'static str> {
         .get("content")
         .and_then(Value::as_array)
         .ok_or("invalid external tool content")?;
+    // The full response must also fit MAX_FRAME after adding metadata and IDs.
+    rpi_mcp_core::jsonrpc::check_tool_images(content, MAX_FRAME)?;
     use base64::Engine;
     for block in content {
         match block["type"].as_str() {

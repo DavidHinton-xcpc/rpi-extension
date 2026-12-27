@@ -413,7 +413,7 @@ async fn actual_blocked_call_budget_times_out_without_stopping_session_or_reconn
     host.terminate().await;
 }
 
-async fn actual_first_result(first: Value, expected_error: bool) {
+async fn actual_first_result(first: Value, expected_error: Option<&str>) {
     let f = Fixture::new();
     fs::write(f.dir.join("bad-first.json"), first.to_string()).unwrap();
     let (host, events, mut peer) = native();
@@ -422,8 +422,8 @@ async fn actual_first_result(first: Value, expected_error: bool) {
     let response = frame(&mut peer).await;
     let pid = f.pid();
     assert!(running(pid));
-    if expected_error {
-        assert_eq!(response["error"], "unsupported external tool content block");
+    if let Some(error) = expected_error {
+        assert_eq!(response["error"], error);
         assert!(response.get("result").is_none());
     } else {
         assert!(response.get("error").is_none());
@@ -456,10 +456,20 @@ async fn actual_first_result(first: Value, expected_error: bool) {
 }
 
 #[tokio::test]
+async fn actual_excess_images_are_rejected_once_and_session_stays_usable() {
+    let image = json!({"type":"image","data":"YQ==","mimeType":"image/png"});
+    actual_first_result(
+        json!({"content":vec![image; 5]}),
+        Some("Tool result exceeds 4 images. Request fewer images or file paths."),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn actual_invalid_base64_result_is_rejected_and_session_stays_usable() {
     actual_first_result(
         json!({"content":[{"type":"image","data":"%%%not-base64%%%","mimeType":"image/png"}]}),
-        true,
+        Some("unsupported external tool content block"),
     )
     .await;
 }
@@ -468,7 +478,7 @@ async fn actual_invalid_base64_result_is_rejected_and_session_stays_usable() {
 async fn actual_integer_text_signature_is_rejected_and_session_stays_usable() {
     actual_first_result(
         json!({"content":[{"type":"text","text":"bad signature","textSignature":42}]}),
-        true,
+        Some("unsupported external tool content block"),
     )
     .await;
 }
@@ -477,7 +487,7 @@ async fn actual_integer_text_signature_is_rejected_and_session_stays_usable() {
 async fn actual_unsupported_content_is_rejected_and_session_stays_usable() {
     actual_first_result(
         json!({"content":[{"type":"audio","data":"aGk=","mimeType":"audio/wav"}]}),
-        true,
+        Some("unsupported external tool content block"),
     )
     .await;
 }
@@ -490,6 +500,6 @@ async fn actual_raw_image_and_text_metadata_are_preserved_and_session_stays_usab
             {"type":"text","text":"signed","textSignature":"fixture-signature","_meta":{"fixture":"text"}},
             {"type":"text","text":"unsigned","textSignature":null}
         ],"structuredContent":{"nested":{"preserved":[1,true,"raw"]}},"isError":false,"_meta":{"fixture":"result"}}),
-        false,
+        None,
     ).await;
 }

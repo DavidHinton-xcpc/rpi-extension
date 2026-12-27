@@ -7,6 +7,8 @@
 宿主支持结构化工具结果时，CodeMode 可以直接读取子工具的 `structuredContent`。
 适配器仍保留原有文本和 `details.mcpResult`。需要脱敏时，请分别检查这三处数据。
 
+`mcp_call` 和动态 MCP 工具每次最多接收 4 张图片，所有图片的 base64 `data` 合计最多 4 MiB。超限时适配器只返回简短错误，不把原始结果写入 `details`，也不会自动重试。可要求工具返回更少或更小的图片，或改为返回文件路径。再次调用前请确认上一次操作是否已生效。支持 pi-rust #821 的原生宿主负责跨轮请求中的旧图片处理，`RPI_MAX_REQUEST_BYTES` 可设为正整数字节数，默认 100 MiB。
+
 ## 配置和调用
 
 在授权使用项目资源的工作区内创建 `.rpi/mcp.json`。也可用 `RPI_MCP_CONFIG` 指定文件，或在请求里传更优先的 `configPath`。

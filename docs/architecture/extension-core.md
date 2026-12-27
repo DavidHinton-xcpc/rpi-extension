@@ -171,6 +171,31 @@ adapter APIs retain their separate transport/resource behavior. Native transcrip
 authority and the neutral core/adapter boundary are unchanged; this does not
 change the native host or Web implementation.
 
+### Image limits and provider requests
+
+The MCP adapter and session-owned external tool bridge use
+`rpi_mcp_core::jsonrpc::check_tool_images` before copying a result into host
+content or decoding images. They allow up to four `image` blocks per result and
+count the combined UTF-8 bytes of their base64 `data` strings. The adapter
+allows 4 MiB. The bridge checks against 1 MiB and still requires the whole
+response, including metadata and framing, to fit in 1 MiB. An over-limit result
+produces a short tool error without the original payload. The call may already
+have changed remote state. Neither path repeats it automatically.
+
+On native hosts supporting pi-rust #821, set `RPI_MAX_REQUEST_BYTES` in the
+**native host process environment** to a positive integer byte count. The
+default is 100 MiB (104857600 bytes). Choose a value within the provider's
+request limit. Native rpi accounts for the serialized provider request across
+turns and ages older images in the outgoing request, including tool images and
+images read back from uploaded files. Native retains the transcript. Web, TUI
+and ACP keep their existing prompt, upload and attachment limits and use no
+separate history for budgeting.
+
+If the request still cannot fit, Web displays the failed `agent_settled.error`,
+TUI shows the diagnostic and ACP returns a prompt error. Reduce the current
+input, compact the session where supported, or start a new session with fewer
+images. Changing the native budget does not raise client or tool limits.
+
 ### MCP verification boundary
 
 The three-OS MCP workflow runs default tests/checks for MCP core, adapter,

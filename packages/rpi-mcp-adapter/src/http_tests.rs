@@ -141,6 +141,9 @@ fn managed_fixture_with_delays(sse: bool, list_delay: Duration, delete_delay: Du
                 *counter += 1;
                 if request["params"]["name"] == "fail" {
                     json!({"isError":true,"content":[{"type":"text","text":"failed intentionally"}]})
+                } else if request["params"]["arguments"]["many"] == true {
+                    let image = json!({"type":"image","data":"YQ==","mimeType":"image/png"});
+                    json!({"content":vec![image; 5]})
                 } else {
                     json!({"content":[{"type":"image","data":"aGVsbG8=","mimeType":"image/png"}],"structuredContent":{"count":*counter}})
                 }
@@ -247,6 +250,26 @@ fn managed_flow(sse: bool) {
     );
     assert!(seen.iter().any(|(head, _, _)| head.starts_with("DELETE")));
 }
+
+#[test]
+fn image_rejection_does_not_retry_or_retire_the_connection() {
+    let server = managed_fixture(false);
+    let runtime = runtime::new_runtime();
+    let mut params = json!({"url":server.url,"tool":"image","arguments":{"many":true}});
+    let context = runtime::context(&params);
+    let call = |params: &Value| mcp_call(&runtime, &context, params, &Control::default());
+    assert!(call(&params).unwrap_err().contains("fewer images"));
+    params["arguments"] = json!({});
+    assert_eq!(call(&params).unwrap()["structuredContent"]["count"], 2);
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(
+        seen.iter()
+            .filter(|(_, _, request)| request["method"] == "initialize")
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn managed_json_lifecycle_and_native_images() {
     managed_flow(false);
