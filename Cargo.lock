@@ -3078,6 +3078,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpi-context"
+version = "0.2.0"
+dependencies = [
+ "rpi-context-api",
+ "rpi-plugin-sdk",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "rpi-context-api"
+version = "0.1.0"
+dependencies = [
+ "fs2",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "rpi-durable"
 version = "1.2.1"
 source = "git+https://github.com/bigfish1913/pi-rust.git?rev=4cc622cac4957cb8e76c18cbc3452e0a83c61e3f#4cc622cac4957cb8e76c18cbc3452e0a83c61e3f"
@@ -3231,9 +3254,10 @@ dependencies = [
 
 [[package]]
 name = "rpi-langfuse"
-version = "0.4.11"
+version = "0.4.12"
 dependencies = [
  "reqwest 0.12.28",
+ "rpi-context-api",
  "rpi-plugin-sdk",
  "serde",
  "serde_json",
@@ -3494,10 +3518,12 @@ dependencies = [
 
 [[package]]
 name = "rpi-run-stats"
-version = "0.1.12"
+version = "0.2.0"
 dependencies = [
+ "rpi-context-api",
  "rpi-plugin-sdk",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

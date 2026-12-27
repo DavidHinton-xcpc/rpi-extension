@@ -1,0 +1,18 @@
+[package]
+name = "rpi-context-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "UI-independent rpi usage normalization, live measurements and snapshot protocol"
+
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = "3"
+fs2 = "0.4"
+
+[lints]
+workspace = true

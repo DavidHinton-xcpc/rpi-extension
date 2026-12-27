@@ -1,19 +1,35 @@
 [
   {
+    "name": "rpi-context",
+    "nameZh": "rpi-context",
+    "nameEn": "rpi-context",
+    "descriptionZh": "按需在本机记录请求用量、时延和上下文组成，向终端和桌面提供统计摘要。",
+    "descriptionEn": "Collect local request usage, timing and context composition for terminal and desktop clients.",
+    "description": "Collect local request usage, timing and context composition for terminal and desktop clients.",
+    "version": "0.2.0",
+    "type": "extension",
+    "tool": null,
+    "inspiredBy": "Context analysis",
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-context --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-context-v0.2.0/rpi-extension.json"
+  },
+  {
     "name": "rpi-run-stats",
     "nameZh": "rpi-run-stats",
     "nameEn": "rpi-run-stats",
     "descriptionZh": "在终端底部显示实时运行统计，可通过 /stats 或快捷键切换监控。",
     "descriptionEn": "Show live runtime statistics beneath the terminal footer, with command and shortcut controls.",
     "description": "Show live runtime statistics beneath the terminal footer, with command and shortcut controls.",
-    "version": "0.1.12",
+    "version": "0.2.0",
     "type": "extension",
     "tool": null,
     "inspiredBy": "Runtime monitoring",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-run-stats --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-run-stats-v0.1.12/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-run-stats-v0.2.0/rpi-extension.json"
   },
   {
     "name": "rpi-mcp-adapter",
@@ -406,14 +422,14 @@
     "descriptionZh": "将代理运行追踪上报到 Langfuse，并提供追踪查询、评分和提示词管理工具。",
     "descriptionEn": "Report agent traces to Langfuse and provide tools for trace queries, scoring and prompt management.",
     "description": "Report agent traces to Langfuse and provide tools for trace queries, scoring and prompt management.",
-    "version": "0.4.11",
+    "version": "0.4.12",
     "type": "extension",
     "tool": "langfuse_trace + langfuse_score + langfuse_prompt",
     "inspiredBy": "Langfuse open-source LLM observability platform",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-langfuse --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-langfuse-v0.4.11/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-langfuse-v0.4.12/rpi-extension.json"
   },
   {
     "name": "rpi-voice",

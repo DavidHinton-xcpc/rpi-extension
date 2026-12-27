@@ -4,6 +4,8 @@
 
 The [native events preview](../../docs/native-plugin-events.md) can show Todo counts in Run Stats with an explicit user grant. Standard installs are unchanged.
 
+With `rpi-context` loaded in the same process and session, this client renders its live frames. Without a publisher it uses the same `rpi-context-api` timing logic locally. F8 and `/stats` affect presentation only.
+
 Live runtime monitor for rpi. It starts hidden. Enable it with `/stats on`.
 
 ```sh
