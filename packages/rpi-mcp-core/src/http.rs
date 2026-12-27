@@ -1,6 +1,7 @@
 //! Streamable HTTP: session headers, JSON/SSE responses and cancellable I/O.
 mod listen;
 mod metadata;
+use crate::config::ValueSource;
 use crate::control::{Control, Deadline, MAX_MESSAGE};
 use crate::jsonrpc::{Notification, Request, Response};
 use crate::transport::{client_reply, decode_response, validate_message};
@@ -110,23 +111,33 @@ impl HttpTransport {
         Self::with_user_agent(server, concat!("rpi-mcp-core/", env!("CARGO_PKG_VERSION")))
     }
     pub fn with_user_agent(server: &HttpServer, user_agent: &str) -> Result<Self, String> {
-        Self::build(server, user_agent, false)
+        Self::build(server, user_agent, false, ValueSource::Literal)
+    }
+    pub(crate) fn from_config(server: &HttpServer, user_agent: &str) -> Result<Self, String> {
+        Self::build(server, user_agent, false, ValueSource::ConfigFile)
     }
     /// Only typed session access may select the no-ambient-proxy policy.
     pub(crate) fn configured(server: &HttpServer, user_agent: &str) -> Result<Self, String> {
         validate_configured_http(&server.url, &server.headers)?;
-        Self::build(server, user_agent, true)
+        Self::build(server, user_agent, true, ValueSource::Literal)
             .map_err(|_| "MCP configured HTTP client initialization failed".into())
     }
-    fn build(server: &HttpServer, user_agent: &str, configured: bool) -> Result<Self, String> {
+    fn build(
+        server: &HttpServer,
+        user_agent: &str,
+        configured: bool,
+        source: ValueSource,
+    ) -> Result<Self, String> {
         let url = validate_mcp_url(&server.url)?;
         let mut headers = reqwest::header::HeaderMap::new();
         for (name, value) in &server.headers {
-            headers.insert(
-                reqwest::header::HeaderName::try_from(name.as_str()).map_err(|e| e.to_string())?,
-                reqwest::header::HeaderValue::try_from(value.as_str())
-                    .map_err(|e| e.to_string())?,
-            );
+            let key =
+                reqwest::header::HeaderName::try_from(name.as_str()).map_err(|e| e.to_string())?;
+            let value = source.resolve("header", name, value)?;
+            let mut header = reqwest::header::HeaderValue::try_from(value.as_ref())
+                .map_err(|_| format!("invalid MCP header value for {name:?}"))?;
+            header.set_sensitive(true);
+            headers.insert(key, header);
         }
         let builder = Client::builder()
             .pool_max_idle_per_host(0)

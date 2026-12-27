@@ -2,6 +2,7 @@
 mod catalog;
 pub use catalog::CatalogLease;
 pub(crate) mod listen;
+use crate::config::ValueSource;
 use crate::configured::{validate_tool_name, Catalog};
 use crate::connection::{
     initialize_request, initialized_notification, parse_initialize, response_result,
@@ -117,17 +118,19 @@ impl Session {
         }
         let end = Instant::now() + Duration::from_secs(timeout);
         let mut transport = match config {
-            McpServerConfig::Stdio(s) => Transport::Stdio(StdioTransport::start(
+            McpServerConfig::Stdio(s) => Transport::Stdio(StdioTransport::start_with_source(
                 &s.command,
                 &s.args,
                 &s.env,
                 s.cwd.as_deref(),
                 notifications.cloned(),
+                match access {
+                    SessionAccess::Managed(_) => ValueSource::ConfigFile,
+                    _ => ValueSource::Literal,
+                },
             )?),
             McpServerConfig::Http(s) => Transport::Http(match access {
-                SessionAccess::Managed(_) => {
-                    HttpTransport::with_user_agent(s, &identity.user_agent())?
-                }
+                SessionAccess::Managed(_) => HttpTransport::from_config(s, &identity.user_agent())?,
                 _ => HttpTransport::configured(s, &identity.user_agent())?,
             }),
         };

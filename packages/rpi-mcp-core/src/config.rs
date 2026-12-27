@@ -2,7 +2,63 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+/// Only managed mcp.json connections may read the process environment.
+/// In-memory configurations can originate with an external client (e.g. ACP).
+#[derive(Clone, Copy)]
+pub(crate) enum ValueSource {
+    Literal,
+    ConfigFile,
+}
+
+impl ValueSource {
+    pub(crate) fn resolve<'a>(
+        self,
+        field: &str,
+        key: &str,
+        value: &'a str,
+    ) -> Result<Cow<'a, str>, String> {
+        if matches!(self, Self::Literal) || !value.contains('$') {
+            return Ok(Cow::Borrowed(value));
+        }
+        let mut result = String::with_capacity(value.len());
+        let mut rest = value;
+        let mut expanded = false;
+        while let Some((prefix, tail)) = rest.split_once('$') {
+            result.push_str(prefix);
+            let braced = tail.starts_with('{');
+            let candidate = tail.strip_prefix('{').unwrap_or(tail);
+            let len = candidate
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            let (name, suffix) = candidate.split_at(len);
+            if name.is_empty()
+                || name.as_bytes()[0].is_ascii_digit()
+                || (braced && !suffix.starts_with('}'))
+            {
+                result.push('$');
+                rest = tail;
+                continue;
+            }
+            let replacement = std::env::var(name).map_err(|_| {
+                format!(
+                    "MCP {field} {key:?} requires environment variable {name} (unset or not UTF-8)"
+                )
+            })?;
+            result.push_str(&replacement);
+            expanded = true;
+            rest = if braced { &suffix[1..] } else { suffix };
+        }
+        if !expanded {
+            return Ok(Cow::Borrowed(value));
+        }
+        result.push_str(rest);
+        Ok(Cow::Owned(result))
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
 pub struct McpConfig {

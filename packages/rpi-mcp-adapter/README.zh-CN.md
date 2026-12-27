@@ -11,6 +11,8 @@
 
 在授权使用项目资源的工作区内创建 `.rpi/mcp.json`。也可用 `RPI_MCP_CONFIG` 指定文件，或在请求里传更优先的 `configPath`。
 
+可信配置文件中的 HTTP `headers` 和 stdio `env` 支持 `$NAME` 或 `${NAME}`，例如 `"Authorization": "Bearer ${DOCS_TOKEN}"`。扩展在建立连接时读取变量，变量未设置会在本地报错。只需查看名称时可调用 `mcp_list` 并传 `{"probe":false}`。
+
 ```json
 {"mcpServers":{"local":{"command":"node","args":["server.js"]},"remote":{"url":"http://localhost:8931/mcp"}}}
 ```

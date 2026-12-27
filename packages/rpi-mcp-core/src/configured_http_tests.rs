@@ -1159,3 +1159,114 @@ fn modern_http_rejects_filtered_calls_and_reserved_header_overrides_locally() {
     assert!(rt.call_http(&target, "bad", json!({}), &control).is_err());
     assert_eq!(fixture.count("tools/call"), 0);
 }
+
+#[test]
+fn file_credentials_are_resolved_only_when_connecting() {
+    // Keep the test process's environment immutable, including during parallel tests.
+    const TEST: &str = "configured_http_tests::file_credentials_are_resolved_only_when_connecting";
+    if std::env::var_os("RPI_MCP_ENV_TEST_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env("RPI_MCP_ENV_TEST_CHILD", "1")
+            .env("RPI_MCP_TOKEN", "canary-$RPI_MCP_UNSET")
+            .env("RPI_MCP_INVALID", "canary\ninvalid")
+            .env_remove("RPI_MCP_UNSET")
+            .env("NO_PROXY", "127.0.0.1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let fixture = Fixture::new(Mode::Json);
+    let dir = std::env::temp_dir().join(format!("mcp-env-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("mcp.json");
+    let script = r#"
+import json, os, sys
+open('started', 'w').close()
+expected = sys.argv[1] if len(sys.argv) > 1 else 'prefix-' + os.environ['RPI_MCP_TOKEN'] + '-end'
+if os.environ['CHILD_TOKEN'] != expected:
+    print(os.environ['CHILD_TOKEN'], file=sys.stderr)
+    sys.exit(1)
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    result = {'tools': []}
+    if req['method'] == 'initialize':
+        result = {'protocolVersion':'2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'child','version':'1'}}
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}), flush=True)
+"#;
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let document = json!({"mcpServers":{
+        "http":{"url":format!("{}&literal=$RPI_MCP_UNSET", fixture.url), "headers":{
+            "Authorization":"Bearer ${RPI_MCP_TOKEN}", "X-Mixed":"$RPI_MCP_TOKEN/${RPI_MCP_TOKEN}", "X-Static":"!echo literal"}},
+        "missing":{"url":fixture.url,"headers":{"Authorization":"private-$RPI_MCP_TOKEN-${RPI_MCP_UNSET}"}},
+        "invalid":{"url":fixture.url,"headers":{"X-Test":"$RPI_MCP_INVALID"}},
+        "stdio":{"command":python,"args":["-c",script],"env":{"CHILD_TOKEN":"prefix-$RPI_MCP_TOKEN-end"}},
+        "stderr":{"command":python,"args":["-c",script],"env":{"CHILD_TOKEN":"$RPI_MCP_TOKEN"}},
+        "missing_stdio":{"command":python,"args":["-c",script],"env":{"CHILD_TOKEN":"private-$RPI_MCP_UNSET"}}
+    }}).to_string();
+    let config = McpConfig::parse(&document).unwrap();
+    assert!(!format!("{config:?}").contains("canary"));
+    std::fs::write(&path, &document).unwrap();
+    let mut ctx = context();
+    ctx.cwd = dir.clone();
+    let runtime = McpRuntime::new();
+    let control = Control::default();
+    let listed = runtime
+        .list(&ctx, &json!({"configPath":path,"probe":false}), &control)
+        .unwrap();
+    assert_eq!(listed["servers"].as_array().unwrap().len(), 6);
+    let connect =
+        |name: &str| runtime.list(&ctx, &json!({"configPath":path,"server":name}), &control);
+    for (server, key) in [
+        ("missing", "Authorization"),
+        ("missing_stdio", "CHILD_TOKEN"),
+    ] {
+        let error = connect(server).unwrap_err();
+        assert!(error.contains(key) && error.contains("RPI_MCP_UNSET"));
+        assert!(!error.contains("private") && !error.contains("canary"));
+    }
+    let error = connect("invalid").unwrap_err();
+    assert!(error.contains("X-Test") && !error.contains("canary"));
+    assert!(fixture.records().is_empty());
+    assert!(!dir.join("started").exists());
+
+    let error = connect("stderr").unwrap_err();
+    assert!(!error.contains("canary") && !error.contains("MCP server stderr"));
+    connect("stdio").unwrap();
+    assert!(dir.join("started").exists());
+    // External in-memory targets have literal values, even for an unset reference.
+    let literal = serde_json::from_value(json!({
+        "command":python,"args":["-c",script,"$RPI_MCP_UNSET"],"env":{"CHILD_TOKEN":"$RPI_MCP_UNSET"}
+    })).unwrap();
+    let target = ConfiguredStdio::new(&ctx, "external", literal).unwrap();
+    runtime.discover_stdio(&target, limits(), &control).unwrap();
+    connect("http").unwrap();
+    runtime.shutdown_connections();
+    connect("http").unwrap();
+    assert_eq!(fixture.count("initialize"), 2);
+    for request in fixture.records() {
+        assert!(request.path.contains("literal=$RPI_MCP_UNSET"));
+        assert!(request.headers["authorization"] == "Bearer canary-$RPI_MCP_UNSET");
+        assert!(request.headers["x-mixed"] == "canary-$RPI_MCP_UNSET/canary-$RPI_MCP_UNSET");
+        assert_eq!(request.headers["x-static"], "!echo literal");
+    }
+    runtime.shutdown_connections();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn in_memory_http_headers_cannot_read_host_variables() {
+    let fixture = Fixture::new(Mode::Json);
+    let config =
+        serde_json::from_value(json!({"url":fixture.url,"headers":{"X-Test":"${PATH}"}})).unwrap();
+    let target = ConfiguredHttp::new(&context(), "external", config).unwrap();
+    McpRuntime::new()
+        .discover_http(&target, limits(), &Control::default())
+        .unwrap();
+    assert!(fixture
+        .records()
+        .iter()
+        .all(|request| request.headers["x-test"] == "${PATH}"));
+}

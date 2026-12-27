@@ -4,6 +4,23 @@
 
 面向 Rust 嵌入方的 MCP 客户端。一个 `McpRuntime` 实例拥有连接、请求关联、取消、资源订阅和更新队列。不同实例各自拥有状态，需要共用连接时显式传递 `Arc<McpRuntime>`。
 
+## `mcp.json` 中的环境变量
+
+HTTP `headers` 和 stdio `env` 的值可在任意位置引用 `$NAME` 或 `${NAME}`，变量名符合 `[A-Za-z_][A-Za-z0-9_]*`。例如，在运行 MCP 客户端的进程环境中设置 `DOCS_TOKEN` 和 `LOCAL_TOKEN`。
+
+```json
+{
+  "mcpServers": {
+    "docs": {"url":"https://docs.example.org/mcp", "headers":{"Authorization":"Bearer ${DOCS_TOKEN}"}},
+    "local": {"command":"my-mcp-server", "env":{"API_KEY":"$LOCAL_TOKEN"}}
+  }
+}
+```
+
+运行时在每次建立连接时展开一次变量，包括探测和重连。已有连接继续使用原凭据。变量未设置或值不是有效 UTF-8 时，客户端会在发送请求或启动子进程前报错，仅指出变量名和对应的键。允许空值。解析文件或仅列出服务名（`mcp_list` 传入 `{"probe":false}`）无需凭据。URL、命令、参数和键名保持原样，不支持执行 `!command`。
+
+仅选择可信配置文件和服务。文件可将环境变量值转发给远端或子进程。适配器仅在宿主授权项目资源时自动发现项目配置，显式指定 `configPath` 的调用者须自行确认文件可信。内存目标和底层传输 API 按原样使用值。为避免泄露凭据，子进程的 `env` 使用变量展开时，传输错误会省略服务的标准错误输出。
+
 ## MCP 2026-07-28
 
 在单个服务配置中设置 `"protocolVersion":"2026-07-28"`，直连 URL 时每次请求都传该字段。内存目标可在发现前调用 `ConfiguredHttp::with_modern_protocol()` 或 `ConfiguredStdio::with_modern_protocol()`。切换协议后需要重新发现，省略配置时沿用旧版握手。

@@ -117,6 +117,12 @@ or full-fidelity resource representation.
 
 ## Configuration and discovery
 
+HTTP `headers` and stdio `env` in a trusted `mcp.json` support `$NAME` and
+`${NAME}`. For example, `"Authorization": "Bearer ${DOCS_TOKEN}"` reads the
+variable at connection time. An unset variable stops the connection locally.
+Use `mcp_list` with `{"probe":false}` to list names without opening connections.
+See [configuration syntax and trust](../rpi-mcp-core/README.md#environment-variables-in-mcpjson).
+
 ```json
 {"mcpServers":{"playwright":{"command":"node","args":["server.js","--extension"],"timeout":60},"remote":{"url":"http://localhost:8931/mcp","headers":{}}}}
 ```

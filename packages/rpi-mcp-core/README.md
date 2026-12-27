@@ -59,6 +59,36 @@ owner cleans up its process trees, pipe workers and notification dispatchers.
 Closing one instance does not shut down another. Tool calls are never replayed
 automatically after a connection failure.
 
+## Environment variables in `mcp.json`
+
+Use `$NAME` or `${NAME}` anywhere in HTTP `headers` and stdio `env` values.
+Names use `[A-Za-z_][A-Za-z0-9_]*`. For example, set `DOCS_TOKEN` and
+`LOCAL_TOKEN` in the environment of the process running the MCP client.
+
+```json
+{
+  "mcpServers": {
+    "docs": {"url":"https://docs.example.org/mcp", "headers":{"Authorization":"Bearer ${DOCS_TOKEN}"}},
+    "local": {"command":"my-mcp-server", "env":{"API_KEY":"$LOCAL_TOKEN"}}
+  }
+}
+```
+
+The runtime expands each value once when opening a connection, including a
+probe or reconnect. Existing connections retain their credentials. Missing or
+non-UTF-8 variables fail locally before any request or process launch. The
+error names the variable and the affected key. An empty variable is valid.
+Parsing and listing configured names (`mcp_list` with `{"probe":false}`) need
+no credentials. URLs, commands, arguments and keys stay literal. `!command`
+execution is unsupported.
+
+Only select trusted config files and servers. A file can forward environment
+values to its endpoints and children. The adapter discovers project files only
+when the host allows project resources. Callers supplying an explicit
+`configPath` are responsible for trusting that file. In-memory targets and raw
+transport helpers treat values literally. For children with expanded `env`
+values, transport errors omit server stderr to avoid exposing credentials.
+
 ## In-memory stdio targets
 
 Embedders can supply validated configuration without reading or writing an MCP
@@ -137,8 +167,8 @@ An MCP result with `isError` remains a result, not transport recovery.
 
 URLs must be absolute HTTP(S) with a host, no userinfo (including empty userinfo),
 fragment, surrounding whitespace or control characters. Query strings are
-opaque and potentially secret. Static `Authorization` and custom headers are
-supported; names are ASCII HTTP tokens, normalized to lowercase, and duplicates
+opaque and potentially secret. In-memory `Authorization` and custom header
+values are literal. Names are ASCII HTTP tokens, normalized to lowercase, and duplicates
 are rejected case-insensitively before normalization. Empty values are valid;
 control characters are not. Reserved transport/framing and hop-by-hop headers
 are forbidden: `Host`, `Accept`, `Content-Type`, `Content-Length`,

@@ -1,4 +1,5 @@
 //! Bounded, cancellable stdio transport. All pipe operations run on owned workers.
+use crate::config::ValueSource;
 use crate::control::{Control, Deadline, MAX_MESSAGE};
 use crate::jsonrpc::{Notification, Request, Response};
 use crate::process::ProcessTree;
@@ -80,8 +81,25 @@ impl StdioTransport {
         cwd: Option<&str>,
         notifications: Option<SyncSender<Value>>,
     ) -> Result<Self, String> {
+        Self::start_with_source(command, args, env, cwd, notifications, ValueSource::Literal)
+    }
+
+    pub(crate) fn start_with_source(
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        cwd: Option<&str>,
+        notifications: Option<SyncSender<Value>>,
+        source: ValueSource,
+    ) -> Result<Self, String> {
         let mut builder = Command::new(command);
-        builder.args(args).envs(env);
+        builder.args(args);
+        let mut expanded = false;
+        for (key, value) in env {
+            let value = source.resolve("env", key, value)?;
+            expanded |= matches!(value, std::borrow::Cow::Owned(_));
+            builder.env(key, value.as_ref());
+        }
         if let Some(cwd) = cwd {
             builder.current_dir(cwd);
         }
@@ -219,6 +237,10 @@ impl StdioTransport {
             while let Ok(count) = stderr_pipe.read(&mut buffer) {
                 if count == 0 {
                     break;
+                }
+                // A failed child may echo its credentials. Drain without retaining them.
+                if expanded {
+                    continue;
                 }
                 if let Ok(mut bytes) = tail.lock() {
                     bytes.extend_from_slice(&buffer[..count]);
