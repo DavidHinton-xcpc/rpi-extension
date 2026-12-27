@@ -53,12 +53,19 @@ impl Observer {
             }
         }
     }
+    // A missing/invalid start envelope must not carry consent into a later
+    // session. Live counters may still run, but exports require a valid start.
+    fn reset_collection(&mut self) {
+        self.config = Config::default();
+        self.pending = None;
+        self.system = Prompt::default();
+    }
     fn observe(&mut self, tag: Tag, event: &Value, now: Instant) -> Option<Value> {
         match tag {
             Tag::SessionStart | Tag::SessionBeforeSwitch | Tag::SessionShutdown => {
                 self.bind(None);
                 self.live = Live::default();
-                self.pending = None;
+                self.reset_collection();
             }
             Tag::AgentStart => {
                 self.live.rounds += 1;
@@ -67,6 +74,10 @@ impl Observer {
             Tag::ToolExecutionStart => self.live.tools += 1,
             Tag::BeforeAgentStart => {
                 self.bind(identifier(&event["sessionId"]));
+                if self.session.is_none() {
+                    self.reset_collection();
+                    return None;
+                }
                 if let Some(root) = &self.root {
                     self.config = Config::load(root);
                 }
@@ -82,7 +93,15 @@ impl Observer {
             }
             Tag::BeforeProviderRequest => {
                 if let Some(id) = event.get("sessionId") {
-                    self.bind(identifier(id));
+                    let next = identifier(id);
+                    if self.session != next {
+                        self.bind(next);
+                        // Some hosts send only the provider envelope. Re-check the
+                        // preferences for this binding before accepting any data.
+                        if let Some(root) = &self.root {
+                            self.config = Config::load(root);
+                        }
+                    }
                 }
                 self.live.begin(now);
                 self.pending = None;
@@ -107,7 +126,11 @@ impl Observer {
                 self.live.delta(event, now);
             }
             Tag::MessageEnd | Tag::AfterProviderResponse => {
-                if event["role"] != "assistant"
+                if event
+                    .get("role")
+                    .or_else(|| event.get("kind"))
+                    .and_then(Value::as_str)
+                    != Some("assistant")
                     || event
                         .get("sessionId")
                         .is_some_and(|id| identifier(id) != self.session)
@@ -191,7 +214,7 @@ rpi_plugin_sdk::event_handler! {
             Some(raw) => match (raw.len() <= MAX_EVENT_BYTES).then(|| serde_json::from_str(&raw).ok()).flatten() {
                 Some(value) => value,
                 None => {
-                    if tag == Tag::BeforeAgentStart { observer.bind(None); }
+                    if tag == Tag::BeforeAgentStart { observer.bind(None); observer.reset_collection(); }
                     if tag != Tag::MessageUpdate { observer.pending = None; }
                     return 0;
                 }
@@ -253,6 +276,37 @@ rpi_plugin_sdk::export_shared_plugin!(|api| {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn rebinding_observes_opt_out_and_legacy_message_end_is_counted_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = context::snapshot::directory(tmp.path(), true).unwrap();
+        let config = dir.join("collection.json");
+        let now = Instant::now();
+        let mut c = Observer {
+            root: Some(tmp.path().to_owned()),
+            ..Default::default()
+        };
+        std::fs::write(&config, br#"{"history":true,"context":true}"#).unwrap();
+        c.observe(Tag::BeforeAgentStart, &json!({"sessionId":"a"}), now);
+        let legacy = json!({"kind":"assistant","usage":{"output":2}});
+        c.observe(
+            Tag::BeforeProviderRequest,
+            &json!({"sessionId":"a","messages":[]}),
+            now,
+        );
+        assert!(c.observe(Tag::MessageEnd, &legacy, now).is_some());
+        assert!(c.observe(Tag::MessageEnd, &legacy, now).is_none());
+        std::fs::write(&config, br#"{"history":false,"context":false}"#).unwrap();
+        c.observe(Tag::BeforeAgentStart, &Value::Null, now);
+        assert!(!c.config.history && !c.config.context);
+        c.observe(
+            Tag::BeforeProviderRequest,
+            &json!({"sessionId":"b","messages":[]}),
+            now,
+        );
+        assert!(c.observe(Tag::MessageEnd, &legacy, now).is_none());
+    }
 
     #[test]
     fn only_summary_survives_and_terminals_do_not_double_count() {
