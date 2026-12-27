@@ -47,6 +47,23 @@ export function latestMessageStats(
 }
 
 /**
+ * Reported output tokens of one assistant message, or null when the message
+ * carries no usable usage. The footer timing readout divides this by the
+ * streamed time to get tokens per second.
+ */
+export function messageOutputTokens(message: unknown): number | null {
+  if (!message || typeof message !== "object") return null;
+  if (roleOf(message) !== "assistant") return null;
+  const usage = (message as Record<string, unknown>).usage;
+  const output = usageNumber(usage, [
+    "output",
+    "outputTokens",
+    "completionTokens",
+  ]);
+  return output > 0 ? output : null;
+}
+
+/**
  * Hosts without a native context estimate still expose per-message usage, so
  * the footer reads the last assistant message instead of showing "—".
  * `totalTokens` is the context size the provider actually served

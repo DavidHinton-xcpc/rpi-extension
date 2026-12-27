@@ -12,6 +12,8 @@ export const FOOTER_METRICS = [
   "total",
   "tools",
   "runs",
+  "ttft",
+  "tbt",
 ] as const;
 export type FooterMetric = (typeof FOOTER_METRICS)[number];
 
@@ -25,6 +27,8 @@ export const FOOTER_METRIC_LABELS: Record<FooterMetric, FooterMetricLabels> = {
   total: { label: "totalTokens", shortLabel: "footerTotal" },
   tools: { label: "footerLoadedToolCalls", shortLabel: "toolCalls" },
   runs: { label: "footerRunCount", shortLabel: "footerRuns" },
+  ttft: { label: "footerTimeToFirstToken", shortLabel: "footerTTFT" },
+  tbt: { label: "footerTokensPerSecond", shortLabel: "footerTBT" },
 };
 
 export type FooterMetricPreference = FooterMetric[];
@@ -33,7 +37,9 @@ const STORAGE_KEY = "rpi-web-footer-metrics";
 // Cache hit and context are cheap reads the page already has. Session work is
 // the readout the footer shipped with and users read as "how long did this
 // session take": keep it in the default row, but let a stored preference hide
-// it or any other readout.
+// it or any other readout. The timing readouts stay opt-in: they are only
+// meaningful once a model has streamed in this page, so they would otherwise
+// show a dash in every fresh session.
 export const DEFAULT_FOOTER_METRICS = ["cache", "context", "work"] as const;
 export const FOOTER_METRICS_STORAGE_KEY = STORAGE_KEY;
 
