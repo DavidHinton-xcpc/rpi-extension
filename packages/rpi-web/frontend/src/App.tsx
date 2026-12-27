@@ -1179,34 +1179,7 @@ export default function App() {
     const measure = () => {
       const root = document.querySelector<HTMLElement>(".workspace");
       if (!root) return;
-      const composer = root.querySelector<HTMLElement>(".composer");
-      const toolbar = root.querySelector<HTMLElement>(".toolbar");
       const viewport = window.visualViewport;
-      const composerTop = composer?.getBoundingClientRect().top;
-      const toolbarBottom = toolbar?.getBoundingClientRect().bottom ?? 0;
-      const visibleTop = Math.max(toolbarBottom, viewport?.offsetTop ?? 0);
-      const visibleBottom = viewport?.height
-        ? Math.min(window.innerHeight, viewport.offsetTop + viewport.height)
-        : window.innerHeight;
-      const paletteBottom = Math.min(
-        visibleBottom,
-        composerTop ?? visibleBottom,
-      );
-      const available = Math.floor(paletteBottom - visibleTop - 8);
-      // Bound the palette by real DOM geometry instead of a percentage of the
-      // visible height. On a keyboard-sized phone that percentage can still be
-      // taller than the strip above the composer, so the palette grew upward
-      // behind the toolbar and its first row was clipped.
-      root.style.setProperty(
-        "--slash-keyboard-max-height",
-        `${Math.max(96, Math.min(340, available))}px`,
-      );
-      // The palette must also scroll from its top edge: `flex-end` would keep
-      // the bottom rows in view and hide the first command behind the toolbar.
-      root.style.setProperty(
-        "--slash-keyboard-align",
-        paletteBottom < visibleBottom ? "flex-start" : "flex-end",
-      );
       // Phones: size the shell from the visible area so the composer's bottom
       // edge lands on the soft keyboard instead of behind it. `100dvh` follows
       // the layout viewport, which Chromium keeps at the full screen while the
@@ -1224,10 +1197,43 @@ export default function App() {
           viewport.offsetTop < 1 &&
           visible > 0 &&
           visible < Math.round(window.innerHeight);
-        if (keyboardTookBottom)
+        if (keyboardTookBottom) {
           root.style.setProperty("--app-height", `${visible}px`);
-        else root.style.removeProperty("--app-height");
+          root.classList.add("workspace--soft-keyboard");
+        } else {
+          root.style.removeProperty("--app-height");
+          root.classList.remove("workspace--soft-keyboard");
+        }
       }
+      // Measure after the keyboard height and empty-state rules take effect.
+      const composer = root.querySelector<HTMLElement>(".composer");
+      const toolbar = root.querySelector<HTMLElement>(".toolbar");
+      const composerArea = root.querySelector<HTMLElement>(".composer-area");
+      const composerTop = Math.min(
+        composer?.getBoundingClientRect().top ?? Infinity,
+        composerArea?.getBoundingClientRect().top ?? Infinity,
+      );
+      const toolbarBottom = toolbar?.getBoundingClientRect().bottom ?? 0;
+      const visibleTop = Math.max(toolbarBottom, viewport?.offsetTop ?? 0);
+      const visibleBottom = viewport?.height
+        ? Math.min(window.innerHeight, viewport.offsetTop + viewport.height)
+        : window.innerHeight;
+      const paletteBottom = Math.min(visibleBottom, composerTop);
+      const available = Math.floor(paletteBottom - visibleTop - 8);
+      // Bound the palette by real DOM geometry instead of a percentage of the
+      // visible height. On a keyboard-sized phone that percentage can still be
+      // taller than the strip above the composer, so the palette grew upward
+      // behind the toolbar and its first row was clipped.
+      root.style.setProperty(
+        "--slash-keyboard-max-height",
+        `${Math.max(96, Math.min(340, available))}px`,
+      );
+      // The palette must also scroll from its top edge: `flex-end` would keep
+      // the bottom rows in view and hide the first command behind the toolbar.
+      root.style.setProperty(
+        "--slash-keyboard-align",
+        paletteBottom < visibleBottom ? "flex-start" : "flex-end",
+      );
     };
     const schedule = () => requestAnimationFrame(measure);
     measure();

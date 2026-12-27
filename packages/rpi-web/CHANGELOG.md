@@ -63,6 +63,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Hide the empty-session welcome text while the phone keyboard is open and keep slash commands above the composer.
+
 ## [0.2.14](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.7...rpi-web-v0.2.14) - 2026-12-26
 
 ### Added

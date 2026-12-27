@@ -1805,6 +1805,15 @@
     flex: 0 1 auto;
     min-height: 0;
   }
+  /* Keep the menu anchored to the composer, with the rest of the visible
+     height available above it while the keyboard is open. */
+  .workspace.workspace--soft-keyboard .empty-conversation .transcript-frame {
+    flex: 1 1 0;
+  }
+  .workspace.workspace--soft-keyboard .empty-conversation .composer-area {
+    /* The attachment strip can shrink and scroll above a long draft. */
+    flex: 0 1 auto;
+  }
   .workspace .empty-conversation .composer-area {
     flex: 1 1 auto;
     display: flex;
@@ -1820,6 +1829,15 @@
      Hiding the welcome block instead would silently remove the empty state. */
   .workspace .empty-conversation .composer-area {
     background: var(--bg);
+  }
+  /* While the soft keyboard has taken the bottom of a phone screen, the user
+     is typing in the composer and no longer needs the empty-state guidance.
+     Hide the whole welcome block (project name, heading, description and
+     suggestion buttons) so it cannot collide with the raised composer box;
+     the background stays plain and the composer stays fully usable. The copy
+     returns as soon as the keyboard closes. */
+  .workspace.workspace--soft-keyboard .empty-conversation .welcome {
+    display: none;
   }
   .workspace .empty-conversation .composer {
     background: var(--surface);

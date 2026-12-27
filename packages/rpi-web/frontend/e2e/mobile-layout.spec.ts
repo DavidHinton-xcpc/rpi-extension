@@ -418,3 +418,52 @@ test("the slash palette starts at its first command on a keyboard-sized screen",
     await context.close();
   }
 });
+
+test("a soft keyboard hides the empty-state welcome copy", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    ...devices["Pixel 5"],
+    viewport: { width: 390, height: 844 },
+  });
+  const page = await context.newPage();
+  try {
+    await mockHost(page, []);
+    await page.goto(`/?session=${sessionId}`);
+
+    const welcome = page.locator(".welcome");
+    const suggestions = page.locator(".welcome .suggestions");
+    await expect(welcome).toBeVisible();
+    await expect(suggestions).toBeVisible();
+    await expect(page.locator(".welcome-symbol")).toBeVisible();
+
+    // The keyboard covers the bottom of the layout viewport and shrinks the
+    // visual viewport; the composer rises into the welcome block's space.
+    await shrinkViewport(page);
+
+    await expect(welcome).toBeHidden();
+    await expect(suggestions).toBeHidden();
+    await expect(page.locator(".welcome-symbol")).toBeHidden();
+    await expect(page.locator(".composer textarea")).toBeVisible();
+    await expect(page.locator(".workspace")).toHaveClass(
+      /workspace--soft-keyboard/,
+    );
+
+    // Closing the keyboard restores the empty-state guidance.
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Object.defineProperty(viewport, "height", {
+        configurable: true,
+        get: () => window.innerHeight,
+      });
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await expect(welcome).toBeVisible();
+    await expect(suggestions).toBeVisible();
+    await expect(page.locator(".workspace")).not.toHaveClass(
+      /workspace--soft-keyboard/,
+    );
+  } finally {
+    await context.close();
+  }
+});
