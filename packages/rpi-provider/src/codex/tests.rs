@@ -293,16 +293,42 @@ async fn complete_never_sends_a_rejected_input() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn catalog_declares_the_default_models_in_pi_order() {
+fn catalog_registers_all_pi_codex_models_with_the_existing_default() {
     let models = models();
     let ids: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
-    assert_eq!(ids, ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-5.6-luna"]);
+    assert_eq!(
+        ids,
+        [
+            "gpt-6.1-sol",
+            "gpt-6.1-terra",
+            "gpt-5.6-luna",
+            "gpt-5.6-sol",
+            "gpt-5.6-terra",
+            "gpt-6-astra",
+            "gpt-6-luna",
+            "gpt-6-sol",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
+            "gpt-6.3-astra",
+        ]
+    );
     for model in &models {
         assert_eq!(model.provider, "openai-codex");
         assert_eq!(model.base_url, catalog::BASE_URL);
         assert!(model.reasoning);
+        assert_eq!(model.api, rpi_ai::Api::OpenaiCodexResponses);
+        assert_eq!(
+            model.input,
+            [rpi_ai::InputModality::Text, rpi_ai::InputModality::Image]
+        );
+        assert!(model.cost_configured);
         assert!(model.has_pricing());
-        assert!(model.context_window >= 272_000);
+        let window = match model.id.as_str() {
+            "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6.2-sol" => 500_000,
+            _ => 272_000,
+        };
+        assert_eq!(model.context_window, window);
+        assert_eq!(model.max_tokens, 128_000);
     }
     // gpt-6.1-sol disables thinking at `off` (explicit null); terra maps it to "none".
     let sol = models
@@ -321,6 +347,30 @@ fn catalog_declares_the_default_models_in_pi_order() {
         .thinking_level_map
         .as_ref()
         .is_some_and(|map| map.get(&ThinkingLevel::Off) == Some(&Some("none".into()))));
+}
+
+#[test]
+fn astra_63_preserves_upstream_pricing_and_effort_levels() {
+    let astra = models()
+        .into_iter()
+        .find(|m| m.id == "gpt-6.3-astra")
+        .unwrap();
+    assert_eq!(astra.name, "GPT-6.3 Astra");
+    assert_eq!(
+        serde_json::to_value(&astra.cost).unwrap(),
+        json!({
+            "input": 8.0, "output": 40.0, "cacheRead": 0.4, "cacheWrite": 10.0,
+            "tiers": [{"inputTokensAbove": 272000, "input": 16.0, "output": 60.0,
+                       "cacheRead": 0.8, "cacheWrite": 20.0}]
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&astra.thinking_level_map).unwrap(),
+        json!({
+            "off": null, "minimal": "low", "low": "low", "medium": "medium",
+            "high": "high", "xhigh": "xhigh", "max": "max"
+        })
+    );
 }
 
 #[test]

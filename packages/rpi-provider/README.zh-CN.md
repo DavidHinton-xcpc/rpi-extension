@@ -19,7 +19,7 @@
 | `llama-cpp` | `local` | 可匿名，可选 `LLAMA_CPP_API_KEY` |
 | `proxy` | `default` | 可匿名，可选 `PROXY_API_KEY` |
 | `antigravity` | `antigravity-gemini-3.8-flash` 等 6 个目录模型 | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
-| `openai-codex` | `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-5.6-luna` | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
+| `openai-codex` | 11 个模型，包括 `gpt-6.3-astra` | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 
 包名 `rpi-provider` 与 provider ID 不同。一次安装注册十份目录，认证仍按 provider ID
 隔离，不能借用 `OPENAI_API_KEY` 或其他供应商的 key。已有 models.json、auth.json 的
@@ -186,7 +186,8 @@ Cloud Code 项目，发往 Google 的只有 token。流式请求直接使用绑�
 请求头携带 `Authorization: Bearer <access token>`、`ChatGPT-Account-Id: <account id>` 与
 `OpenAI-Beta: responses=experimental`。模型上的 `baseUrl` 登记为 `https://chatgpt.com/backend-api`；
 若被覆盖，支持 backend 根地址、以 `/codex` 或 `/codex/responses` 结尾的地址及尾斜线。
-目录有意只包含上游 7 个 Codex 模型中的这 3 个；其余模型可通过 `models.json` 添加。
+[内置目录](src/codex/catalog.json) 包含 `@earendil-works/pi-ai` 1.12.0 的全部 11 个 Codex 聊天模型，
+仍以 `gpt-6.1-sol` 为首。实际可用性取决于 ChatGPT 订阅方案和分批开放进度。
 当前 Codex 目录未移植上游的 `compat` / `inputLimits` 元数据，不能据此宣称支持这些额外限制。
 Pi 的 WebSocket 传输与 zstd 压缩未移植，SSE 路径
 使用相同线上协议。

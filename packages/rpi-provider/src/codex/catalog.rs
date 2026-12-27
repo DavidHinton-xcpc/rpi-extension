@@ -1,4 +1,5 @@
-//! The pinned OpenAI Codex catalog: the default ChatGPT Plus / Team models, in Pi's order.
+//! Pinned from @earendil-works/pi-ai 1.12.0, dist/providers/data/openai-codex.json.
+//! Keep existing entries first so catalog updates preserve the default model.
 use rpi_ai::{types::ThinkingLevel, Api, InputModality, Model, ModelCost, ThinkingLevelMap};
 use serde::Deserialize;
 use serde_json::Value;
@@ -30,7 +31,7 @@ fn data() -> &'static Data {
     DATA.get_or_init(|| serde_json::from_str(include_str!("catalog.json")).expect("pinned catalog"))
 }
 
-/// Registration catalog: the default entries as host models, in Pi's order.
+/// Convert the pinned chat entries to host models.
 pub(crate) fn models(provider: &str) -> Vec<Model> {
     data()
         .models

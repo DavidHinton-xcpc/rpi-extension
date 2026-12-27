@@ -256,12 +256,7 @@ async fn catalog_and_registrations_load_beside_the_other_providers() {
         "OAuth only: no API-key variable"
     );
     assert!(manifest.requires_auth);
-    let ids: Vec<_> = manifest
-        .models
-        .iter()
-        .map(|model| model.id.as_str())
-        .collect();
-    assert_eq!(ids, ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-5.6-luna"]);
+    assert_eq!(manifest.models, models());
     assert!(manifest
         .models
         .iter()
@@ -273,7 +268,7 @@ async fn catalog_and_registrations_load_beside_the_other_providers() {
         .any(|provider| provider.provider_id == PROVIDER_ID && provider.stream_fn.is_some()));
     let oauth = rpi_extensions::list_oauth_providers(snapshot);
     assert!(oauth.iter().any(|provider| provider.id == PROVIDER_ID));
-    assert_eq!(codex(&providers).models().len(), 3);
+    assert_eq!(codex(&providers).models(), manifest.models);
 }
 
 #[tokio::test]
@@ -332,7 +327,7 @@ async fn streams_text_thinking_and_tool_calls_over_responses_sse() {
         assert_eq!(seen.account, "acct-stream");
         assert_eq!(seen.openai_beta, "responses=experimental");
         // Pi's wire shape: Responses streaming with store false.
-        assert_eq!(seen.body["model"], "gpt-6.1-sol");
+        assert_eq!(seen.body["model"], "gpt-6.3-astra");
         assert_eq!(seen.body["store"], false);
         assert_eq!(seen.body["stream"], true);
         assert_eq!(seen.body["instructions"], "You are a helpful assistant.");
@@ -363,12 +358,16 @@ async fn streams_text_thinking_and_tool_calls_over_responses_sse() {
         finish_chunks(&mut socket).await;
     });
 
-    let mut stream = codex(&providers)
-        .stream_simple(
-            &model(&base),
-            &context(),
-            &options(&access_jwt("acct-stream")),
-        )
+    let provider = codex(&providers);
+    let mut astra = provider
+        .models()
+        .iter()
+        .find(|m| m.id == "gpt-6.3-astra")
+        .unwrap()
+        .clone();
+    astra.base_url = base;
+    let mut stream = provider
+        .stream_simple(&astra, &context(), &options(&access_jwt("acct-stream")))
         .await;
     let mut release = Some(release_tx);
     let (events, terminals) = drain(&mut stream, |event| {

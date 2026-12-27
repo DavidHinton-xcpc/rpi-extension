@@ -17,7 +17,7 @@ their own provider IDs in `models.json` and `auth.json`.
 | `llama-cpp` | `local` | Anonymous or `LLAMA_CPP_API_KEY` |
 | `proxy` | `default` | Anonymous or `PROXY_API_KEY` |
 | `antigravity` | Six models, including `antigravity-gemini-3.8-flash` | OAuth only |
-| `openai-codex` | `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-5.6-luna` | OAuth only |
+| `openai-codex` | 11 models, including `gpt-6.3-astra` | OAuth only |
 
 Use `/providers` in an interactive rpi session to see the IDs, maintainers,
 and inference protocols. It also lists `openai`, whose catalog and transport
@@ -195,6 +195,11 @@ The catalog and route are adapted from cortexkit/antigravity-auth.
 rpi auth login --provider openai-codex
 rpi auth refresh --provider openai-codex
 ```
+
+The bundled [Codex catalog](src/codex/catalog.json) includes all 11 chat models
+from `@earendil-works/pi-ai` 1.12.0, with `gpt-6.1-sol` still first. Access
+depends on your ChatGPT plan and rollout. The catalog omits upstream `compat`
+and `inputLimits` metadata.
 
 Codex uses a public OAuth client. In rpi Web on localhost, open the ChatGPT
 authorization page and rpi receives the browser callback on port 1455. For a

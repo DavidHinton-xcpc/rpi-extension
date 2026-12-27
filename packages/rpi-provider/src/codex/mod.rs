@@ -47,7 +47,7 @@ struct State {
     sessions: transport::Sessions,
 }
 
-/// The default catalog models, in Pi's order.
+/// The bundled chat models in registration order.
 pub fn models() -> Vec<Model> {
     catalog::models(PROVIDER_ID)
 }
