@@ -418,11 +418,16 @@ test("each connection error is shown once across retries, recovery, and reload",
   failure = "Host startup failed";
   await retry.click();
   await expect(detail).toHaveText(failure);
+  // Dismissal keeps explicit retry available without requiring a page reload.
   await banner.getByRole("button", { name: "Dismiss" }).click();
-  await expect(detail).toHaveCount(0);
+  await expect(banner).toHaveCount(0);
+  failure = "Host startup failed again";
   await expect(retry).toBeVisible();
   await retry.click();
   await expect.poll(() => failedOpens).toBe(4);
+  await expect(detail).toHaveText(failure);
+  await retry.click();
+  await expect.poll(() => failedOpens).toBe(5);
   await expect(banner).toContainText("Connection failed");
   await expect(detail).toHaveCount(0);
 
@@ -434,12 +439,12 @@ test("each connection error is shown once across retries, recovery, and reload",
   retired = true;
   failure = missingProject;
   host.streamClosers[0]();
-  await expect.poll(() => failedOpens).toBe(5);
+  await expect.poll(() => failedOpens).toBe(6);
   await expect(banner).toContainText("Connection failed");
   await expect(detail).toHaveCount(0);
 
   await page.reload();
-  await expect.poll(() => failedOpens).toBe(6);
+  await expect.poll(() => failedOpens).toBe(7);
   await expect(banner).toContainText("Connection failed");
   await expect(detail).toHaveCount(0);
   await expect(retry).toBeVisible();

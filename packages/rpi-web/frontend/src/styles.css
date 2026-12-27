@@ -2515,9 +2515,10 @@ details[open] > summary:before {
   font-size: 11px;
   border-radius: 20px;
 }
-.error-banner {
+.error-banner,
+.notice-banner {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 8px 23px;
   background: var(--soft);
@@ -2526,11 +2527,44 @@ details[open] > summary:before {
   font-size: 12px;
   line-height: 1.6;
   flex-shrink: 0;
+  min-width: 0;
 }
-.error-banner > span {
-  flex: 1;
+.error-banner > svg,
+.notice-banner > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--danger);
 }
-.error-banner > .icon-button {
+/* Provider JSON and URLs have no break opportunities: clamp and wrap the text
+   inside a bounded flex child instead of pushing actions offscreen. */
+.error-banner > span,
+.error-banner .banner-text,
+.notice-banner > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.error-banner > .icon-button,
+.notice-banner > .icon-button {
+  align-self: center;
+  color: var(--danger);
+}
+.banner-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.banner-controls .banner-action {
+  margin-left: 0;
+}
+.error-banner .banner-controls > .icon-button {
   color: var(--danger);
 }
 .inspector {
@@ -3686,7 +3720,8 @@ details[open] > summary:before {
   .message-heading .icon-button {
     opacity: 1;
   }
-  .error-banner {
+  .error-banner,
+  .notice-banner {
     padding: 6px 14px;
   }
   .file-workspace {
@@ -4261,6 +4296,7 @@ details[open] > summary:before {
 .banner-action {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   margin-left: auto;
   padding: 4px 11px;
@@ -4270,6 +4306,8 @@ details[open] > summary:before {
   color: var(--text);
   font-size: 11.5px;
   font-weight: 590;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 @media (hover: hover) {
   .banner-action:hover:not(:disabled) {
