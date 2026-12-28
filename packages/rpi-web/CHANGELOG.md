@@ -1,16 +1,10 @@
+# Changelog
+
 ## 0.2.19-preview
 
 - Remove the redundant composer dock settings slot (slot 6); use the sidebar Extensions entry instead.
 - Replace footer text symbols with selected grayscale Lucide icons (cache hit Database, context Gauge, session work Timer kept; TTFT Hourglass avoids timer overlap).
-
-# Changelog
-
-## [Unreleased]
-
-### Changed
-
 - *(web)* extension backends mount through the generic `WebExtensionBackend` contract; `web-voice`'s STT/polish/config backend now lives in the extension-owned `web-voice-backend` crate instead of hardcoded `rpi-httpcore` routes ([#639](https://github.com/pi-rust/rpi-extension/issues/639))
-
 
 ## [0.2.18-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.17-preview...rpi-web-v0.2.18-preview) - 2026-12-28
 

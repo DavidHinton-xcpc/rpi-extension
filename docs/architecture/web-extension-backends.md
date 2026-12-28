@@ -74,7 +74,7 @@ manifest with a registered backend receives an Axum `any` route that:
 
 The shared `security::guard` middleware still runs in front of all `/api/`
 routes: Host/Origin checks, cookie session authentication and the `x-rpi-web: 1`
-mutation marker are requires before the backend sees a request.
+mutation marker are required before the backend sees a request.
 
 ## Compatibility
 

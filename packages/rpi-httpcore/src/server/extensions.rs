@@ -447,10 +447,18 @@ mod tests {
             "/api/v1/extensions\u{1b}",
             "/api/v1/extensions?x=1",
             "/api/v1/extensions#x",
-            "/api/v1/extensions/%2e%2e",
         ] {
             assert!(backend::route_for(prefix).is_none(), "{prefix:?}");
         }
+        // Percent-encoding is allowed inside a literal prefix: the shared guard
+        // decodes request paths, and real manifests may use it.
+        assert_eq!(
+            backend::route_for("/api/v1/extensions/foo%20bar"),
+            Some((
+                "/api/v1/extensions/foo%20bar/api".to_owned(),
+                "/api/v1/extensions/foo%20bar/api/{*path}".to_owned(),
+            ))
+        );
     }
 
     #[tokio::test]

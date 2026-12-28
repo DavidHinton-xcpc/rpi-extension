@@ -152,7 +152,7 @@ pub(super) fn route_for(api_prefix: &str) -> Option<(String, String)> {
         return None;
     }
     if prefix.chars().any(|c| {
-        c.is_control() || c.is_whitespace() || matches!(c, '{' | '}' | '*' | '\\' | '%' | '?' | '#')
+        c.is_control() || c.is_whitespace() || matches!(c, '{' | '}' | '*' | '\\' | '?' | '#')
     }) {
         return None;
     }
