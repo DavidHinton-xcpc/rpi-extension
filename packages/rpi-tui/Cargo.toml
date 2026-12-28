@@ -46,8 +46,8 @@ rpi-extcore = { path = "../rpi-extcore" }
 rpi-plugin-sdk.workspace = true
 # Use the same revision for terminal widgets and the durable wire types.
 # Only the native RPC host opens a journal or admits durable work.
-rpi-durable = { git = "https://github.com/bigfish1913/pi-rust.git", rev = "4cc622cac4957cb8e76c18cbc3452e0a83c61e3f" }
-rpi-tui = { git = "https://github.com/bigfish1913/pi-rust.git", rev = "4cc622cac4957cb8e76c18cbc3452e0a83c61e3f" }
+rpi-durable = { git = "https://github.com/bigfish1913/pi-rust.git", rev = "4056dc12219d1c6f1d818556395ab407725b3ca8" }
+rpi-tui = { git = "https://github.com/bigfish1913/pi-rust.git", rev = "4056dc12219d1c6f1d818556395ab407725b3ca8" }
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true

@@ -492,6 +492,20 @@ fn error_row(text: &str) -> Arc<Text> {
     Arc::new(Text::new(message, 1, 0))
 }
 
+/// Run-level elapsed label: `1h 2m`, `1m 15s`, `12s` or `840ms`.
+fn format_run_elapsed(elapsed: Duration) -> String {
+    let total = elapsed.as_secs();
+    if total >= 3600 {
+        format!("{}h {}m", total / 3600, (total % 3600) / 60)
+    } else if total >= 60 {
+        format!("{}m {}s", total / 60, total % 60)
+    } else if total >= 1 {
+        format!("{total}s")
+    } else {
+        format!("{}ms", elapsed.as_millis())
+    }
+}
+
 // Keep the provider diagnostic separate from assistant content. In particular,
 // aborting a streamed turn must not replace its partial reply or thinking.
 pub(crate) fn assistant_diagnostic(message: &Value) -> Option<&str> {
@@ -1307,6 +1321,30 @@ impl Screen {
     fn history_note(&self, text: &str) {
         self.rows.add_child(Self::note_text(text));
         self.rows.add_child(Arc::new(rpi_tui::Spacer::new(1)));
+    }
+
+    /// Collapsed one-line summary appended after a settled run that used tools.
+    /// Presentation only: never written into the session, so restored history
+    /// keeps its original rows.
+    pub fn run_summary(&self, elapsed: Duration, tools: usize) {
+        if tools == 0 {
+            return;
+        }
+        let c = theme().colors;
+        let label = if tools == 1 {
+            "tool call"
+        } else {
+            "tool calls"
+        };
+        let line = format!(
+            "  {} {} · {tools} {label}",
+            c.muted.fg("↻"),
+            c.muted
+                .fg(&format!("Worked for {}", format_run_elapsed(elapsed))),
+        );
+        self.rows.add_child(Arc::new(Text::new(line, 1, 0)));
+        self.rows.add_child(Arc::new(rpi_tui::Spacer::new(1)));
+        self.terminal.request_render(false);
     }
 
     fn note_text(text: &str) -> Arc<Text> {
@@ -2890,6 +2928,14 @@ mod editor_tests {
         }
         let complete = serde_json::json!({"stopReason":"stop","errorMessage":"stale"});
         assert!(assistant_diagnostic(&complete).is_none());
+    }
+
+    #[test]
+    fn run_summary_elapsed_label_keeps_compact_units() {
+        assert_eq!(format_run_elapsed(Duration::from_millis(840)), "840ms");
+        assert_eq!(format_run_elapsed(Duration::from_secs(12)), "12s");
+        assert_eq!(format_run_elapsed(Duration::from_secs(75)), "1m 15s");
+        assert_eq!(format_run_elapsed(Duration::from_secs(3720)), "1h 2m");
     }
 
     #[test]

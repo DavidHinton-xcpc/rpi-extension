@@ -125,8 +125,13 @@ impl ToolRow {
                 _ => {}
             }
         }
-        card.set_result(&safe_text(&text.join("\n")), message["isError"] == true);
+        let text = safe_text(&text.join("\n"));
+        let error = message["isError"] == true;
+        card.set_result(&text, error);
         card.set_result_markdown(message["details"]["markdown"] == true);
+        if let Some(note) = header_note(name, error, &text, &message["details"]) {
+            card.set_header_note(note);
+        }
         slot.replace_children(output);
         card
     }
@@ -289,7 +294,11 @@ impl ToolRow {
                 if finished || !text.is_empty() {
                     card.set_result_markdown(!question && details["markdown"] == true);
                     card.set_result(&text, error);
-                    if !finished && !question {
+                    if finished {
+                        if let Some(note) = header_note(&self.name, error, &text, details) {
+                            card.set_header_note(note);
+                        }
+                    } else if !question {
                         card.set_running()
                     }
                 }
@@ -319,6 +328,83 @@ pub(super) fn safe_excerpt(text: &str, limit: usize) -> String {
         end -= 1;
     }
     format!("{}…", safe_text(&text[..end]))
+}
+
+/// Compact note for the collapsed tool header: result stats on success and the
+/// first error line on failure. Presentation only — never touches the result
+/// the model sees. `None` when the tool has no useful summary.
+pub(super) fn header_note(
+    name: &str,
+    is_error: bool,
+    text: &str,
+    details: &Value,
+) -> Option<String> {
+    if is_ask_user_tool(name) {
+        return None;
+    }
+    if is_error {
+        let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+        return Some(format!("✗ {}", clamp_chars(line, 120)));
+    }
+    match name {
+        // `read` only fills `details.truncation` when output was truncated;
+        // otherwise count the visible result lines directly.
+        "read" => {
+            let lines = details["truncation"]["outputLines"]
+                .as_u64()
+                .or_else(|| details["truncation"]["output_lines"].as_u64())
+                .map(|n| n as usize)
+                .unwrap_or_else(|| count_result_lines(text));
+            match lines {
+                0 => None,
+                1 => Some("→ 1 line".to_owned()),
+                _ => Some(format!("→ {lines} lines")),
+            }
+        }
+        // `edit` and `write` share the mutation diff details.
+        "edit" | "write" => {
+            let changes = details
+                .get("line_changes")
+                .or_else(|| details.get("lineChanges"))?;
+            let added = changes["added"].as_u64().unwrap_or(0);
+            let removed = changes["removed"].as_u64().unwrap_or(0);
+            (added != 0 || removed != 0).then(|| format!("→ +{added}/-{removed}"))
+        }
+        "powershell" => details["exitCode"]
+            .as_i64()
+            .or_else(|| details["exit_code"].as_i64())
+            .map(|code| format!("→ exit {code}")),
+        _ => None,
+    }
+}
+
+/// The read tool separates its continuation notice with a blank line.
+/// A final TOML section or JSON array is ordinary file content.
+fn count_result_lines(text: &str) -> usize {
+    let text = text.trim_end();
+    let content = text
+        .rsplit_once("\n\n[")
+        .and_then(|(body, notice)| {
+            let (description, offset) = notice
+                .strip_suffix(" to continue.]")?
+                .rsplit_once(". Use offset=")?;
+            offset.parse::<u64>().ok()?;
+            (description.starts_with("Showing lines ")
+                || description.ends_with(" more lines in file")
+                || description == "More content may remain; total line count unknown")
+                .then_some(body)
+        })
+        .unwrap_or(text);
+    content.lines().count()
+}
+
+fn clamp_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 // Keep the native question display separate from the transport payload.
@@ -547,6 +633,96 @@ mod tests {
             display,
             r#"{"questions":[{"id":"choice","question":"Choose","allowMultiple":true,"options":["One"]}]}"#
         );
+    }
+
+    #[test]
+    fn header_note_reports_stats_and_first_error_line() {
+        let read = header_note(
+            "read",
+            false,
+            "a\nb\nc\n\n[Showing lines 1-3 of 9. Use offset=4 to continue.]",
+            &json!({}),
+        );
+        assert_eq!(read.as_deref(), Some("→ 3 lines"));
+        let truncated = header_note(
+            "read",
+            false,
+            "a",
+            &json!({"truncation": {"outputLines": 40}}),
+        );
+        assert_eq!(truncated.as_deref(), Some("→ 40 lines"));
+        let edit = header_note(
+            "edit",
+            false,
+            "ok",
+            &json!({"line_changes": {"added": 4, "removed": 1}}),
+        );
+        assert_eq!(edit.as_deref(), Some("→ +4/-1"));
+        assert_eq!(
+            header_note(
+                "write",
+                false,
+                "ok",
+                &json!({"lineChanges":{"added":3,"removed":0}})
+            )
+            .as_deref(),
+            Some("→ +3/-0")
+        );
+        assert_eq!(
+            header_note("powershell", false, "ok", &json!({"exit_code":0})).as_deref(),
+            Some("→ exit 0")
+        );
+        let failed = header_note("bash", true, "\n  exit code 2\nmore", &json!({}));
+        assert_eq!(failed.as_deref(), Some("✗ exit code 2"));
+        assert!(header_note("bash", false, "out", &json!({})).is_none());
+        let long = header_note("bash", true, &"x".repeat(200), &json!({})).unwrap();
+        assert_eq!(long.chars().count(), 2 + 120);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn read_counts_bracketed_content_and_skips_only_continuation_notices() {
+        assert_eq!(count_result_lines("foo\n\n[section]\n"), 3);
+        assert_eq!(count_result_lines("[1, 2, 3]"), 1);
+        assert_eq!(
+            count_result_lines("[1]\n\n[5 more lines in file. Use offset=2 to continue.]"),
+            1
+        );
+        assert_eq!(count_result_lines("a\n\n[More content may remain; total line count unknown. Use offset=2 to continue.]"), 1);
+        assert_eq!(
+            header_note("read", false, "[section]", &Value::Null).as_deref(),
+            Some("→ 1 line")
+        );
+        assert!(header_note("ask_user", true, "cancelled", &Value::Null).is_none());
+    }
+
+    #[test]
+    fn history_error_note_uses_first_visible_line() {
+        let rows = Container::new();
+        let message =
+            json!({"toolName":"read", "isError":true, "content":"\x1b[31m\x1b[0m\nfailed\nmore"});
+        ToolRow::history(&rows, None, &message, "{}", false, false);
+        let text = rpi_tui::strip_ansi(&rows.render(100).join("\n"));
+        assert!(
+            text.lines().any(|line| line.contains("✗ failed ▸")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn collapsed_history_shows_result_stats_note() {
+        let rows = Container::new();
+        let message = json!({"toolName":"read","content":"one\ntwo\nthree","details":null});
+        ToolRow::history(
+            &rows,
+            None,
+            &message,
+            "{\"path\":\"src/a.ts\"}",
+            false,
+            false,
+        );
+        let text = rpi_tui::strip_ansi(&rows.render(100).join("\n"));
+        assert!(text.contains("→ 3 lines"), "{text}");
     }
 
     #[test]

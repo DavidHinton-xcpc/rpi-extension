@@ -1214,6 +1214,10 @@ struct ViewState {
     messages: Vec<Value>,
     // Count from the end so prepending older pages never shifts this window.
     unsettled_messages: usize,
+    // Live-run bookkeeping for the collapsed post-run summary line. Never
+    // persisted: recovered history keeps its original rows.
+    run_started: Option<std::time::Instant>,
+    run_tools: usize,
     resource_echo: Option<ResourceEcho>,
     before: Option<String>,
     history_leaf: Option<String>,
@@ -1978,6 +1982,14 @@ impl ViewState {
                 } else {
                     None
                 };
+            // Settlement resets the counters. Append the live summary only after
+            // the bounded history refresh, which can replace all visible rows.
+            let run = if event["type"] == "agent_settled" && self.history_starts.is_empty() {
+                self.run_started
+                    .map(|start| (start.elapsed(), self.run_tools))
+            } else {
+                None
+            };
             self.on_event(screen, display_event.as_ref().unwrap_or(event));
             if event["type"] == "agent_settled" {
                 // A failed attempt may be visible without being journaled. Reconcile
@@ -2012,6 +2024,9 @@ impl ViewState {
                 }
                 if self.update_model(session).await.is_ok() {
                     self.render_status(screen);
+                }
+                if let Some((elapsed, tools)) = run {
+                    screen.run_summary(elapsed, tools);
                 }
                 if settled_for_suggestion(event) {
                     self.schedule_suggestion(screen);
@@ -2190,6 +2205,9 @@ impl ViewState {
                 );
             }
             Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end") => {
+                if event["type"] == "tool_execution_start" {
+                    self.run_tools += 1;
+                }
                 if self.history_starts.is_empty() {
                     screen.tool_event(event);
                 }
@@ -2253,6 +2271,8 @@ impl ViewState {
                 self.retry = None;
                 self.running = true;
                 self.navigated_leaf = None;
+                self.run_started = Some(std::time::Instant::now());
+                self.run_tools = 0;
             }
             Some("model_changed") => {
                 if let Some(model) = event["modelId"].as_str() {
@@ -2281,6 +2301,8 @@ impl ViewState {
                 self.running = false;
                 self.retry = None;
                 self.aborting = false;
+                self.run_started = None;
+                self.run_tools = 0;
                 self.settled_status = settled_status(event);
                 self.settled_error = (self.settled_status == ProgramState::Error).then(|| {
                     event["error"]

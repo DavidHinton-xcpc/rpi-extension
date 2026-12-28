@@ -348,6 +348,12 @@ these choices on reopen. Ctrl+X copies the mouse selection, editor selection
 or last assistant reply, in that order. A failed mouse copy keeps the selection
 highlighted so you can retry with Ctrl+X.
 
+Collapsed tool headers show the visible line count for reads, line changes for
+edits and writes, or the PowerShell exit code when available. Failed tools
+show the first nonempty line of the error. After a live run that used tools,
+the terminal shows elapsed time and the number of calls. Reopening a session
+restores the tool headers without adding run summaries to the transcript.
+
 Supporting local RPC sessions expose extension footer text, notifications and
 editor edits through an explicit UI subscription. The main editor publishes its
 draft to that local session. When an extension schedules a draft for automatic

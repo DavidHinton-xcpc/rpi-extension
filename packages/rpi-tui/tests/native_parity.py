@@ -89,7 +89,7 @@ def normalized_time(line):
     # alignment, styles and cursor, ignoring only animation phase and digits.
     line = re.sub(r"^─ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Working… \d(?=s )", "─ ⠋ Working… 0", line)
     line = re.sub(r"^  ● \d\.\ds$", "  ● 0.0s", line)
-    line = re.sub(r"^(  [✓●] (?:read|edit) demo\.md )\d\.\d(?=s [▸▾])", r"\g<1>0.0", line)
+    line = re.sub(r"^(  [✓●] (?:read|edit) demo\.md )\d\.\d(?=s (?:→ |[▸▾]))", r"\g<1>0.0", line)
     line = re.sub(r"^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \ds (?=Retrying )", "⠋ 0s ", line)
     return re.sub(r"^(  ✓ ASK USER )\d\.\d(?=s [▸▾])", r"\g<1>0.0", line)
 
@@ -439,6 +439,43 @@ def seeded_session(host, root, env):
     return shared, path.relative_to(shared)
 
 
+def compare_tool_extras(name, expected, colors, lines, styles):
+    """Validate extension-only additions, retaining the native cell comparison."""
+    # The read fixture has one line while streaming and four in saved sessions.
+    single = name.startswith("preview ") or name == "settled Finished tool example."
+    for i, line in enumerate(lines):
+        if line.startswith(("  ✓ read demo.md ", "  ✓ edit demo.md ")) and line.endswith(" ▸"):
+            note = " → +1/-1" if "edit" in line else (" → 1 line" if single else " → 4 lines")
+            assert line.endswith(note + " ▸"), (name, line)
+            start = len(line) - len(note) - 2
+            lines[i] = line[:start] + " ▸"
+            # Move the chevron back with its actual style, then pad the panel.
+            row = styles[i]
+            styles[i] = row[:start] + row[start + len(note):] + [row[-1]] * len(note)
+
+    summaries = [i for i, line in enumerate(lines) if "↻ Worked for " in line]
+    if name in ("settled Finished tool example.", "settled cards", "settled toggle"):
+        assert len(summaries) == 1 and lines[summaries[0]].endswith(" · 3 tool calls"), (name, lines)
+    if name in ("restored cards", "restored toggle", "shell command", "excluded shell command"):
+        assert not summaries, (name, lines)
+    if not summaries:
+        return expected, colors
+    # The extension adds a summary and one spacer. They consume unused rows
+    # above the editor first, then scroll that many rows off the top.
+    for i in reversed(summaries):
+        assert re.fullmatch(r"   ↻ Worked for \d+(?:ms|s|m \d+s|h \d+m) · "
+                            r"(?:1 tool call|(?:[2-9]|[1-9]\d+) tool calls)", lines[i]), lines[i]
+        assert not lines[i + 1], (name, lines[i:i + 2])
+        del lines[i:i + 2], styles[i:i + 2]
+    end = len(expected) - 5  # editor border, input, border and two footer rows
+    extra = len(expected) - len(lines)
+    for clipped in range(extra + 1):
+        stop = end - (extra - clipped)
+        if not any(expected[stop:end]) and expected[clipped:stop] + expected[end:] == lines:
+            return expected[clipped:stop] + expected[end:], colors[clipped:stop] + colors[end:]
+    raise AssertionError((name, expected, lines))
+
+
 def check_frame(reference, label, terminal, name, keys, marker, *, live=False, leaf=None):
     lines, cursor, styles = capture_frame(terminal, name, keys, marker, live=live)
     if name in ("pending new", "new after reply") or name.startswith(("alignment ", "regular ")):
@@ -461,6 +498,7 @@ def check_frame(reference, label, terminal, name, keys, marker, *, live=False, l
         reference[name] = lines, cursor, styles
         return
     expected, position, colors = reference[name]
+    expected, colors = compare_tool_extras(name, expected, colors, lines, styles)
     delta = [(row, left, right) for row, (left, right) in enumerate(zip(expected, lines))
              if left != right]
     assert not delta, (name, delta[:5])
@@ -776,10 +814,12 @@ def compare_tools(host, frontend, port):
                     terminal.wait_screen("Finished tool example.")
                     assert "green value" in path.read_text()
                     prefix = "restored" if restore else "settled"
-                    glyph = "▾" if restore else "▸"
-                    check_frame(reference, label, terminal, f"{prefix} cards", b"", f"✓ read demo.md {glyph}")
-                    glyph = "▸" if restore else "▾"
-                    check_frame(reference, label, terminal, f"{prefix} toggle", b"\x0f", f"✓ read demo.md {glyph}")
+                    collapsed = "✓ read demo.md → 4 lines ▸" if label == "extension" else "✓ read demo.md ▸"
+                    expanded = "✓ read demo.md ▾"
+                    check_frame(reference, label, terminal, f"{prefix} cards", b"",
+                                expanded if restore else collapsed)
+                    check_frame(reference, label, terminal, f"{prefix} toggle", b"\x0f",
+                                collapsed if restore else expanded)
                     if restore:
                         # Wrapping can split the shell command at its space.
                         # The output field still identifies the completed row.
