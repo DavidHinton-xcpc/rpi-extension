@@ -1,5 +1,5 @@
-import { Timer } from "lucide-react";
 import { useEffect, useState } from "react";
+import { FOOTER_METRIC_SYMBOLS } from "./footerMetrics";
 import { translate, type Language } from "./i18n";
 
 function formatDuration(milliseconds: number, running: boolean) {
@@ -58,7 +58,7 @@ export function SessionWork({
       title={translate(language, tooltip)}
       aria-label={`${translate(language, "sessionWork")}: ${time}`}
     >
-      <Timer size={12} aria-hidden="true" />
+      <span aria-hidden="true">{FOOTER_METRIC_SYMBOLS.work}</span>
       <strong>{time}</strong>
     </span>
   );

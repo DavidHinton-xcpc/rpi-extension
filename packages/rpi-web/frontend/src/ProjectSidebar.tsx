@@ -71,11 +71,15 @@ export function Modal({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
-    const input = ref.current?.querySelector<HTMLInputElement>(
-      'input:not([type="checkbox"])',
-    );
-    input?.focus();
-    input?.select();
+    // Keep explicit autoFocus for editing dialogs. Settings should take focus
+    // off the composer without opening the mobile keyboard.
+    const dialog = ref.current;
+    const active = document.activeElement;
+    if (dialog && !dialog.contains(active)) {
+      dialog.querySelector<HTMLButtonElement>(".dialog-heading button")?.focus({ preventScroll: true });
+    } else if (active instanceof HTMLInputElement) {
+      active.select();
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onCloseRef.current();
     };

@@ -193,6 +193,9 @@ test("an extension registers slots without editing host CSS or .composer-options
   await expect(
     page.locator(".extension-settings-card [data-plugin-settings='endpoint']"),
   ).toBeVisible();
+  // Opening the dialog must not focus the plugin's first input (pops the
+  // mobile soft keyboard and selects Base URL).
+  await expect(page.locator(".workspace-dialog input:focus")).toHaveCount(0);
   await page.locator(".workspace-dialog .icon-button").click();
   await page.locator(".slim-settings", { hasText: "扩展" }).click();
   await expect(page.locator(".workspace-dialog")).toBeVisible();

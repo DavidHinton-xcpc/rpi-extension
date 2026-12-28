@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.18-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.17-preview...rpi-web-v0.2.18-preview) - 2026-12-28
+
+### Fixed
+
+- *(web)* stop auto-focusing the first input in settings and extension dialogs so mobile keyboards stay closed on open
+- *(web)* show footer status readouts as symbol + value only, with the symbol + meaning legend in the settings list
+
 ## [0.2.17-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.16-preview...rpi-web-v0.2.17-preview) - 2026-12-28
 
 ### Added
