@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FOOTER_METRIC_SYMBOLS } from "./footerMetrics";
+import { FOOTER_METRIC_ICONS } from "./footerMetricIcons";
 import { translate, type Language } from "./i18n";
 
 function formatDuration(milliseconds: number, running: boolean) {
@@ -58,7 +58,7 @@ export function SessionWork({
       title={translate(language, tooltip)}
       aria-label={`${translate(language, "sessionWork")}: ${time}`}
     >
-      <span aria-hidden="true">{FOOTER_METRIC_SYMBOLS.work}</span>
+      <FOOTER_METRIC_ICONS.work size={12} aria-hidden="true" />
       <strong>{time}</strong>
     </span>
   );

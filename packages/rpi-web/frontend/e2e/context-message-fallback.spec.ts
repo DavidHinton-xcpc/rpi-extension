@@ -210,7 +210,7 @@ test("mobile output uses the TUI branch total and rounding", async ({
   await mockHostWithoutContext(page, { branch });
   await page.goto(`/?session=${sessionId}`);
   await expect(
-    page.getByLabel("↑ 输出 Token: 322k", { exact: true }),
+    page.getByLabel("输出 Token: 322k", { exact: true }),
   ).toBeVisible();
   const footer = page.locator(".composer-metrics");
   expect(
@@ -220,12 +220,12 @@ test("mobile output uses the TUI branch total and rounding", async ({
   branch.output = 2_250_000;
   await page.reload();
   await expect(
-    page.getByLabel("↑ 输出 Token: 2.2M", { exact: true }),
+    page.getByLabel("输出 Token: 2.2M", { exact: true }),
   ).toBeVisible();
 
   branch.output = 0;
   await page.reload();
-  await expect(page.getByLabel("↑ 输出 Token: 0", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("输出 Token: 0", { exact: true })).toBeVisible();
 });
 
 for (const [name, stats, expected] of [
@@ -259,7 +259,7 @@ for (const [name, stats, expected] of [
     await page.goto(`/?session=${sessionId}`);
     await diagnostics;
     await expect(
-      page.getByLabel(`↑ Output tokens: ${expected}`, { exact: true }),
+      page.getByLabel(`Output tokens: ${expected}`, { exact: true }),
     ).toBeVisible();
   });
 }

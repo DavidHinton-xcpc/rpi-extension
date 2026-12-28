@@ -4,7 +4,6 @@ import {
   FOOTER_METRICS,
   FOOTER_METRIC_LABELS,
   FOOTER_METRICS_STORAGE_KEY,
-  FOOTER_METRIC_SYMBOLS,
   normalizeFooterMetrics,
 } from "../src/footerMetrics";
 
@@ -62,8 +61,4 @@ test("TTFT and tokens/s are known readouts that stay out of the default row", ()
   for (const metric of FOOTER_METRICS) {
     expect(FOOTER_METRIC_LABELS[metric].label).toBeTruthy();
   }
-  expect(FOOTER_METRIC_LABELS.ttft.shortLabel).toBe("footerTTFT");
-  expect(FOOTER_METRIC_LABELS.tbt.shortLabel).toBe("footerTBT");
-  expect(FOOTER_METRIC_SYMBOLS.ttft).toBe("⏱");
-  expect(FOOTER_METRIC_SYMBOLS.tbt).toBe("⚡");
 });

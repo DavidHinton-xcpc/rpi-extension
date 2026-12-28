@@ -1,6 +1,6 @@
 import type { MessageKey } from "./i18n";
 
-type FooterMetricLabels = { label: MessageKey; shortLabel?: MessageKey };
+type FooterMetricLabels = { label: MessageKey };
 
 export const FOOTER_METRICS = [
   "input",
@@ -18,32 +18,17 @@ export const FOOTER_METRICS = [
 export type FooterMetric = (typeof FOOTER_METRICS)[number];
 
 export const FOOTER_METRIC_LABELS: Record<FooterMetric, FooterMetricLabels> = {
-  input: { label: "inputTokens", shortLabel: "footerInputSymbol" },
-  output: { label: "outputTokens", shortLabel: "footerOutputSymbol" },
-  cached: { label: "cachedTokens", shortLabel: "footerCachedSymbol" },
-  cache: { label: "cacheHit", shortLabel: "footerCacheSymbol" },
-  context: { label: "context", shortLabel: "footerContextSymbol" },
-  work: { label: "sessionWork", shortLabel: "footerWorkSymbol" },
-  total: { label: "footerTotal", shortLabel: "footerTotalSymbol" },
-  tools: { label: "footerLoadedToolCalls", shortLabel: "footerToolsSymbol" },
-  runs: { label: "footerRunCount", shortLabel: "footerRuns" },
-  ttft: { label: "footerTimeToFirstToken", shortLabel: "footerTTFT" },
-  tbt: { label: "footerTokensPerSecond", shortLabel: "footerTBT" },
-};
-
-/** Symbols shown in the footer; the settings list uses `label` (symbol + meaning). */
-export const FOOTER_METRIC_SYMBOLS: Record<FooterMetric, string> = {
-  input: "↓",
-  output: "↑",
-  cached: "▤",
-  cache: "◈",
-  context: "◫",
-  work: "⏲",
-  total: "Σ",
-  tools: "⚒",
-  runs: "⟳",
-  ttft: "⏱",
-  tbt: "⚡",
+  input: { label: "inputTokens" },
+  output: { label: "outputTokens" },
+  cached: { label: "cachedTokens" },
+  cache: { label: "cacheHit" },
+  context: { label: "context" },
+  work: { label: "sessionWork" },
+  total: { label: "footerTotal" },
+  tools: { label: "footerLoadedToolCalls" },
+  runs: { label: "footerRunCount" },
+  ttft: { label: "footerTimeToFirstToken" },
+  tbt: { label: "footerTokensPerSecond" },
 };
 
 export type FooterMetricPreference = FooterMetric[];

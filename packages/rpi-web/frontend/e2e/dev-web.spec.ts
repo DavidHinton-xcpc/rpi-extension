@@ -3049,8 +3049,8 @@ test("footer context meter refreshes with the cache-hit stat on message_end", as
   // Before the fix the context meter froze on the pre-turn reading (1.0k)
   // until a full page reload re-ran `get_state`.
   await expect(page.getByText("done", { exact: true })).toBeVisible();
-  await expect(metrics.nth(0)).toHaveText("◈0%");
-  await expect(metrics.nth(1)).toHaveText("◫2.5k / 8.0k");
+  await expect(metrics.nth(0)).toHaveText("0%");
+  await expect(metrics.nth(1)).toHaveText("2.5k / 8.0k");
 });
 
 test("session tags can be edited without sidebar filters", async ({ page }) => {
@@ -11400,11 +11400,11 @@ for (const mode of [
       const metrics = page.locator(".composer-metrics");
       await expect(
         metrics.getByLabel(
-          `◈ Cache hit: ${live ? "60%" : legacy ? "99%" : "80%"}`,
+          `Cache hit: ${live ? "60%" : legacy ? "99%" : "80%"}`,
           { exact: true },
         ),
       ).toBeVisible();
-      await expect(metrics.getByLabel(/^◫ Context:/)).toBeVisible();
+      await expect(metrics.getByLabel(/^Context:/)).toBeVisible();
       // The details sheet's diagnostics readouts are gone; the two
       // always-visible numbers stay scannable next to the composer.
       await expect(metrics).not.toContainText("Usage from the latest response");
@@ -11534,20 +11534,20 @@ test("automatic compaction resets footer CH and context without a new prompt", a
 
   const metrics = page.locator(".composer-metrics");
   await expect(
-    metrics.getByLabel("◈ Cache hit: 20%", { exact: true }),
+    metrics.getByLabel("Cache hit: 20%", { exact: true }),
   ).toBeVisible();
   await expect(
-    metrics.getByLabel("◫ Context: 900k / 1.0M", { exact: true }),
+    metrics.getByLabel("Context: 900k / 1.0M", { exact: true }),
   ).toBeVisible();
   releaseSse();
 
   // Both live metrics change before the next user prompt. The summary's own
   // usage must not keep the old CH alive through the message fallback.
   await expect(
-    metrics.getByLabel("◈ Cache hit: \u2014", { exact: true }),
+    metrics.getByLabel("Cache hit: \u2014", { exact: true }),
   ).toBeVisible();
   await expect(
-    metrics.getByLabel("◫ Context: 12k / 1.0M", { exact: true }),
+    metrics.getByLabel("Context: 12k / 1.0M", { exact: true }),
   ).toBeVisible();
   // The details sheet's usage and diagnostics readouts are gone; the footer
   // context meter owns the live readout.
@@ -11617,19 +11617,19 @@ test("mobile composer footer keeps model picker usable beside session metrics", 
 
   const metrics = page.locator(".composer-metrics");
   const footer = page.locator(".composer-footer");
-  await expect(metrics.getByLabel(/^◫ Context:/)).toBeVisible();
+  await expect(metrics.getByLabel(/^Context:/)).toBeVisible();
   await expect(
-    metrics.getByLabel("◫ Context: 129k / 227k", { exact: true }),
+    metrics.getByLabel("Context: 129k / 227k", { exact: true }),
   ).toContainText("129k / 227k");
-  await expect(metrics.getByLabel(/^◈ Cache hit:/)).toBeVisible();
-  await expect(metrics.getByLabel(/^◈ Cache hit: 20%$/)).toBeVisible();
+  await expect(metrics.getByLabel(/^Cache hit:/)).toBeVisible();
+  await expect(metrics.getByLabel(/^Cache hit: 20%$/)).toBeVisible();
   // Session work is part of the default footer row, exactly as it was before
   // the readout became configurable, so a phone shows it without opt-in.
-  await expect(metrics.getByLabel(/^⏲ Session work:/)).toBeVisible();
+  await expect(metrics.getByLabel(/^Session work:/)).toBeVisible();
   // Footer readouts show only the symbol and the value, never the words.
-  await expect(metrics.locator(".composer-metric").nth(0)).toHaveText("◈20%");
+  await expect(metrics.locator(".composer-metric").nth(0)).toHaveText("20%");
   await expect(metrics.locator(".composer-metric").nth(1)).toHaveText(
-    "◫129k / 227k",
+    "129k / 227k",
   );
   await expect(metrics.getByRole("button", { name: "details" })).toBeVisible();
   expect(
@@ -14080,16 +14080,16 @@ test.describe("run timing regressions", () => {
     await page.goto("/");
     // Session work is part of the default row, so its total is requested
     // without any opt-in step and counted from the whole session.
-    const work = page.locator('.composer-metric[aria-label^="⏲ Session work:"]');
-    await expect(work).toHaveAttribute("aria-label", "⏲ Session work: 3m 18s");
-    await expect(work).toHaveText("⏲3m 18s");
+    const work = page.locator('.composer-metric[aria-label^="Session work:"]');
+    await expect(work).toHaveAttribute("aria-label", "Session work: 3m 18s");
+    await expect(work).toHaveText("3m 18s");
     // The readout can still be turned off, which stops the scan entirely.
     await page.keyboard.press("Control+,");
     const settings = page.getByRole("dialog");
     await expect(settings).toBeVisible();
     await settings.locator(".footer-metric-summary").click();
     await settings
-      .getByRole("checkbox", { name: "⏲ Session work", exact: true })
+      .getByRole("checkbox", { name: "Session work", exact: true })
       .uncheck();
     await page.keyboard.press("Escape");
     await expect(work).toHaveCount(0);
@@ -21347,7 +21347,7 @@ test("settings hide a footer readout without touching the values or the details 
   // The default row is cache hit, context and session work beside the details
   // jump, matching the footer shipped before the readouts were configurable.
   await expect(metrics).toHaveCount(3);
-  await expect(metrics.filter({ hasText: /^◈20%$/ })).toHaveCount(1);
+  await expect(metrics.filter({ hasText: /^20%$/ })).toHaveCount(1);
   await expect(page.locator(".slim-metrics .slim-metrics-more")).toBeVisible();
 
   await page.keyboard.press("Control+,");
@@ -21367,11 +21367,11 @@ test("settings hide a footer readout without touching the values or the details 
     )
     .toEqual({ before: "none", after: '"›"' });
   await expect(
-    settings.getByRole("checkbox", { name: "◈ Cache hit", exact: true }),
+    settings.getByRole("checkbox", { name: "Cache hit", exact: true }),
   ).toHaveCount(0);
   await summary.click();
   const cache = settings.getByRole("checkbox", {
-    name: "◈ Cache hit",
+    name: "Cache hit",
     exact: true,
   });
   await expect(cache).toBeChecked();
@@ -21381,8 +21381,8 @@ test("settings hide a footer readout without touching the values or the details 
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await expect(metrics).toHaveCount(2);
-  await expect(metrics.first()).toHaveAttribute("aria-label", /^◫ Context:/);
-  await expect(metrics.filter({ hasText: /^◈20%$/ })).toHaveCount(0);
+  await expect(metrics.first()).toHaveAttribute("aria-label", /^Context:/);
+  await expect(metrics.filter({ hasText: /^20%$/ })).toHaveCount(0);
   await expect(page.locator(".slim-metrics .slim-metrics-more")).toBeVisible();
   await expect
     .poll(() =>
@@ -21432,10 +21432,10 @@ test("footer readout settings are switches only, with TTFT and tokens/s opt-in",
   await expect(ttft).not.toBeChecked();
   await expect(tbt).not.toBeChecked();
   await expect(section.locator("label[for='settings-footer-ttft']")).toHaveText(
-    "⏱ Time to first token (TTFT)",
+    "Time to first token (TTFT)",
   );
   await expect(section.locator("label[for='settings-footer-tbt']")).toHaveText(
-    "⚡ Generation speed (tokens/s)",
+    "Generation speed (tokens/s)",
   );
   // The switches sit after the run count, in footer order.
   await expect(section.locator("input[type=checkbox]")).toHaveCount(11);
@@ -21453,14 +21453,14 @@ test("footer readout settings are switches only, with TTFT and tokens/s opt-in",
   await expect(metrics).toHaveCount(2);
   await expect(metrics.nth(0)).toHaveAttribute(
     "aria-label",
-    "⏱ Time to first token (TTFT): —",
+    "Time to first token (TTFT): —",
   );
   await expect(metrics.nth(1)).toHaveAttribute(
     "aria-label",
-    "⚡ Generation speed (tokens/s): —",
+    "Generation speed (tokens/s): —",
   );
-  await expect(metrics.nth(0)).toHaveText("⏱—");
-  await expect(metrics.nth(1)).toHaveText("⚡—");
+  await expect(metrics.nth(0)).toHaveText("—");
+  await expect(metrics.nth(1)).toHaveText("—");
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -21482,7 +21482,7 @@ test("footer readout settings are switches only, with TTFT and tokens/s opt-in",
   await expect(metrics).toHaveCount(3);
   await page.reload();
   await expect(metrics).toHaveCount(3);
-  await expect(metrics.nth(0)).toHaveAttribute("aria-label", /^⏲ Session work/);
+  await expect(metrics.nth(0)).toHaveAttribute("aria-label", /^Session work/);
 });
 
 test("footer TTFT and tokens/s measure the live stream from agent_start to the last chunk", async ({
@@ -21550,7 +21550,7 @@ test("footer TTFT and tokens/s measure the live stream from agent_start to the l
   // Nothing has streamed yet: both readouts wait instead of guessing.
   await expect(metrics.nth(0)).toHaveAttribute(
     "aria-label",
-    /^⏱ Time to first token \(TTFT\): —$/,
+    /^Time to first token \(TTFT\): —$/,
   );
   await page.evaluate(() =>
     document.dispatchEvent(new Event("test-footer-frames")),
@@ -21558,18 +21558,18 @@ test("footer TTFT and tokens/s measure the live stream from agent_start to the l
   // First chunk after ~400 ms: TTFT shows sub-second precision.
   await expect(metrics.nth(0)).toHaveAttribute(
     "aria-label",
-    /^⏱ Time to first token \(TTFT\): [3-6]\d\dms$/,
+    /^Time to first token \(TTFT\): [3-6]\d\dms$/,
   );
   // 200 tokens over the ~600 ms between first and last chunk ≈ 300-360 t/s.
   await expect(metrics.nth(1)).toHaveAttribute(
     "aria-label",
-    /^⚡ Generation speed \(tokens\/s\): (2[5-9]\d|3\d\d|4[0-2]\d)t\/s$/,
+    /^Generation speed \(tokens\/s\): (2[5-9]\d|3\d\d|4[0-2]\d)t\/s$/,
   );
   await expect(metrics.nth(0).locator("strong")).toHaveText(/^\d+ms$/);
   await expect(metrics.nth(1).locator("strong")).toHaveText(/^\d+t\/s$/);
   // The settings labels stay stable while the values move.
-  await expect(metrics.nth(0).locator("span")).toHaveText("⏱");
-  await expect(metrics.nth(1).locator("span")).toHaveText("⚡");
+  await expect(metrics.nth(0).locator("svg")).toHaveCount(1);
+  await expect(metrics.nth(1).locator("svg")).toHaveCount(1);
 });
 
 test("optional footer readouts use existing session data and fit on mobile", async ({
@@ -21631,18 +21631,18 @@ test("optional footer readouts use existing session data and fit on mobile", asy
   const strip = page.locator(".composer-metrics.slim-metrics");
   // Cache hit, context and session work are the row this page starts with.
   await expect(strip.locator(".composer-metric")).toHaveCount(3);
-  await expect(strip.getByLabel("◫ Context: 129k / 227k")).toBeVisible();
+  await expect(strip.getByLabel("Context: 129k / 227k")).toBeVisible();
 
   await page.keyboard.press("Control+,");
   const settings = page.getByRole("dialog");
   await settings.locator(".footer-metric-summary").click();
   const readouts = [
-    ["↓ Input tokens", "12k", "↓"],
-    ["↑ Output tokens", "500", "↑"],
-    ["Σ Total", "13k", "Σ"],
-    ["▤ Cached tokens", "2.5k", "▤"],
-    ["⚒ Tool calls (loaded messages)", "1", "⚒"],
-    ["⟳ Agent runs", "3", "⟳"],
+    ["Input tokens", "12k"],
+    ["Output tokens", "500"],
+    ["Total", "13k"],
+    ["Cached tokens", "2.5k"],
+    ["Tool calls (loaded messages)", "1"],
+    ["Agent runs", "3"],
   ];
   for (const [label] of readouts) {
     const option = settings.getByRole("checkbox", { name: label, exact: true });
@@ -21651,10 +21651,11 @@ test("optional footer readouts use existing session data and fit on mobile", asy
   }
   await page.keyboard.press("Escape");
   await expect(settings).toHaveCount(0);
-  for (const [label, value, symbol] of readouts) {
+  for (const [label, value] of readouts) {
     const metric = strip.getByLabel(`${label}: ${value}`, { exact: true });
     await expect(metric).toBeVisible();
-    await expect(metric).toHaveText(`${symbol}${value}`);
+    await expect(metric.locator("svg")).toHaveCount(1);
+    await expect(metric).toHaveText(value);
   }
   await expect(strip.getByRole("button", { name: "details" })).toBeVisible();
   expect(
@@ -21662,7 +21663,7 @@ test("optional footer readouts use existing session data and fit on mobile", asy
   ).toBe(true);
 
   await page.reload();
-  await expect(strip.getByLabel("⟳ Agent runs: 3", { exact: true })).toBeVisible();
+  await expect(strip.getByLabel("Agent runs: 3", { exact: true })).toBeVisible();
   // The six optional readouts plus the three defaults.
   await expect(strip.locator(".composer-metric")).toHaveCount(9);
 });

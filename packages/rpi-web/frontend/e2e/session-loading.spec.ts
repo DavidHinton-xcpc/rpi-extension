@@ -1019,9 +1019,9 @@ test("desktop live-prompt composer shows the footer work time from native timing
   // The attached composer must render the same status strip as the mobile and
   // standalone composers, including the native session work total.
   const work = page.locator(
-    '.composer-metric[aria-label^="⏲ Session work:"]',
+    '.composer-metric[aria-label^="Session work:"]',
   );
-  await expect(work).toHaveAttribute("aria-label", "⏲ Session work: 3m 00s");
+  await expect(work).toHaveAttribute("aria-label", "Session work: 3m 00s");
   await expect(
     page.locator(".composer-metrics.slim-metrics .slim-metrics-more"),
   ).toBeVisible();

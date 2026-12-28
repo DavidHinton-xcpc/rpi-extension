@@ -70,6 +70,7 @@ import {
 import { autoGrowTextarea } from "./composerSize";
 import { resolveComposerDock, useExtensionStore } from "./extensionHost";
 import { MarkdownBody } from "./MarkdownBody";
+import { FOOTER_METRIC_ICONS } from "./footerMetricIcons";
 import { ShellCommand } from "./ShellCommand";
 import { GrepResult, parseGrepOutput } from "./GrepResult";
 import {
@@ -105,7 +106,6 @@ import { rememberConnectionError } from "./connectionErrors";
 import {
   FOOTER_METRICS,
   FOOTER_METRIC_LABELS,
-  FOOTER_METRIC_SYMBOLS,
   normalizeFooterMetrics,
   readFooterMetricPreference,
   writeFooterMetricPreference,
@@ -3855,10 +3855,10 @@ export default function App() {
                 />
               );
             }
-            const { label, shortLabel } = FOOTER_METRIC_LABELS[metric];
+            const { label } = FOOTER_METRIC_LABELS[metric];
             const value = footerValues[metric];
             const name = `${t(label)}: ${value}`;
-            const symbol = shortLabel ? t(shortLabel) : FOOTER_METRIC_SYMBOLS[metric];
+            const Icon = FOOTER_METRIC_ICONS[metric];
             return (
               <span
                 className="composer-metric"
@@ -3870,7 +3870,7 @@ export default function App() {
                 }
                 aria-label={name}
               >
-                <span aria-hidden="true">{symbol}</span>
+                <Icon size={12} aria-hidden="true" />
                 <strong>{value}</strong>
               </span>
             );
