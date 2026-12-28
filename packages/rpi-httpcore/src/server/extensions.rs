@@ -65,23 +65,27 @@ impl WebExtensionManifest {
     }
 }
 
-/// Root of the disk-installed Web extension assets.
-pub fn web_assets_root() -> PathBuf {
-    let base = match std::env::var_os("RPI_AGENT_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => {
-            let home = if cfg!(windows) {
-                std::env::var_os("USERPROFILE")
-            } else {
-                std::env::var_os("HOME")
-            };
-            home.map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(".rpi")
-                .join("agent")
-        }
+/// Resolve one installation root for the registry and Web plugin discovery.
+/// Native installations use RPI_CODING_AGENT_DIR. Preserve the legacy Web
+/// override only when the native override is absent. Never scan a relative
+/// directory supplied by the process environment.
+pub fn web_extensions_root() -> Option<PathBuf> {
+    let agent = if std::env::var_os("RPI_CODING_AGENT_DIR").is_none() {
+        std::env::var_os("RPI_AGENT_DIR").map(PathBuf::from)
+    } else {
+        None
     };
-    base.join("extensions").join("web-assets")
+    agent
+        .or_else(rpi_extcore::service::native_agent_dir)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("extensions"))
+}
+
+/// Root of the disk-installed Web extension assets.
+fn web_assets_root() -> PathBuf {
+    web_extensions_root()
+        .unwrap_or_else(|| PathBuf::from(".rpi/agent/extensions"))
+        .join("web-assets")
 }
 
 /// Normalized extension entry stored in a [`WebExtensionRegistry`].

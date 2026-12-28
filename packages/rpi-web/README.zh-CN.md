@@ -23,6 +23,8 @@ rpi-web --config /path/to/web.json
 
 默认按内置值、全局配置、项目 `.rpi/web.json`、命令行选项的顺序覆盖。全局配置通常在 `~/.rpi/agent/web.json`，也受 `RPI_CODING_AGENT_DIR` 影响。配置里的相对路径以配置文件所在目录为基准，因此项目配置中可用 `"project": ".."`。额外项目可加入 `projects`，也可用 `projectsRoot` 指定浏览器创建项目的管理目录。使用 Git 功能时让服务进程能在 `PATH` 中找到 Git。
 
+Web 从 `$RPI_CODING_AGENT_DIR/extensions/web-assets` 读取扩展资源。安装和启动服务时请使用相同的绝对路径。未设置 `RPI_CODING_AGENT_DIR` 时，Web 仍兼容 `RPI_AGENT_DIR`，默认使用 `~/.rpi/agent`。安装或修复扩展后请重启 Web。
+
 `readRoots` 可把文件预览扩展到额外的只读目录，且默认开启：未配置时，每个项目的父目录会成为一个只读根，因此 Agent 创建的旁路检出（例如 `git worktree add ../name`）可直接预览。写入 `"readRoots": []` 可关闭该行为，只保留项目与已注册 Git worktree；也可以显式列出需要的目录。默认值不会包含文件系统根、服务用户主目录及其祖先目录和系统临时目录。敏感路径（`.git`、除浏览器上传外的 `.rpi`、`.env*`、`node_modules`、`target`、`.deploy`）在任何根下都不可读；额外根只用于读取、列目录、预览和下载，上传及其他写操作仍限制在项目目录内。
 
 ## 连接 WorkrPi 桌面工作区

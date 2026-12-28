@@ -497,6 +497,11 @@ Every field is optional. JSON paths are resolved relative to **the configuration
 
 Settings are applied in this order: built-in defaults → `~/.rpi/agent/web.json` (or `$RPI_CODING_AGENT_DIR/web.json`) → the startup project's `.rpi/web.json` → command-line options. A legacy `~/.rpi/web.json` is still read first, so an existing installation keeps working while the agent-dir file takes precedence. The startup project defaults to the current directory. With `--project PATH`, the project configuration is discovered in that directory; parent directories are not searched. Global settings suit a service managing several projects, while project settings suit starting from a project directory.
 
+Web extensions are discovered under `$RPI_CODING_AGENT_DIR/extensions/web-assets`.
+Use the same absolute agent directory for installation and server startup. If the
+native override is unset, Web still accepts `RPI_AGENT_DIR`, then defaults to
+`~/.rpi/agent`. Restart Web after installing or repairing plugin files.
+
 Later fields replace earlier values. A project's `projects` array replaces the global list; CLI `--add-project` options append to the resulting list. For a temporary port change, use `rpi-web --port 3031` (standalone) or `rpi --webserver --port 3031` (extension). If you configured `allowedHosts`, update its port entries as needed.
 
 To load only a specific configuration file, followed by CLI overrides:

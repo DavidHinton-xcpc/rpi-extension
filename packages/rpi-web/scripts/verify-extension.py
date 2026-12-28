@@ -28,9 +28,19 @@ with tempfile.TemporaryDirectory(prefix='rpi-web-extension-check-') as temporary
     extensions = root / 'agent/extensions'
     extensions.mkdir(parents=True)
     shutil.copy2(plugin, extensions / plugin.name)
+    # Only the custom agent directory contains this prebuilt-style sidecar.
+    # A legacy override must not shadow the native install destination.
+    voice = extensions / 'web-assets' / 'web_voice'
+    (voice / 'ui').mkdir(parents=True)
+    script = b'export const installed = true;'
+    (voice / 'ui' / 'voice-input.js').write_bytes(script)
+    (voice / 'manifest.json').write_text(json.dumps({
+        'name': 'web-voice', 'version': '0.1.0', 'ui': '/extensions/web-voice/voice-input.js',
+    }), encoding='utf-8')
     (root / 'README.md').write_text('Web extension check', encoding='utf-8')
     env = dict(os.environ, HOME=str(root), USERPROFILE=str(root),
                RPI_CODING_AGENT_DIR=str(root / 'agent'), RPI_EXTENSIONS_DIR=str(extensions),
+               RPI_AGENT_DIR=str(root / 'legacy-agent'),
                RPI_OFFLINE='1', ANTHROPIC_API_KEY='fixture-only', RPI_WEB_PASSWORD='fixture-access')
     env.pop('RPI_WEB_ALLOWED_HOSTS', None)
     command = [host, '--offline', '--no-session', '--local-only', '--provider', 'anthropic',
@@ -103,6 +113,7 @@ with tempfile.TemporaryDirectory(prefix='rpi-web-extension-check-') as temporary
 
         try:
             start()
+            assert request('/extensions/web-voice/voice-input.js', raw=True) == script
             html = request('/', raw=True).decode()
             references = re.findall(r'(?:src|href)="(/assets/[^\"]+)"', html)
             assert references

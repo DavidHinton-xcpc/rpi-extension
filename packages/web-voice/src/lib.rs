@@ -36,16 +36,16 @@ fn agent_dir() -> std::path::PathBuf {
 rpi_plugin_sdk::string_handler! {
 fn voice_input_command(_args_json, out, _user_data) {
     let config_path = agent_dir().join("voice-input.json");
-    let web_assets = agent_dir()
-        .join("extensions")
-        .join("web-assets")
-        .join("web_voice");
+    // Match the installer's asset root without moving existing voice credentials.
+    let web_assets = std::env::var_os("RPI_CODING_AGENT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(agent_dir);
     out.write(json!({
         "name": EXTENSION_NAME,
         "version": EXTENSION_VERSION,
         "configPath": config_path.to_string_lossy(),
         "configPresent": config_path.is_file(),
-        "webAssetsInstalled": web_assets.join("manifest.json").is_file(),
+        "webAssetsInstalled": web_assets.is_absolute() && web_assets.join("extensions/web-assets/web_voice/manifest.json").is_file(),
         "webUi": format!("/extensions/{EXTENSION_NAME}/index.html"),
         "hint": "Hold Space >300ms in rpi Web to dictate (no duration cap); click the polish button to tidy the prompt."
     }).to_string());

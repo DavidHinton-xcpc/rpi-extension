@@ -30,18 +30,6 @@ struct PluginManifest {
     capabilities: Vec<String>,
 }
 
-fn agent_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("RPI_AGENT_DIR") {
-        return Some(PathBuf::from(dir));
-    }
-    let home = if cfg!(windows) {
-        std::env::var_os("USERPROFILE")
-    } else {
-        std::env::var_os("HOME")
-    }?;
-    Some(PathBuf::from(home).join(".rpi").join("agent"))
-}
-
 // Only probe files under the same mount and directory used by the HTTP route.
 // In particular, never treat a manifest URL as an arbitrary filesystem path.
 fn check_ui(name: &str, ui: &str, assets: &Path) -> Result<(), String> {
@@ -80,18 +68,17 @@ fn check_ui(name: &str, ui: &str, assets: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn discover_web_extensions(_config: &AppConfig) -> WebExtensionRegistry {
-    discover_web_extensions_in(agent_dir())
+    discover_web_extensions_in(rpi_httpcore::web_extensions_root())
 }
 
-fn discover_web_extensions_in(agent_dir: Option<PathBuf>) -> WebExtensionRegistry {
+fn discover_web_extensions_in(extensions_root: Option<PathBuf>) -> WebExtensionRegistry {
     let registry = WebExtensionRegistry::default();
     // Extension-owned backend APIs are composed here; each one mounts only
     // while its matching manifest is installed below.
     registry.register_backend(std::sync::Arc::new(web_voice_backend::VoiceBackend::new()));
-    let Some(agent_dir) = agent_dir else {
+    let Some(extensions_root) = extensions_root else {
         return registry;
     };
-    let extensions_root = agent_dir.join("extensions");
     // `web-assets/<name>/manifest.json` is the documented layout. Also accept
     // a manifest installed directly under `extensions/` via the sidecar ledger.
     let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -197,7 +184,7 @@ mod tests {
             r#"{"name":"web-voice","version":"0.1.0","title":"Web Voice","ui":"/extensions/web-voice/voice-input.js","assetsPrefix":"/extensions/web-voice","apiPrefix":"/api/v1/extensions/web-voice","capabilities":["stt","polish","config"]}"#,
         )
         .unwrap();
-        let registry = discover_web_extensions_in(Some(root.clone()));
+        let registry = discover_web_extensions_in(Some(root.join("extensions")));
         assert!(registry.has_backend("web-voice"));
         assert!(registry.contains("web-voice"));
         let listed = registry.list();
@@ -208,7 +195,7 @@ mod tests {
 
         // Without an installed manifest only the backend contract is known;
         // no extension route is mounted.
-        let empty = discover_web_extensions_in(Some(root));
+        let empty = discover_web_extensions_in(Some(root.join("extensions")));
         assert!(empty.has_backend("web-voice"));
         assert!(!empty.contains("web-voice"));
         assert!(empty.list().is_empty());
