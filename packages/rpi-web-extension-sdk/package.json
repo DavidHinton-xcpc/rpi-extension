@@ -1,0 +1,32 @@
+{
+  "name": "@rpi/web-extension-sdk",
+  "version": "0.1.0",
+  "description": "TypeScript declarations for rpi-web UI extension bundles",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.d.ts",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist/index.d.ts",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pi-rust/rpi-extension.git",
+    "directory": "packages/rpi-web-extension-sdk"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

@@ -11,21 +11,16 @@
  * optional extension never breaks the Web workspace.
  */
 
+import type {
+  ExtensionRegister,
+  WebExtensionManifest,
+} from "@rpi/web-extension-sdk";
 import { detectLanguage, translate } from "./i18n";
-import {
-  createExtensionHost,
-  type ExtensionHostBridge,
-  type ExtensionRegister,
-} from "./extensionHost";
+import { createExtensionHost, type ExtensionHostBridge } from "./extensionHost";
 
-export interface WebExtensionDescriptor {
+export type WebExtensionDescriptor = Partial<WebExtensionManifest> & {
   name?: string;
-  title?: string;
-  version?: string;
-  ui?: string;
-  apiPrefix?: string;
-  capabilities?: string[];
-}
+};
 
 export interface ExtensionBridgeInput {
   getElement: () => HTMLTextAreaElement | null;
@@ -119,7 +114,9 @@ export async function loadWebExtensions(
     loaded.add(ui);
     try {
       const entry = entryUrl(ui, ext.name);
-      const module = (await import(/* @vite-ignore */ entry)) as ExtensionModule;
+      const module = (await import(
+        /* @vite-ignore */ entry
+      )) as ExtensionModule;
       const register =
         typeof module.register === "function"
           ? module.register

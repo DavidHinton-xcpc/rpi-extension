@@ -12,42 +12,23 @@
  */
 
 import { useSyncExternalStore } from "react";
+import type {
+  ComposerSlotId,
+  ExtensionHostBridge,
+  ExtensionRegister,
+  SettingsSectionRegistration,
+  SlotRegistration,
+  ToolbarRegistration,
+} from "@rpi/web-extension-sdk";
 
-export type ComposerSlotId =
-  | "composer-1"
-  | "composer-2"
-  | "composer-3"
-  | "composer-4";
-
-export interface SlotRegistration {
-  /** Preferred slot among composer-1..4; omitted entries fill the next free. */
-  slot?: ComposerSlotId;
-  /** Stable id unique inside the registering extension. */
-  id?: string;
-  title: string;
-  /** Lower order sorts first (defaults to registration order). */
-  order?: number;
-  /** Fill the host button (icon) and attach listeners; return a cleanup. */
-  mount: (button: HTMLButtonElement) => void | (() => void);
-}
-
-export interface SettingsSectionRegistration {
-  id: string;
-  title: string;
-  description?: string;
-  order?: number;
-  /** Render the plugin settings form into the host-owned container. */
-  render: (container: HTMLElement) => void | (() => void);
-}
-
-export interface ToolbarRegistration {
-  id: string;
-  title: string;
-  /** Inline SVG markup for the button icon. */
-  icon: string;
-  order?: number;
-  onPress: () => void;
-}
+export type {
+  ComposerSlotId,
+  ExtensionHostBridge,
+  ExtensionRegister,
+  SettingsSectionRegistration,
+  SlotRegistration,
+  ToolbarRegistration,
+};
 
 export interface RegisteredSlot extends SlotRegistration {
   key: string;
@@ -73,38 +54,6 @@ export interface ExtensionStoreSnapshot {
   slots: RegisteredSlot[];
   settings: RegisteredSettingsSection[];
   toolbar: RegisteredToolbar[];
-}
-
-export type ExtensionRegister = (
-  host: ExtensionHostBridge,
-) =>
-  | void
-  | (() => void)
-  | Promise<void | (() => void)>;
-
-declare global {
-  interface Window {
-    __RPI_WEB_EXTENSIONS__?: Record<string, { register: ExtensionRegister }>;
-  }
-}
-
-export interface ExtensionHostBridge {
-  apiVersion: 1;
-  name: string;
-  title?: string;
-  version?: string;
-  apiPrefix?: string;
-  getElement: () => HTMLTextAreaElement | null;
-  getDraft: () => string;
-  setDraft: (value: string) => void;
-  isDisabled: () => boolean;
-  isMobile: () => boolean;
-  note: (message: string) => void;
-  registerSlot: (registration: SlotRegistration) => () => void;
-  registerSettingsSection: (
-    registration: SettingsSectionRegistration,
-  ) => () => void;
-  registerToolbar: (registration: ToolbarRegistration) => () => void;
 }
 
 let version = 0;
@@ -239,7 +188,9 @@ export function resolveComposerDock(snapshot: ExtensionStoreSnapshot) {
   const visible: RegisteredSlot[] = [];
   const folded: RegisteredSlot[] = [];
   for (const entry of sorted) {
-    const wanted = entry.slot ? Number(entry.slot.slice(-1)) - 1 : visible.length;
+    const wanted = entry.slot
+      ? Number(entry.slot.slice(-1)) - 1
+      : visible.length;
     if (visible.length >= 4 || visible[wanted]) folded.push(entry);
     else visible.push(entry);
   }

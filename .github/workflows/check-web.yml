@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'packages/rpi-web/frontend/**'
+      - 'packages/rpi-web-extension-sdk/**'
+      - 'packages/rpi-web/scripts/validate-web-extension.py'
+      - 'packages/rpi-web/scripts/test_validate_web_extension.py'
+      - 'docs/web-extension-sdk.md'
       - '.github/workflows/check-web.yml'
       - '.github/workflows/release-web.yml'
 
@@ -29,12 +33,26 @@ jobs:
           cache-dependency-path: packages/rpi-web/frontend/package-lock.json
       # Keep the same production-bundle gate as release-web.yml, before merge
       # rather than discovering browser regressions after a release tag exists.
+      - name: Build the Web extension SDK declarations
+        working-directory: packages/rpi-web-extension-sdk
+        run: |
+          npm ci
+          npm run build
       - name: Build and verify the production frontend
         working-directory: packages/rpi-web/frontend
         run: |
           npm ci
           npx playwright install --with-deps chromium
           npm run e2e:production
+      - name: Verify Web extension SDK and manifest validator
+        run: |
+          cd packages/rpi-web-extension-sdk
+          npm ci
+          npm run build
+          npm test
+          cd ../rpi-web/scripts
+          python3 -m unittest discover -s . -p 'test_validate_web_extension.py' -v
+          python3 validate-web-extension.py --web-assets-dir ../../web-voice/web-assets
       - name: Preserve failed browser diagnostics
         if: failure()
         uses: actions/upload-artifact@v4

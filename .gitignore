@@ -18,3 +18,5 @@ packages/rpi-web/assets/
 
 # Local-only helper scripts (contain machine-specific paths)
 packages/rpi-web/scripts/dev-frontend.sh
+packages/rpi-web-extension-sdk/node_modules/
+packages/rpi-web-extension-sdk/dist/

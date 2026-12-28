@@ -24,7 +24,8 @@
     "remark-gfm": "^4.0.0",
     "remark-parse": "^11.0.0",
     "unified": "^11.0.5",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "@rpi/web-extension-sdk": "file:../../rpi-web-extension-sdk"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
