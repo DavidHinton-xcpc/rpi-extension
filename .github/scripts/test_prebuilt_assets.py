@@ -436,6 +436,28 @@ class PrebuiltAssetsTests(unittest.TestCase):
                 assets._mirror_object({}, self.tag, path)
         self.assertEqual([call.args[1] for call in request.call_args_list], ["HEAD", "GET"])
 
+    def test_split_package_tag_handles_hyphenated_preview_versions(self):
+        metadata = {"workspace_members": ["w", "web"], "packages": [
+            {"id": "w", "name": "web"},
+            {"id": "web", "name": "web-voice"},
+            {"id": "demo", "name": "rpi-demo"},
+        ]}
+        self.assertEqual(
+            assets.split_package_tag("web-voice-v0.1.0-voice.3", metadata),
+            ("web-voice", "0.1.0-voice.3"),
+        )
+        self.assertEqual(
+            assets.split_package_tag("web-voice-v0.1.0-voice.3-preview", metadata),
+            ("web-voice", "0.1.0-voice.3-preview"),
+        )
+        self.assertEqual(
+            assets.split_package_tag("web-v1.2.3", metadata), ("web", "1.2.3")
+        )
+        self.assertEqual(
+            assets.split_package_tag("rpi-demo-v1.2.3", metadata),
+            ("rpi-demo", "1.2.3"),
+        )
+
     def test_rustfs_dry_run_lists_destinations_without_secrets(self):
         archive = self.root / "rpi-demo-1.2.3-x86_64.zip"
         archive.write_bytes(b"release")

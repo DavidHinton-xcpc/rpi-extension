@@ -580,13 +580,34 @@ def mirror_upload(config, files, *, dry_run=False):
             _mirror_object(config, tag, path)
 
 
+def split_package_tag(tag, metadata):
+    """Split `<package>-v<version>` using known workspace package names.
+
+    Preview versions can themselves contain `-v` (for example
+    `web-voice-v0.1.0-voice.3`), so a plain rsplit("-v", 1) mis-parses the
+    package name. Prefer the longest matching workspace package prefix, then
+    fall back to the legacy rsplit for synthetic/unknown tags.
+    """
+    workspace = set(metadata.get("workspace_members", []))
+    known = sorted(
+        (package["name"] for package in metadata.get("packages", []) if package["id"] in workspace),
+        key=len,
+        reverse=True,
+    )
+    for package_name in known:
+        prefix = f"{package_name}-v"
+        if tag.startswith(prefix) and len(tag) > len(prefix):
+            return package_name, tag[len(prefix):]
+    return tuple(tag.rsplit("-v", 1))
+
+
 def publish(args):
     root = pathlib.Path(args.output)
     # Validate all platforms and prepare all manifests before any upload.
     prepared = []
     for tag in json.loads(args.tags):
-        name, version = tag.rsplit("-v", 1)
         metadata = workspace_metadata(getattr(args, "metadata_root", None))
+        name, version = split_package_tag(tag, metadata)
         expected_targets = package_targets_by_name(metadata, name)
         fragments = collect(root, f"{name}.*.json", args.source_ref, expected_targets)
         first = fragments[0]
