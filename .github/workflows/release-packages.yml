@@ -121,7 +121,7 @@ jobs:
           packages = {f"{p['name']}-v{p['version']}": p for p in metadata['packages'] if p['id'] in metadata['workspace_members']}
           args = ['cargo', 'build', '--release', '--locked', '--lib']
           for tag in tags:
-              if not isinstance(tag, str) or not re.fullmatch(r'[A-Za-z0-9_-]+-v[0-9]+\.[0-9]+\.[0-9]+', tag):
+              if not isinstance(tag, str) or not re.fullmatch(r'[A-Za-z0-9_-]+-v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z]+(?:\.[0-9]+)?)?', tag):
                   raise ValueError(f'Invalid package tag: {tag!r}')
               package = packages[tag]
               if not any('cdylib' in t['crate_types'] for t in package['targets']):
