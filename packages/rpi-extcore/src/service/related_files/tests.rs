@@ -663,3 +663,41 @@ async fn related_download_serves_recorded_outside_files_but_refuses_unrecorded_o
     cleanup(service, project, task).await;
     std::fs::remove_dir_all(outside_dir).unwrap();
 }
+
+#[tokio::test]
+async fn related_download_serves_unrecorded_uploads_but_refuses_other_hidden_paths() {
+    let (service, project, task) = fixture(move |_| history_page(vec![], false, 0, 0)).await;
+    std::fs::create_dir_all(project.join(".rpi/uploads")).unwrap();
+    let upload_name = "b2778cc0-913a-4ff9-972c-b9290975bfb3-shot.jpg";
+    let upload_rel = format!(".rpi/uploads/{upload_name}");
+    std::fs::write(project.join(&upload_rel), b"jpeg-bytes").unwrap();
+    let hidden_name = "b2778cc0-913a-4ff9-972c-b9290975bfb3-secret.txt";
+    let hidden_rel = format!(".rpi/{hidden_name}");
+    std::fs::write(project.join(&hidden_rel), b"private").unwrap();
+    let bogus_upload_rel = ".rpi/uploads/not-a-uuid-shot.jpg";
+    std::fs::write(project.join(bogus_upload_rel), b"private").unwrap();
+
+    let project_id = service.projects.read().await.entries[0].id.clone();
+
+    // A user-message attachment has no file-tool record, yet its upload path
+    // is inside the controlled upload boundary and must download.
+    let download = download_related_file(&service, &project_id, "session", &upload_rel)
+        .await
+        .unwrap();
+    assert_eq!(download.file_name, upload_name);
+    assert_eq!(download.bytes, b"jpeg-bytes");
+
+    // Paths under `.rpi` that are not valid uploads remain hidden.
+    assert!(
+        download_related_file(&service, &project_id, "session", &hidden_rel)
+            .await
+            .is_err()
+    );
+    assert!(
+        download_related_file(&service, &project_id, "session", bogus_upload_rel)
+            .await
+            .is_err()
+    );
+
+    cleanup(service, project, task).await;
+}

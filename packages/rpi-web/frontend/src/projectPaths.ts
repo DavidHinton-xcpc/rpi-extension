@@ -134,6 +134,20 @@ export function isSiblingProjectPath(
   return source.startsWith(trimmed.slice(0, slash) + "/");
 }
 
+/**
+ * Whether a project-relative path is a controlled browser upload under
+ * `.rpi/uploads/<uuid>-…`, the one hidden upload exception the server serves.
+ */
+export function isUploadRelative(path: string): boolean {
+  const parts = path.replace(/\\/g, "/").split("/");
+  return (
+    parts.length === 3 &&
+    parts[0].toLowerCase() === ".rpi" &&
+    parts[1].toLowerCase() === "uploads" &&
+    UUID_UPLOAD.test(parts[2] ?? "")
+  );
+}
+
 /** Related-file records outside a browsable root can carry absolute paths. */
 export function isAbsoluteFilePath(path: string): boolean {
   return (

@@ -24,7 +24,11 @@ import { ProjectImageContext } from "./projectImages";
 import { projectFilePreviewKind } from "./projectFileKind";
 import { ProjectBaseContext, projectDirname } from "./projectBase";
 import { readPreviewLink, writePreviewLink } from "./previewLink";
-import { absoluteProjectPath, isAbsoluteFilePath } from "./projectPaths";
+import {
+  absoluteProjectPath,
+  isAbsoluteFilePath,
+  isUploadRelative,
+} from "./projectPaths";
 import {
   downloadErrorMessage,
   downloadProjectFileAsBlob,
@@ -145,11 +149,14 @@ export function FilePreview({
   const [copied, setCopied] = useState("");
   const [downloadNotice, setDownloadNotice] = useState("");
   /** Let the browser navigate the opaque attachment response directly. */
+  const downloadSessionId = isUploadRelative(shownPath)
+    ? undefined
+    : file.sessionId;
   const downloadUrl = projectDownloadUrl(
     project.id,
     shownPath,
     targetRoot,
-    file.sessionId,
+    downloadSessionId,
   );
   const downloadName = projectDownloadName(shownPath);
   /**
@@ -171,7 +178,7 @@ export function FilePreview({
     setDownloadNotice("");
     void downloadProjectFileAsBlob(project.id, shownPath, {
       root: targetRoot,
-      sessionId: file.sessionId,
+      sessionId: downloadSessionId,
       fileName: downloadName,
     }).catch((cause: unknown) =>
       setDownloadNotice(downloadErrorMessage(cause, zh)),

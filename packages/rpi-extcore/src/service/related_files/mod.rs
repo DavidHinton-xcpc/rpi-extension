@@ -628,6 +628,14 @@ pub async fn download_related_file(
 ) -> Result<workspace::ProjectDownload, (ReplyKind, Value)> {
     let records = session_records(state, project_id, session_id).await?;
     let requested = requested_path.replace('\\', "/");
+    // A browser upload is always addressable by its project-relative path
+    // inside `.rpi/uploads/<uuid>-…`, even when it was only attached to a
+    // user message and never passed to a file tool. Let the regular upload
+    // boundary validate it instead of requiring a tool record; unrelated
+    // paths still require a recorded file-tool call below.
+    if workspace::is_upload_relative(&requested) {
+        return workspace::download_at(&records.project, "", &requested).await;
+    }
     // Resolve the client target to the exact spelling a tool call recorded.
     // The client may send an absolute path (outside/hidden rows) or a
     // root-relative `relative` path (project/worktree/readRoot/upload rows).

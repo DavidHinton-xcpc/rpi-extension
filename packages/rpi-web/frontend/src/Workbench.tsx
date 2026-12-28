@@ -39,7 +39,11 @@ import {
   projectDownloadName,
   projectDownloadUrl,
 } from "./projectDownload";
-import { absoluteProjectPath, isAbsoluteFilePath } from "./projectPaths";
+import {
+  absoluteProjectPath,
+  isAbsoluteFilePath,
+  isUploadRelative,
+} from "./projectPaths";
 import { isRichPreviewPath } from "./projectFileKind";
 
 export function useStoredNumber(
@@ -154,6 +158,15 @@ function viewKey(view: View) {
   // relatedSession is download context, not file identity: opening a file
   // from Related after viewing it from Files reuses the same open tab.
   return `${view.mode}:${view.staged}:${view.root ?? ""}:${view.path}`;
+}
+/**
+ * Browser uploads under `.rpi/uploads/<uuid>-…` are already guarded by the
+ * upload-only download boundary. Related-row session context is for paths
+ * outside the browsable roots, so omitting it for uploads keeps attachment
+ * downloads working when the path was only mentioned in a user message.
+ */
+function relatedDownloadSession(view: View) {
+  return isUploadRelative(view.path) ? undefined : view.relatedSession;
 }
 
 export function Workbench({
@@ -311,7 +324,7 @@ export function Workbench({
     setDownloadError("");
     void downloadProjectFileAsBlob(project.id, view.path, {
       root: view.root,
-      sessionId: view.relatedSession,
+      sessionId: relatedDownloadSession(view),
       fileName: projectDownloadName(view.path),
     }).catch((cause: unknown) =>
       setDownloadError(downloadErrorMessage(cause, zh)),
@@ -392,7 +405,10 @@ export function Workbench({
         link = projectFileLink(file.path, project);
         if (link) relative = link.path;
       }
-      const sessionContext = sessionId ? { relatedSession: sessionId } : {};
+      const sessionContext =
+        sessionId && file.scope !== "upload"
+          ? { relatedSession: sessionId }
+          : {};
       const view: View = link
         ? {
             path: link.path,
@@ -762,7 +778,7 @@ export function Workbench({
                   project.id,
                   active.path,
                   active.root,
-                  active.relatedSession,
+                  relatedDownloadSession(active),
                 )}
                 download={projectDownloadName(active.path)}
                 rel="noopener"

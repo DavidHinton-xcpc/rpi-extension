@@ -839,6 +839,86 @@ test("related rows download with session context on iPadOS Safari blob path", as
   }
 });
 
+test("related upload rows download without session context on iPadOS Safari blob path", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    userAgent:
+      "Mozilla/5.0 (iPad; CPU OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1",
+  });
+  const page = await context.newPage();
+  const uploadPath =
+    ".rpi/uploads/b2778cc0-913a-4ff9-972c-b9290975bfb3-shot.jpg";
+  const downloads: Array<{
+    path: string | null;
+    root: string | null;
+    sessionId: string | null;
+  }> = [];
+  try {
+    await mockHost(page, {});
+    await page.route("**/api/v1/**", async (route: Route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/api/v1/projects/project-a/related-files") {
+        return route.fulfill({
+          json: {
+            files: [
+              {
+                path: uploadPath,
+                relative: uploadPath,
+                scope: "upload",
+                ops: ["read"],
+                count: 1,
+                root: null,
+              },
+            ],
+            truncated: false,
+          },
+        });
+      }
+      if (url.pathname.endsWith("/download")) {
+        downloads.push({
+          path: url.searchParams.get("path"),
+          root: url.searchParams.get("root"),
+          sessionId: url.searchParams.get("sessionId"),
+        });
+        return route.fulfill({
+          status: 200,
+          contentType: "application/octet-stream",
+          body: Buffer.from("jpeg-bytes"),
+        });
+      }
+      if (url.pathname.endsWith("/image")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "image/jpeg",
+          body: Buffer.from("jpeg-bytes"),
+        });
+      }
+      return route.fallback();
+    });
+    await page.goto("/?session=session-1");
+    await expect(
+      page.getByRole("heading", { name: "Mock session" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Toggle project files" }).click();
+    await page.getByRole("tab", { name: "Related" }).click();
+    await page.getByRole("button", { name: "shot.jpg", exact: true }).click();
+
+    const dialog = page.getByRole("dialog", { name: "File preview" });
+    await expect(dialog).toBeVisible();
+    const started = page.waitForEvent("download");
+    await dialog.locator(".file-preview-icon[aria-label='Download']").click();
+    expect((await started).suggestedFilename()).toBe(
+      "b2778cc0-913a-4ff9-972c-b9290975bfb3-shot.jpg",
+    );
+    expect(downloads).toEqual([
+      { path: uploadPath, root: null, sessionId: null },
+    ]);
+  } finally {
+    await context.close();
+  }
+});
+
 test("related files report which limit cut the list short", async ({
   page,
 }: {
