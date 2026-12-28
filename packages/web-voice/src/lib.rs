@@ -1,6 +1,6 @@
-//! rpi-voice-input — Web voice dictation & prompt polish extension.
+//! web-voice — Web voice dictation & prompt polish extension.
 //!
-//! The browser UI (`web-assets/rpi_voice_input/ui/`) is installed as a
+//! The browser UI (`web-assets/web_voice/ui/`) is installed as a
 //! sidecar asset and discovered by rpi-web from disk. The host-side STT /
 //! polish proxy lives in `rpi-httpcore` and is mounted only while this
 //! extension's manifest is installed, so no plugin code ever runs inside the
@@ -14,7 +14,7 @@
 use rpi_plugin_sdk::PluginApi;
 use serde_json::json;
 
-const EXTENSION_NAME: &str = "rpi-voice-input";
+const EXTENSION_NAME: &str = "web-voice";
 const EXTENSION_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn agent_dir() -> std::path::PathBuf {
@@ -38,7 +38,7 @@ fn voice_input_command(_args_json, out, _user_data) {
     let web_assets = agent_dir()
         .join("extensions")
         .join("web-assets")
-        .join("rpi_voice_input");
+        .join("web_voice");
     out.write(json!({
         "name": EXTENSION_NAME,
         "version": EXTENSION_VERSION,
@@ -63,9 +63,9 @@ fn register_plugin(api: &PluginApi) -> i32 {
     }
     if let Some(register_command) = api.register_command {
         let _ = register_command(
-            rpi_plugin_sdk::StbStringRef::from_str("voice-input"),
+            rpi_plugin_sdk::StbStringRef::from_str("web-voice"),
             rpi_plugin_sdk::StbStringRef::from_str(
-                "Show rpi-voice-input configuration and Web UI status",
+                "Show web-voice configuration and Web UI status",
             ),
             voice_input_command,
         );

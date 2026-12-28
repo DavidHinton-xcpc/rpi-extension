@@ -40,7 +40,7 @@ members = [
     "packages/rpi-tts",
     "packages/rpi-provider",
     "packages/rpi-web",
-    "packages/rpi-voice-input",
+    "packages/web-voice",
     "packages/rpi-extcore",
     "packages/rpi-host",
     "packages/rpi-node-core",

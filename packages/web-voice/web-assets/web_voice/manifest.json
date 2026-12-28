@@ -1,0 +1,13 @@
+{
+  "name": "web-voice",
+  "version": "0.1.0-voice.3",
+  "title": "Web Voice",
+  "ui": "/extensions/web-voice/voice-input.js",
+  "assetsPrefix": "/extensions/web-voice",
+  "apiPrefix": "/api/v1/extensions/web-voice",
+  "capabilities": [
+    "stt",
+    "polish",
+    "config"
+  ]
+}

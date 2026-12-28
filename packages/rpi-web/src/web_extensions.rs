@@ -121,7 +121,7 @@ pub(crate) fn discover_web_extensions(_config: &AppConfig) -> WebExtensionRegist
         {
             continue;
         }
-        // The Web plugin owns its static UI. The `rpi-voice-input` API is
+        // The Web plugin owns its static UI. The `web-voice` API is
         // built into rpi-httpcore and mounted only while this manifest exists.
         let api_prefix = manifest
             .api_prefix
@@ -130,7 +130,7 @@ pub(crate) fn discover_web_extensions(_config: &AppConfig) -> WebExtensionRegist
         let ui_dir = assets_dir.join("ui");
         let assets_dir = if ui_dir.is_dir() { ui_dir } else { assets_dir };
         let ui = if manifest.ui.is_empty() {
-            format!("/extensions/{name}/voice-input.js")
+            format!("/extensions/{name}/ui.js")
         } else {
             if let Err(problem) = check_ui(&name, &manifest.ui, &assets_dir) {
                 eprintln!("[rpi-web] warning: plugin {name} {problem}");

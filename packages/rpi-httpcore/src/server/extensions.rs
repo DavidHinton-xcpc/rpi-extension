@@ -9,7 +9,7 @@
 //! the Web server process, so an installed extension can never destabilize the
 //! HTTP owner or the RPC session children.
 //!
-//! The `rpi-voice-input` API (`/api/v1/extensions/rpi-voice-input/api/...`) is
+//! The `web-voice` API (`/api/v1/extensions/web-voice/api/...`) is
 //! implemented in [`voice_input`] and only mounted when that extension's
 //! manifest is present.
 
@@ -55,7 +55,7 @@ impl WebExtensionManifest {
     ///
     /// The disk discovery path uses `web-assets/<name>/`; packages installed
     /// through rpi's sidecar ledger land their files directly under
-    /// `extensions/` (for example `extensions/web-assets/rpi_voice_input/`).
+    /// `extensions/` (for example `extensions/web-assets/web_voice/`).
     pub fn assets_dir(&self) -> PathBuf {
         let normalized = self.name.replace('-', "_");
         web_assets_root().join(&normalized)
@@ -296,13 +296,13 @@ mod tests {
     #[test]
     fn manifest_normalizes_camel_case_and_rejects_bad_names() {
         let manifest: WebExtensionManifest = serde_json::from_str(
-            r#"{"name":"rpi-voice-input","version":"0.1.0","assetsPrefix":"/extensions/rpi-voice-input","apiPrefix":"/api/v1/extensions/rpi-voice-input"}"#,
+            r#"{"name":"web-voice","version":"0.1.0","assetsPrefix":"/extensions/web-voice","apiPrefix":"/api/v1/extensions/web-voice"}"#,
         )
         .unwrap();
-        assert_eq!(manifest.name, "rpi-voice-input");
+        assert_eq!(manifest.name, "web-voice");
         assert_eq!(
             manifest.api_prefix.as_deref(),
-            Some("/api/v1/extensions/rpi-voice-input")
+            Some("/api/v1/extensions/web-voice")
         );
 
         let registry = WebExtensionRegistry::default();

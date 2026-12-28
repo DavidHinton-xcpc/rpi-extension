@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.17-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.16-preview...rpi-web-v0.2.17-preview) - 2026-12-28
+
+### Added
+
+- *(web)* host-owned E1 composer dock with generic extension slots (`registerSlot`, `registerSettingsSection`, `registerToolbar`), one-to-six-line auto-growing composer textarea and an Extensions settings entry ([#641](https://github.com/pi-rust/rpi-extension/pull/641), closes [#638](https://github.com/pi-rust/rpi-extension/issues/638))
+
+### Changed
+
+- *(web)* renamed the Web voice plugin from `rpi-voice-input` to `web-voice`; the UI now registers through the generic extension API, mounts in the E1 composer dock and opens its settings form in the host Extensions dialog ([#640](https://github.com/pi-rust/rpi-extension/issues/640))
+- *(web)* removed the legacy `window.__RPI_VOICE_INPUT__` / `rpi-voice-input` compatibility bridge from the host extension loader
+
+### Removed
+
+- *(web)* removed the old `.composer-options` DOM injection and self-built settings overlay from the voice plugin
+
 ## [0.2.16-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.15-preview...rpi-web-v0.2.16-preview) - 2026-12-27
 
 ### Added

@@ -1,7 +1,7 @@
 /**
- * rpi-voice-input — Web UI plugin for rpi-web.
+ * web-voice — Web UI plugin for rpi-web.
  *
- * Mounted automatically when the `rpi-voice-input` extension is installed.
+ * Mounted automatically when the `web-voice` extension is installed.
  *
  * - Hold Space >300ms (desktop) or hold the mic button (mobile / mouse) to
  *   record; release to transcribe and insert at the current caret. Short Space
@@ -21,7 +21,7 @@
  *   dual-path composer insertion (host bridge + native React value setter).
  */
 
-const API = "/api/v1/extensions/rpi-voice-input/api";
+const API = "/api/v1/extensions/web-voice/api";
 // Space push-to-talk threshold: <= HOLD_MS keeps native space input, > HOLD_MS starts recording.
 const HOLD_MS = 300;
 const MIN_RECORD_MS = 450;
@@ -118,10 +118,6 @@ interface ExtensionHostBridge extends ComposerHost {
   }) => () => void;
 }
 
-interface VoiceInputHost {
-  register: (composer: ComposerHost) => () => void;
-}
-
 interface PublicConfig {
   stt: EndpointPublic;
   polish: EndpointPublic;
@@ -140,7 +136,6 @@ interface EndpointPublic {
 
 declare global {
   interface Window {
-    __RPI_VOICE_INPUT__?: VoiceInputHost;
     __RPI_WEB_EXTENSIONS__?: Record<
       string,
       { register: (host: unknown) => () => void }
@@ -456,7 +451,6 @@ class VoiceInputPlugin {
 
   constructor() {
     createStyles();
-    window.__RPI_VOICE_INPUT__ = { register: (host) => this.attach(host) };
     void this.loadConfig();
     window.addEventListener("keydown", this.onKeyDown, true);
     window.addEventListener("keyup", this.onKeyUp, true);
@@ -1247,7 +1241,7 @@ class VoiceInputPlugin {
       if (ev.data && ev.data.size > 0) this.chunks.push(ev.data);
     };
     recorder.onerror = (ev) => {
-      console.error("[rpi-voice-input] MediaRecorder error", ev);
+      console.error("[web-voice] MediaRecorder error", ev);
       if (this.phase === "recording") {
         this.notify(
           tr("录音过程出错，请重试", "Recording error, please try again"),
@@ -1744,10 +1738,7 @@ function boot() {
     return plugin.attach(host as ComposerHost);
   };
   const registry = (window.__RPI_WEB_EXTENSIONS__ ??= {});
-  registry["rpi-voice-input"] = { register };
-  if (!window.__RPI_VOICE_INPUT__) {
-    window.__RPI_VOICE_INPUT__ = { register };
-  }
+  registry["web-voice"] = { register };
 }
 
 boot();

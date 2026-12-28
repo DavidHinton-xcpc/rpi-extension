@@ -1,9 +1,9 @@
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  base: "/extensions/rpi-voice-input/",
+  base: "/extensions/web-voice/",
   build: {
-    outDir: "../web-assets/rpi_voice_input/ui",
+    outDir: "../web-assets/web_voice/ui",
     emptyOutDir: true,
     sourcemap: false,
     rollupOptions: {

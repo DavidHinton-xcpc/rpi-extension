@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.0-voice.3] (voice-preview)(https://github.com/pi-rust/rpi-extension/compare/rpi-voice-input-v0.1.0-voice.2...web-voice-v0.1.0-voice.3) - 2026-12-28
+
+### Changed
+
+- Renamed the Web voice plugin from `rpi-voice-input` to `web-voice` (package, crate, assets directory, manifest name/title/URLs, frontend registration key and host hardcoded routes/fallback).
+- Moved settings access into the host-owned E1 composer dock (`composer-6` Extensions settings dialog) and dropped the legacy `window.__RPI_VOICE_INPUT__` bridge.
+- Preserved `~/.rpi/agent/voice-input.json` as the on-disk config path so existing API keys and settings carry over without migration.
+
 ## [0.1.0-voice.2] (voice-preview)(https://github.com/pi-rust/rpi-extension/compare/rpi-voice-input-v0.1.0-voice.1...rpi-voice-input-v0.1.0-voice.2) - 2026-12-25
 
 ### Fixed

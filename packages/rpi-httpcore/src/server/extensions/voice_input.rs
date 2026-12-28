@@ -1,7 +1,7 @@
-//! Built-in host-side API for the `rpi-voice-input` Web extension.
+//! Built-in host-side API for the `web-voice` Web extension.
 //!
 //! Only mounted when the extension's `manifest.json` is discovered under
-//! `~/.rpi/agent/extensions/web-assets/rpi_voice_input/`. When the extension
+//! `~/.rpi/agent/extensions/web-assets/web_voice/`. When the extension
 //! is not installed these routes do not exist and rpi-web behaves exactly as
 //! before.
 //!
@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub const EXTENSION_NAME: &str = "rpi-voice-input";
+pub const EXTENSION_NAME: &str = "web-voice";
 
 // Self-hosted dictation has no recording duration cap. Base64 inflates payload
 // size by 4/3 (~10 MB/min for 16 kHz mono Opus/WebM is far smaller, but raw WAV
@@ -366,17 +366,17 @@ fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/extensions/rpi-voice-input/api/health", get(health))
+        .route("/api/v1/extensions/web-voice/api/health", get(health))
         .route(
-            "/api/v1/extensions/rpi-voice-input/api/config",
+            "/api/v1/extensions/web-voice/api/config",
             get(get_config).post(set_config),
         )
         .route(
-            "/api/v1/extensions/rpi-voice-input/api/stt",
+            "/api/v1/extensions/web-voice/api/stt",
             post(stt).layer(DefaultBodyLimit::max(STT_JSON_BODY_LIMIT)),
         )
         .route(
-            "/api/v1/extensions/rpi-voice-input/api/polish",
+            "/api/v1/extensions/web-voice/api/polish",
             post(polish).layer(DefaultBodyLimit::disable()),
         )
 }
@@ -1225,7 +1225,7 @@ mod tests {
         let stt_response = router
             .clone()
             .oneshot(
-                Request::post("/api/v1/extensions/rpi-voice-input/api/stt")
+                Request::post("/api/v1/extensions/web-voice/api/stt")
                     .header("host", "localhost:3030")
                     .header("content-type", "application/json")
                     .header("x-rpi-web", "1")
@@ -1253,7 +1253,7 @@ mod tests {
         let polish_response = router
             .clone()
             .oneshot(
-                Request::post("/api/v1/extensions/rpi-voice-input/api/polish")
+                Request::post("/api/v1/extensions/web-voice/api/polish")
                     .header("host", "localhost:3030")
                     .header("content-type", "application/json")
                     .header("x-rpi-web", "1")
@@ -1282,7 +1282,7 @@ mod tests {
         let huge_response = router
             .clone()
             .oneshot(
-                Request::post("/api/v1/extensions/rpi-voice-input/api/polish")
+                Request::post("/api/v1/extensions/web-voice/api/polish")
                     .header("host", "localhost:3030")
                     .header("content-type", "application/json")
                     .header("x-rpi-web", "1")
@@ -1402,7 +1402,7 @@ mod tests {
             serde_json::to_vec(&json!({"audio": b64, "mimeType": "audio/wav"})).unwrap();
         let response = router
             .oneshot(
-                Request::post("/api/v1/extensions/rpi-voice-input/api/stt")
+                Request::post("/api/v1/extensions/web-voice/api/stt")
                     .header("host", "localhost:3030")
                     .header("content-type", "application/json")
                     .header("x-rpi-web", "1")

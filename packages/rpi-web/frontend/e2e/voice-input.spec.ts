@@ -1,4 +1,4 @@
-/* Regression tests for the rpi-voice-input Web plugin:
+/* Regression tests for the web-voice Web plugin:
  * 1. Space hold >300ms records without ever inserting a space; <=300ms types a space.
  * 2. Toolbar buttons are icon-only, frameless, 12px icons, larger hit area and zero tap feedback.
  * 3. Recording, STT and polish timers update every 0.1s in the top toast (no button labels).
@@ -27,10 +27,10 @@ const capabilities = {
   parityComplete: false,
   webExtensions: [
     {
-      name: "rpi-voice-input",
-      version: "0.1.0-voice.2",
-      ui: "/extensions/rpi-voice-input/voice-input.js",
-      apiPrefix: "/api/v1/extensions/rpi-voice-input",
+      name: "web-voice",
+      version: "0.1.0-voice.3",
+      ui: "/extensions/web-voice/voice-input.js",
+      apiPrefix: "/api/v1/extensions/web-voice",
     },
   ],
 };
@@ -46,7 +46,7 @@ const session = {
 const builtBundle = readFileSync(
   resolve(
     process.cwd(),
-    "../../rpi-voice-input/web-assets/rpi_voice_input/ui/voice-input.js",
+    "../../web-voice/web-assets/web_voice/ui/voice-input.js",
   ),
   "utf8",
 );
@@ -64,7 +64,7 @@ async function mockHost(
       success: true,
       data,
     });
-    if (pathname.startsWith("/api/v1/extensions/rpi-voice-input/api/")) {
+    if (pathname.startsWith("/api/v1/extensions/web-voice/api/")) {
       if (pathname.endsWith("/config")) {
         return route.fulfill({
           json: {
@@ -154,7 +154,7 @@ async function mockHost(
     return route.fulfill({ json: response({}) });
   });
 
-  await page.route("**/extensions/rpi-voice-input/voice-input.js", (route) =>
+  await page.route("**/extensions/web-voice/voice-input.js", (route) =>
     route.fulfill({
       status: 200,
       contentType: "text/javascript; charset=utf-8",
@@ -196,7 +196,7 @@ test("a missing UI warns, survives session selection and permits retry", async (
   await page.goto(`/?session=${sessionId}`);
   await expect(page.locator(".composer-dock .vi-mic")).toBeVisible();
   await expect(page.locator(".transcript-note")).toHaveText(
-    "Plugin rpi-voice-input UI failed to load.",
+    "Plugin web-voice UI failed to load.",
   );
   expect(warnings.filter((text) => text.includes(voice.ui))).toHaveLength(1);
   expect(attempts).toBe(2);
@@ -205,16 +205,32 @@ test("a missing UI warns, survives session selection and permits retry", async (
   await expect(composer).toHaveValue("still editable");
 });
 
+test("voice UI module without register is ignored without breaking the host", async ({
+  page,
+}) => {
+  await mockHost(page);
+  const [voice] = capabilities.webExtensions;
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  await page.route(`**${voice.ui}`, (route) =>
+    route.fulfill({ contentType: "text/javascript", body: "export {}" }),
+  );
+  await page.goto(`/?session=${sessionId}`);
+  await expect(page.locator(".composer textarea")).toBeEditable();
+  expect(warnings.filter((text) => text.includes(voice.ui))).toHaveLength(0);
+});
+
 for (const [failure, script] of [
   ["module evaluation", 'throw new Error("evaluation failed")'],
-  ["missing registration", "export {}"],
   [
     "async registration",
-    'window.__RPI_VOICE_INPUT__ = { async register() { throw new Error("registration failed") } }',
+    'window.__RPI_WEB_EXTENSIONS__ = { "web-voice": { async register() { throw new Error("registration failed") } } }',
   ],
   [
     "registration",
-    'window.__RPI_VOICE_INPUT__ = { register() { throw new Error("registration failed") } }',
+    'window.__RPI_WEB_EXTENSIONS__ = { "web-voice": { register() { throw new Error("registration failed") } } }',
   ],
 ]) {
   test(`voice UI ${failure} failure leaves other plugins and the composer usable`, async ({
@@ -249,13 +265,13 @@ for (const [failure, script] of [
     await warning;
     await expect(page.locator("body")).toHaveAttribute("data-other", "ready");
     await expect(page.locator(".transcript-note")).toHaveText(
-      "插件 rpi-voice-input 界面加载失败。",
+      "插件 web-voice 界面加载失败。",
     );
     await expect(page.locator(".composer textarea")).toBeEditable();
   });
 }
 
-test.describe("rpi-voice-input core behaviors", () => {
+test.describe("web-voice core behaviors", () => {
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
       localStorage.setItem("rpi-web-language", "zh");
@@ -419,11 +435,11 @@ test.describe("rpi-voice-input core behaviors", () => {
   }) => {
     test.skip(browserName !== "chromium", "chromium-only");
     await mockHost(page);
-    await page.route("**/api/v1/extensions/rpi-voice-input/api/stt", (route) =>
+    await page.route("**/api/v1/extensions/web-voice/api/stt", (route) =>
       route.fulfill({ json: { ok: true, text: "延迟识别" } }),
     );
     await page.route(
-      "**/api/v1/extensions/rpi-voice-input/api/polish",
+      "**/api/v1/extensions/web-voice/api/polish",
       (route) => route.fulfill({ json: { ok: true, text: "延迟润色" } }),
     );
     await page.goto(`/?session=${sessionId}`);
@@ -616,7 +632,7 @@ test.describe("rpi-voice-input core behaviors", () => {
     await mockHost(page);
     let sttCalls = 0;
     await page.route(
-      "**/api/v1/extensions/rpi-voice-input/api/stt",
+      "**/api/v1/extensions/web-voice/api/stt",
       (route) => {
         sttCalls += 1;
         return route.fulfill({ json: { ok: true, text: "识别的文字" } });
@@ -767,7 +783,7 @@ test.describe("rpi-voice-input core behaviors", () => {
     await mockHost(page, "https://api.deepseek.com/v1", "deepseek-asr");
     let sttBody: { audio?: string; mimeType?: string } | null = null;
     await page.route(
-      "**/api/v1/extensions/rpi-voice-input/api/stt",
+      "**/api/v1/extensions/web-voice/api/stt",
       (route) => {
         sttBody = route.request().postDataJSON() as {
           audio?: string;

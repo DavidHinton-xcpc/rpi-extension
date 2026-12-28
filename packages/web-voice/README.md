@@ -1,4 +1,4 @@
-# rpi-voice-input
+# web-voice
 
 Web 语音输入与提示词润色插件（rpi-web 专用）。
 
@@ -15,14 +15,14 @@ Web 语音输入与提示词润色插件（rpi-web 专用）。
 ## 安装
 
 ```bash
-rpi install rpi-voice-input --github pi-rust/rpi-extension --version 0.1.0-voice.2
+rpi install web-voice --github pi-rust/rpi-extension --version 0.1.0-voice.3
 ```
 
-安装后重启 `rpi --webserver`（或 `rpi --web`）。插件会在 `~/.rpi/agent/extensions/web-assets/rpi_voice_input/` 提供静态 UI 与安装标记，rpi-web 会自动发现并加载；未安装时 rpi-web 行为完全不变。
+安装后重启 `rpi --webserver`（或 `rpi --web`）。插件会在 `~/.rpi/agent/extensions/web-assets/web_voice/` 提供静态 UI 与安装标记，rpi-web 会自动发现并加载；未安装时 rpi-web 行为完全不变。
 
 ## 配置
 
-Web 输入框旁的设置图标按钮可配置接口；也可编辑 `~/.rpi/agent/voice-input.json`：
+Web 输入框左上角 composer dock 的固定设置按钮（扩展设置入口）可配置接口；也可编辑 `~/.rpi/agent/voice-input.json`：
 
 ```json
 {
@@ -32,15 +32,15 @@ Web 输入框旁的设置图标按钮可配置接口；也可编辑 `~/.rpi/agen
 }
 ```
 
-环境变量：`RPI_VOICE_INPUT_STT_BASE_URL` / `_MODEL` / `_API_KEY`、`RPI_VOICE_INPUT_POLISH_BASE_URL` / `_MODEL` / `_API_KEY`、`RPI_VOICE_INPUT_LANGUAGE`。
+环境变量：`RPI_VOICE_INPUT_STT_BASE_URL` / `_MODEL` / `_API_KEY`、`RPI_VOICE_INPUT_POLISH_BASE_URL` / `_MODEL` / `_API_KEY`、`RPI_VOICE_INPUT_LANGUAGE`（为兼容已部署的宿主机保留旧环境变量名）。
 
 ## 本地构建 Web UI
 
-`web-assets/rpi_voice_input/ui/` 是提交到仓库的构建产物（用于打包 sidecar 资源）。修改 `web/src/main.ts` 后：
+`web-assets/web_voice/ui/` 是提交到仓库的构建产物（用于打包 sidecar 资源）。修改 `web/src/main.ts` 后：
 
 ```bash
 # 在 packages/rpi-web/frontend 下 npm ci 后：
-cd packages/rpi-voice-input/web
+cd packages/web-voice/web
 ln -sfn ../../rpi-web/frontend/node_modules node_modules
 ./node_modules/.bin/prettier --write src/main.ts
 ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vite build

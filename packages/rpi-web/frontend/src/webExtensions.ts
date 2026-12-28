@@ -36,20 +36,12 @@ export interface ExtensionBridgeInput {
   note: (message: string) => void;
 }
 
-interface LegacyVoiceHost {
-  register: (
-    bridge: ExtensionBridgeInput,
-  ) => (() => void) | Promise<() => void>;
-}
-
 interface ExtensionModule {
   register?: ExtensionRegister;
 }
 
 declare global {
   interface Window {
-    /** Legacy v1 bridge kept for an already-installed rpi-voice-input bundle. */
-    __RPI_VOICE_INPUT__?: LegacyVoiceHost;
     /** Generic per-extension registration published by module bundles. */
     __RPI_WEB_EXTENSIONS__?: Record<string, { register: ExtensionRegister }>;
   }
@@ -145,24 +137,6 @@ export async function loadWebExtensions(
         hosts.set(name, host);
         publishHosts();
         await register(host);
-      } else if (ext.name === "rpi-voice-input") {
-        if (!window.__RPI_VOICE_INPUT__)
-          throw new Error("Voice input registration bridge is missing");
-        // Bundles built as an app (no exported register()) fall back to the
-        // window bridge. Pass the full host bridge so the plugin still claims
-        // slots through the host instead of mounting into .composer-options.
-        const host = createExtensionHost(
-          {
-            name,
-            title: ext.title,
-            version: ext.version,
-            apiPrefix: ext.apiPrefix,
-          },
-          bridge,
-        );
-        hosts.set(name, host);
-        publishHosts();
-        await window.__RPI_VOICE_INPUT__.register(host);
       }
       retries.delete(ui);
     } catch (cause) {

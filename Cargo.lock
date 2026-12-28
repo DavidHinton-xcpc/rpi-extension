@@ -3669,8 +3669,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "rpi-voice-input"
-version = "0.1.0-voice.2"
+name = "web-voice"
+version = "0.1.0-voice.3"
 dependencies = [
  "rpi-plugin-sdk",
  "serde_json",
@@ -3678,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-web"
-version = "0.2.16-preview"
+version = "0.2.17-preview"
 dependencies = [
  "axum",
  "rpi-httpcore",
