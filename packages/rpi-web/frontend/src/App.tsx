@@ -1025,9 +1025,6 @@ export default function App() {
   const extensionStore = useExtensionStore();
   const extensionDock = resolveComposerDock(extensionStore);
   const hasExtensionDock = extensionDock.hasDock;
-  const openExtensionsSettings = useCallback(() => {
-    setExtensionsOpen(true);
-  }, []);
   const textareaGrow = useCallback(
     (node: HTMLTextAreaElement | null) => {
       autoGrowTextarea(node);
@@ -8853,7 +8850,7 @@ export default function App() {
                 className={`composer-area${hasExtensionDock ? " has-dock" : ""}`}
                 onSubmit={submitDesktopPrompt}
               >
-                <ComposerDock onOpenExtensions={openExtensionsSettings} />
+                <ComposerDock />
                 <div className="composer">
                   <textarea
                     ref={textareaGrow}
@@ -8895,7 +8892,7 @@ export default function App() {
               className={`composer-area${dialog ? " composer-area-answering" : ""}${hasExtensionDock ? " has-dock" : ""}`}
               onSubmit={submit}
             >
-              {!dialog && <ComposerDock onOpenExtensions={openExtensionsSettings} />}
+              {!dialog && <ComposerDock />}
               {/* The pending question covers the composer's own box instead of
                   stacking above it: the column keeps its height, the answer box
                   appears where the user already types, and nothing has to be

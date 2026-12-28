@@ -162,8 +162,10 @@ test("an extension registers slots without editing host CSS or .composer-options
       ),
     };
   });
-  expect(geometry.used).toBe("3");
-  expect(geometry.cells).toBe(3);
+  expect(geometry.used).toBe("2");
+  expect(geometry.cells).toBe(2);
+  await expect(page.locator("[data-slot='composer-6']")).toHaveCount(0);
+  await expect(page.locator(".composer-dock-settings")).toHaveCount(0);
   // Same top-left anchor as E1: dock left aligns with card left and overlaps
   // its top border by one pixel.
   expect(Math.abs(geometry.dockLeft - geometry.cardLeft)).toBeLessThanOrEqual(1);
@@ -186,9 +188,9 @@ test("an extension registers slots without editing host CSS or .composer-options
     "on",
   );
 
-  // Extensions settings entry (sidebar + slot 6) opens the host dialog with
-  // the plugin-rendered form inside it.
-  await page.locator("[data-slot='composer-6']").click();
+  // Sidebar Extensions entry opens the host dialog with the plugin-rendered
+  // form inside it (the redundant dock slot 6 button is gone).
+  await page.locator(".slim-settings", { hasText: "扩展" }).click();
   await expect(page.locator(".workspace-dialog")).toBeVisible();
   await expect(
     page.locator(".extension-settings-card [data-plugin-settings='endpoint']"),
@@ -197,6 +199,7 @@ test("an extension registers slots without editing host CSS or .composer-options
   // mobile soft keyboard and selects Base URL).
   await expect(page.locator(".workspace-dialog input:focus")).toHaveCount(0);
   await page.locator(".workspace-dialog .icon-button").click();
+  await expect(page.locator(".workspace-dialog")).toHaveCount(0);
   await page.locator(".slim-settings", { hasText: "扩展" }).click();
   await expect(page.locator(".workspace-dialog")).toBeVisible();
 });

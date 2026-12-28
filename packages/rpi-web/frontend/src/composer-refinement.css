@@ -475,7 +475,7 @@
   box-shadow: 0 10px 34px #1d1d2522;
 }
 
-/* Extensions settings dialog (sidebar Extensions entry + dock slot 6) */
+/* Extensions settings dialog (sidebar Extensions entry) */
 .extension-settings-sections {
   display: flex;
   flex-direction: column;

@@ -7,21 +7,17 @@ import {
   type RegisteredToolbar,
 } from "./extensionHost";
 
-/** Host-owned slot 6: opens the Extensions settings dialog. */
-export function ComposerDock({
-  onOpenExtensions,
-}: {
-  onOpenExtensions: () => void;
-}) {
+/** Host-owned composer dock for registered extension slots (1..4, folded 5). */
+export function ComposerDock() {
   const store = useExtensionStore();
   const { visible, folded, usedCount, hasDock } = resolveComposerDock(store);
   if (!hasDock) return null;
-  const cells = Math.max(1, visible.length + (folded.length ? 1 : 0) + 1);
+  const cells = Math.max(1, visible.length + (folded.length ? 1 : 0));
   return (
     <div
       className="composer-dock e1"
       role="group"
-      aria-label={`Plugin dock (${usedCount} of 6 slots)`}
+      aria-label={`Plugin dock (${usedCount} of 5 slots)`}
       data-used={usedCount}
       data-cells={cells}
       style={
@@ -51,29 +47,6 @@ export function ComposerDock({
           </div>
         </details>
       )}
-      <button
-        type="button"
-        className="composer-dock-button composer-dock-settings"
-        data-slot="composer-6"
-        aria-label="Extension settings"
-        title="Extension settings"
-        onClick={onOpenExtensions}
-      >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="3" />
-          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-        </svg>
-      </button>
     </div>
   );
 }

@@ -3,8 +3,7 @@
  *
  * Extensions never edit host CSS or inject controls into host containers.
  * They register:
- *  - composer slots (composer-1..4; overflow folds into slot 5, slot 6 is the
- *    host-owned Extensions settings button),
+ *  - composer slots (composer-1..4; overflow folds into slot 5),
  *  - settings sections rendered inside the host Settings dialog,
  *  - toolbar buttons (pinned + overflow handled by the host).
  *
@@ -224,8 +223,8 @@ export function createExtensionHost(
 }
 
 /**
- * Split registered composer slots into visible slots (1..4), folded overflow
- * (slot 5) and the fixed host Extensions settings button (slot 6).
+ * Split registered composer slots into visible slots (1..4) and folded
+ * overflow (slot 5).
  */
 export function resolveComposerDock(snapshot: ExtensionStoreSnapshot) {
   const sorted = snapshot.slots.slice().sort((a, b) => {
@@ -244,7 +243,6 @@ export function resolveComposerDock(snapshot: ExtensionStoreSnapshot) {
     if (visible.length >= 4 || visible[wanted]) folded.push(entry);
     else visible.push(entry);
   }
-  const usedCount =
-    visible.length + (folded.length ? 1 : 0) + (sorted.length ? 1 : 0);
+  const usedCount = visible.length + (folded.length ? 1 : 0);
   return { visible, folded, usedCount, hasDock: sorted.length > 0 };
 }

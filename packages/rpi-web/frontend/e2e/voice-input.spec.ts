@@ -614,7 +614,7 @@ test.describe("web-voice core behaviors", () => {
     test.skip(browserName !== "chromium", "chromium-only");
     await mockHost(page);
     await page.goto(`/?session=${sessionId}`);
-    await page.locator(".composer-dock .composer-dock-settings").waitFor({
+    await page.locator(".composer-dock .vi-mic").waitFor({
       state: "visible",
     });
     await page.locator(".vi-polish").focus();
@@ -916,10 +916,7 @@ test.describe("mobile touch tap residue", () => {
     expect(micIdle.width).toBeGreaterThanOrEqual(34);
     expect(micIdle.height).toBeGreaterThanOrEqual(34);
     const polishIdle = await measure(".vi-polish");
-    const settingsIdle = await measure(".composer-dock-settings");
-    expect(settingsIdle.text).toBe("");
-    expect(settingsIdle.width).toBeGreaterThanOrEqual(34);
-    expect(settingsIdle.height).toBeGreaterThanOrEqual(34);
+    await expect(page.locator(".composer-dock-settings")).toHaveCount(0);
     for (const idle of [polishIdle]) {
       expect(idle.border).toBe("0px");
       expect(idle.background).toBe("rgba(0, 0, 0, 0)");
