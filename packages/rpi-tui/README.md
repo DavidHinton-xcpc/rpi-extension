@@ -274,6 +274,17 @@ progress, double-Escape actions, startup details, upgrade notes, cache miss
 notices and the suggestion count for Tab completion of slash commands. The
 local HTTP idle timeout setting applies to future native sessions.
 
+On local startup the TUI runs `rpi updates refresh --json` once in the
+background. Available host and extension updates appear above the transcript
+with their upgrade commands. Regular mode also shows a one-line hint near
+the editor. The check never installs updates. Switching sessions clears
+startup notices. `quietStartup` only hides the welcome listing.
+
+Use `--offline`, `RPI_OFFLINE=1` or `RPI_DISABLE_UPDATE_CHECK=1` to skip
+the check. Remote TCP sessions and exact resource selections skip it too.
+The upgrade notices are independent of the release notes for an already
+installed version.
+
 `/version` displays the native host version. `/changelog [all]`
 shows the notes bundled with the native host. `/hotkeys` lists terminal shortcuts.
 

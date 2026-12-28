@@ -69,8 +69,11 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
         let session = Session::Remote(remote.clone());
         let mut projection = rpi_extcore::message::LiveMessageProjection::default();
         let mut commands = JoinSet::new();
-        let mut state = ViewState::default();
-        state.suggest_bin = options.native.clone();
+        let mut state = ViewState {
+            native_bin: options.native.clone(),
+            remote: true,
+            ..Default::default()
+        };
         let result = tokio::select! {
             result = run_session(&session, &mut screen, &mut commands, &mut state, None, initial, async || {
                 match events.recv().await? {
@@ -92,7 +95,10 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
             .await;
         return result.and(cleanup);
     }
-    let suggest_bin = options.native.clone();
+    let check_updates = crate::updates::enabled(options.launch.native.offline)
+        && options.launch.native.required_resources.is_none()
+        && !matches!(options.open, Open::Transition(..));
+    let native_bin = options.native.clone();
     let config = BackendConfig {
         project: options.project_dir()?,
         rpi_bin: options.native,
@@ -137,9 +143,13 @@ async fn run_terminal(mut options: Options, stop: impl Future<Output = ()>) -> R
         }
     }
     .map_err(|error| error.to_string())?;
-    let remote = matches!(&options.open, Open::Remote(_));
+    let state = ViewState {
+        mode,
+        native_bin,
+        ..Default::default()
+    };
     let result = tokio::select! {
-        result = run_local(service.clone(), &mut screen, options.open, options.launcher_session.as_deref(), mode, initial, suggest_bin, remote) => result,
+        result = run_local(service.clone(), &mut screen, options.open, options.launcher_session.as_deref(), state, initial, check_updates) => result,
         _ = &mut stop => Ok(None),
     };
     // Keep the input reader in raw mode through child shutdown. Otherwise
@@ -217,22 +227,20 @@ async fn run_local(
     screen: &mut Screen,
     open: Open,
     launcher: Option<&str>,
-    mode: SessionMode,
+    mut state: ViewState,
     mut initial: VecDeque<Value>,
-    suggest_bin: std::path::PathBuf,
-    remote: bool,
+    check_updates: bool,
 ) -> Result<Option<(String, SessionMode)>, String> {
     let Some(mut id) = open_session(&service, screen, open, launcher).await? else {
         return Ok(None);
     };
     let mut notice = None;
-    let mut state = ViewState {
-        mode,
-        suggest_bin,
-        suggest_session: Arc::new(Mutex::new(id.clone())),
-        remote,
-        ..Default::default()
-    };
+    state.suggest_session = Arc::new(Mutex::new(id.clone()));
+    if check_updates {
+        state
+            .update_check
+            .spawn(crate::updates::check(state.native_bin.clone()));
+    }
     // Leaving the session (normal end or error) invalidates every in-flight
     // suggestion task.
     let _suggestion_scope = SuggestionScope(state.suggest_generation.clone());
@@ -313,6 +321,7 @@ async fn run_local(
             }
         };
         if switched {
+            screen.show_updates(Vec::new());
             screen.set_ghost_suggestion(None);
             // An in-flight suggestion belongs to the previous session.
             if let Ok(mut session) = state.suggest_session.lock() {
@@ -556,6 +565,11 @@ async fn run_session(
             }
         }
         tokio::select! {
+            result = state.update_check.join_next(), if !state.update_check.is_empty() => {
+                if let Some(Ok(notices)) = result {
+                    screen.show_updates(notices);
+                }
+            }
             _ = theme_tick.tick() => screen.poll_theme_file(),
             _=git_tick.tick(), if can_switch && matches!(session,Session::Local{..}) => {
                 let cwd=std::path::PathBuf::from(&state.cwd);
@@ -1224,8 +1238,10 @@ struct ViewState {
     /// Remote sessions never generate suggestions from the mirrored
     /// conversation.
     remote: bool,
-    /// Native `rpi` executable used for the suggestion child (from `--rpi`).
-    suggest_bin: std::path::PathBuf,
+    // Separate from commands so a slow registry never blocks input or /new.
+    update_check: JoinSet<Vec<crate::updates::Notice>>,
+    /// Native `rpi` executable used for updates and suggestions (from `--rpi`).
+    native_bin: std::path::PathBuf,
 }
 
 /// Bumping one generation per session scope: dropping it (session end,
@@ -1247,7 +1263,7 @@ impl ViewState {
             suggest_generation: generation,
             suggest_session: self.suggest_session.clone(),
             remote: self.remote,
-            suggest_bin: self.suggest_bin.clone(),
+            native_bin: self.native_bin.clone(),
             ..Default::default()
         };
         // Released drafts belong to the editor. /new keeps the whole draft
@@ -1257,6 +1273,7 @@ impl ViewState {
         }
         if switched_to.is_none() {
             next.last_recovered_batch = self.last_recovered_batch.take();
+            next.update_check = std::mem::take(&mut self.update_check);
         }
         *self = next;
     }
@@ -1291,7 +1308,7 @@ impl ViewState {
             messages,
             &self.model,
             &self.cwd,
-            &self.suggest_bin,
+            &self.native_bin,
         );
     }
 

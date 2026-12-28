@@ -302,6 +302,43 @@ def configure(root, port, version):
     }
 
 
+def verify_startup_updates(host, tui, extension, root, port, version):
+    """Query the real host with a fresh cache and an unreachable loopback proxy."""
+    from tui_screen import screen
+    env = configure(root, port, version)
+    env.pop("RPI_DISABLE_UPDATE_CHECK")
+    env.update(dict.fromkeys(("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"), "http://127.0.0.1:1"))
+    agent = root / "agent"
+    (agent / ".setup_done").touch()
+    (agent / "native-packages.json").write_text(json.dumps([
+        {"name": "fixture-addon", "version": "1.0.0", "artifacts": ["fixture-addon.so"]}]))
+    (agent / "update-check.json").write_text(json.dumps({
+        "checkedAt": int(time.time() * 1000), "rpiLatest": "99.0.1",
+        "nativePackages": {"fixture-addon": "2.0.0"}}))
+    for regular, command in [
+            (False, [tui, "--rpi", host, "--tui-mode", "fullscreen"]),
+            (True, [host, "--extension", extension, "--tui", "--tui-screen=regular"])]:
+        with Terminal([*command, "--no-session"], root / "project", env) as terminal:
+            terminal.resize(52, 116)
+            terminal.wait_for(b":app=rpi-tui", visible=False)
+            terminal.wait_screen("New version 99.0.1 is available. Run rpi update.")
+            terminal.wait_screen("Run rpi extension update fixture-addon")
+            if regular:
+                terminal.wait_screen("Update: rpi 99.0.1 available | rpi update")
+            terminal.send(b"tree fixture updates\r")
+            terminal.wait_screen("Native branch response tree fixture updates")
+            terminal.wait_screen("↑10 ↓5")
+            rows, _ = screen(terminal.output, *terminal.size)
+            assert rows.count(" Update Available") == rows.count(" Package Update Available") == 1, rows
+            assert rows.index(" fixture-addon 1.0.0 -> 2.0.0") < rows.index(" tree fixture updates"), rows
+            assert any(row.startswith("Update: ") for row in rows) == regular, rows
+            terminal.send(b"/new\r")
+            terminal.wait_screen("Started a new ephemeral session")
+            rows, _ = screen(terminal.output, *terminal.size)
+            assert not any("Update Available" in row or row.startswith("Update: ") for row in rows), rows
+            terminal.quit()
+
+
 def verify_regular_exit(host, tui, extension, root, port, version):
     """Replay real terminal cells, including the output after raw mode ends."""
     from tui_screen import screen
@@ -1767,9 +1804,19 @@ def verify_remote_server(host, tui, extension, root, env, server, *, queue_draft
                 if daemon.poll() is not None or time.monotonic() >= deadline:
                     raise AssertionError(log.read_text(errors="replace")[-2000:])
                 time.sleep(.05)
-            with Terminal([tui, "--connect", address], root / "project",
-                          dict(env, RPI_SERVER_TOKEN=token)) as terminal:
+            # A client's local suggestion opt-in must never apply to mirrored turns.
+            marker = root / "remote-suggestion-started"
+            probe = root / "suggestion-probe"
+            probe.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
+            probe.chmod(0o700)
+            client = dict(env, RPI_SERVER_TOKEN=token, RPI_PROMPT_SUGGEST="1",
+                          RPI_PROMPT_SUGGEST_RPI_BIN=str(probe))
+            with Terminal([tui, "--connect", address], root / "project", client) as terminal:
                 terminal.wait_for(b"(fixture) parity-model", timeout=60)
+                server.finish_response.set()
+                terminal.send(b"tree fixture remote suggestion\r")
+                terminal.wait_for(b"Native branch response tree fixture remote suggestion")
+                terminal.wait_for("↑10 ↓5".encode())
                 terminal.send(b"/name TCP fixture session\r")
                 terminal.wait_for(b'Session renamed to "TCP fixture session".', timeout=30)
                 terminal.send(b"/export md\r")
@@ -1778,6 +1825,7 @@ def verify_remote_server(host, tui, extension, root, env, server, *, queue_draft
                 terminal.send(b"/models\r")
                 terminal.wait_for(b"fixture/alternate-model", timeout=25)
                 terminal.quit()
+            assert not marker.exists(), "remote turn started a local suggestion process"
             if queue_drafts:
                 verify_abort_reclaims_images(host, tui, root, dict(env, RPI_SERVER_TOKEN=token), server,
                                              remote=address)
@@ -2012,6 +2060,12 @@ def main():
                     verify_installed_default(host, tui, extension, root, server, version,
                                              args.installer_tests.resolve(), args.cwd_extension)
                     return
+                server.finish_response.set()
+                verify_startup_updates(host, tui, extension, root / "updates", server.server_port, version)
+                server.finish_response.clear()
+                server.prompts.clear()
+                server.tree_requests.clear()
+                print("PASS startup updates for host and packages in fullscreen and regular modes", flush=True)
                 verify_regular_exit(host, tui, extension, root / "exit", server.server_port, version)
                 print("PASS regular Ctrl+C restores the shell below all footer modes", flush=True)
                 env = configure(root, server.server_port, version)

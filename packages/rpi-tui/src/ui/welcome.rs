@@ -3,6 +3,7 @@ use super::layout::ThemedRule;
 use super::{safe_text, Screen};
 use crate::resource_browser::{Group, ResourceBrowser, SkillVisibility};
 use crate::session::Session;
+use crate::updates::Notice;
 use rpi_tui::{theme, Container, Spacer, Text, TUI};
 use std::sync::Arc;
 
@@ -92,7 +93,84 @@ fn welcome(
     header
 }
 
+// Keep the full cards in transcript order. In regular mode the top of a
+// resumed session can already be in terminal scrollback when the check ends.
+struct UpdateHint(Notice);
+
+impl rpi_tui::Component for UpdateHint {
+    fn render(&self, width: usize) -> Vec<String> {
+        use rpi_tui::{truncate_to_width, visible_width};
+        if width == 0 {
+            return vec![];
+        }
+        let notice = &self.0;
+        let action = truncate_to_width(&notice.command, width.saturating_mul(2) / 3, "…");
+        let status = format!("Update: {} {} available", notice.name, notice.latest);
+        let status = truncate_to_width(
+            &status,
+            width.saturating_sub(visible_width(&action) + 3),
+            "…",
+        );
+        vec![truncate_to_width(
+            &format!("{status} | {action}"),
+            width,
+            "…",
+        )]
+    }
+
+    fn invalidate(&self) {}
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn update_cards(notices: &[Notice]) -> Arc<Container> {
+    let cards = Arc::new(Container::new());
+    let c = theme().colors;
+    for notice in notices {
+        let action = c.accent.fg(&notice.command);
+        let (title, body) = if notice.name == "rpi" {
+            let message = c
+                .muted
+                .fg(&format!("New version {} is available. Run", notice.latest));
+            (
+                "Update Available",
+                format!("{message} {action}{}", c.muted.fg(".")),
+            )
+        } else {
+            let message = c.muted.fg(&format!(
+                "{} {} -> {}",
+                notice.name, notice.current, notice.latest
+            ));
+            (
+                "Package Update Available",
+                format!("{message}\n{} {action}", c.muted.fg("Run")),
+            )
+        };
+        let heading = c.warning.fg(&rpi_tui::ansi::bold(title));
+        cards.add_child(Arc::new(Spacer::new(1)));
+        cards.add_child(Arc::new(ThemedRule::with_color(c.warning)));
+        cards.add_child(Arc::new(Text::new(format!("{heading}\n{body}"), 1, 0)));
+        cards.add_child(Arc::new(ThemedRule::with_color(c.warning)));
+    }
+    cards
+}
+
 impl Screen {
+    pub(crate) fn show_updates(&self, notices: Vec<Notice>) {
+        let cards = update_cards(&notices);
+        let hint = notices.into_iter().next().filter(|_| !self.fullscreen);
+        self.terminal.update_components(|| {
+            self.updates.replace_children(cards.get_children());
+            self.update_hint.clear();
+            if let Some(notice) = hint {
+                self.update_hint.add_child(Arc::new(UpdateHint(notice)));
+            }
+        });
+        self.terminal.request_render(false);
+    }
+
     pub(crate) async fn welcome(
         &self,
         session: &Session,
@@ -172,6 +250,27 @@ impl Screen {
 mod tests {
     use super::*;
     use rpi_tui::Component;
+    #[test]
+    fn compact_update_hint_keeps_the_action_on_a_single_line() {
+        let hint = UpdateHint(Notice {
+            name: "rpi-tui".into(),
+            current: "0.24.4".into(),
+            latest: "1.0.0".into(),
+            command: "rpi extension update rpi-tui".into(),
+        });
+        assert_eq!(
+            hint.render(100),
+            ["Update: rpi-tui 1.0.0 available | rpi extension update rpi-tui"]
+        );
+        assert!(hint.render(48)[0].ends_with("rpi extension update rpi-tui"));
+        assert!(hint.render(0).is_empty());
+        for width in 1..80 {
+            let lines = hint.render(width);
+            assert_eq!(lines.len(), 1);
+            assert!(rpi_tui::visible_width(&lines[0]) <= width);
+        }
+    }
+
     #[test]
     fn native_header_fits_a_standard_terminal() {
         let header = welcome(

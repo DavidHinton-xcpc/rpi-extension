@@ -22,6 +22,7 @@ mod session_menu;
 mod suggestion;
 mod tree;
 mod ui;
+mod updates;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

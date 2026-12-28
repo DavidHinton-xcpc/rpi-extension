@@ -270,6 +270,8 @@ pub struct Screen {
     input_wake: Arc<tokio::sync::Notify>,
     header: Arc<Container>,
     setup: Arc<Container>,
+    updates: Arc<Container>,
+    update_hint: Arc<Container>,
     rows: Arc<Container>,
     durable_notice: Arc<Container>,
     has_notices: AtomicBool,
@@ -670,7 +672,11 @@ impl Screen {
         let document = Arc::new(Container::new());
         document.add_child(header.clone());
         document.add_child(setup.clone());
+        let updates = Arc::new(Container::new());
+        let update_hint = Arc::new(Container::new());
+        document.add_child(updates.clone());
         document.add_child(rows.clone());
+        document.add_child(update_hint.clone());
         let durable_notice = Arc::new(Container::new());
         document.add_child(durable_notice.clone());
         document.add_child(Arc::new(rpi_tui::Spacer::new(1)));
@@ -767,6 +773,8 @@ impl Screen {
             input_wake: input_wake.clone(),
             header,
             setup,
+            updates,
+            update_hint,
             rows,
             durable_notice,
             has_notices: AtomicBool::new(false),

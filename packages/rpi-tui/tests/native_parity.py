@@ -96,6 +96,10 @@ def normalized_time(line):
 
 def capture_frame(terminal, name, keys, marker, *, live=False):
     size = terminal.size
+    # The static happy stage can first paint using the viewport measured
+    # while the command menu was open. Allow one 320 ms document refresh
+    # plus one input poll before comparing its full geometry and styles.
+    stable_for = .40 if name in ("widget pet", "widget pet-work") else .08
     if keys:
         terminal.send(keys)
     deadline = time.monotonic() + 10
@@ -236,6 +240,10 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
         if name == "alignment partial quote":
             # The editor publishes the path before the directory scan finishes.
             ready = ready and any("→ 0.png 0.png" in row for row in lines)
+        if name in ("stop watching", "theme command"):
+            # A native theme save can publish its notice before the submitted
+            # command leaves the editor. Compare the settled prompt in both UIs.
+            ready = ready and lines[-4] == "" and "parity-model" in lines[-1]
         if name == "widget panels":
             # The registration reply and the panel snapshot arrive independently.
             ready = (ready and any("Registered panel" in line for line in lines)
@@ -306,7 +314,7 @@ def capture_frame(terminal, name, keys, marker, *, live=False):
             stable_since = None
         elif previous != (lines, cursor) or stable_since is None:
             stable_since = now
-        elif live or now - stable_since >= .08:
+        elif live or now - stable_since >= stable_for:
             break
         previous = (lines, cursor)
         assert now < deadline, (name, marker, lines)
