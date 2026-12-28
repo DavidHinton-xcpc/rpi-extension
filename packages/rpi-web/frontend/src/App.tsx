@@ -1675,7 +1675,11 @@ export default function App() {
     for (const rect of rects) {
       const outside =
         rect.bottom < box.top - margin || rect.top > box.bottom + margin;
-      if (!outside && next.has(rect.cursor)) {
+      // A released block shrinks to a 26px strip that can fit back inside the
+      // viewport. While the tail follows (or the reader is idle), expanding it
+      // again makes the taller block leave the viewport and get released on
+      // the next scan, so strip and content would alternate every frame.
+      if (!outside && !releaseOutside && next.has(rect.cursor)) {
         next.delete(rect.cursor);
         changed = true;
       } else if (
