@@ -70,6 +70,11 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: packages/rpi-web/frontend/package-lock.json
+      - name: Build the Web extension SDK declarations
+        working-directory: packages/rpi-web-extension-sdk
+        run: |
+          npm ci
+          npm run build
       - name: Build and verify the production frontend
         working-directory: packages/rpi-web/frontend
         run: |
