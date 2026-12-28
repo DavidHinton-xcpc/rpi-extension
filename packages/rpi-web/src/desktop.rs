@@ -24,7 +24,8 @@ impl Launch {
         let allow_prompts = optional_env("RPI_WEB_DESKTOP_ALLOW_PROMPTS")?.as_deref() == Some("1");
         let upstream = DesktopUpstream::new(&origin, &token)
             .map_err(|error| error.to_string())?
-            .with_prompts(allow_prompts);
+            .with_prompts(allow_prompts)
+            .with_workspace(optional_env("RPI_WEB_DESKTOP_WORKSPACE")?.as_deref() == Some("1"));
         let bind = bind
             .as_deref()
             .map_or(Ok(IpAddr::V4(Ipv4Addr::LOCALHOST)), str::parse)

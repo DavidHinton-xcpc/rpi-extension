@@ -665,12 +665,17 @@ for (const width of [1280, 390])
         .filter({ hasText: "/home/user/Desktop/notes.txt" }),
     ).toHaveCount(1);
     // A sibling checkout under the configured read root opens for preview.
+    mock.files["sibling/docs/plan.md"] = "# Sibling plan";
     await page
       .locator("button.message-file-link")
       .filter({ hasText: "Sibling" })
       .click();
     await expect(preview(page)).toBeVisible();
     await expect(preview(page)).toContainText("plan.md");
+    // The path is visible before the read completes. Closing now can cancel it.
+    await expect(preview(page).locator(".file-preview-markdown h1")).toHaveText(
+      "Sibling plan",
+    );
     await page.keyboard.press("Escape");
     // `.rpi` is rejected by the file endpoint, so it must stay plain text.
     await expect(

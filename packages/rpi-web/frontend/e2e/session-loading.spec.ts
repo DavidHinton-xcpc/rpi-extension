@@ -102,6 +102,7 @@ class MockHost {
   sessionWebSocket?: boolean;
   sessionPush?: boolean;
   listReads = 0;
+  projectReads = 0;
   sessionReads = 0;
   idleTimeoutSeconds?: number;
   queueItems: Json[] = [];
@@ -110,6 +111,8 @@ class MockHost {
   offline = new Set<string>();
   previews: Record<string, string> = {};
   desktopAttached = false;
+  workspaceAccessV1?: "preview" | "manage";
+  workspaceFeaturesV1?: Record<string, boolean>;
   desktopLivePrompt = false;
   timingPages: Record<string, Json> = {};
   sessionSettlements: Record<string, Json | null> = { [A]: null, [B]: null };
@@ -216,9 +219,12 @@ class MockHost {
             sessionPush: this.sessionPush,
             sessionIdleTimeoutSeconds: this.idleTimeoutSeconds,
             desktopAttached: this.desktopAttached,
+            workspaceAccessV1: this.workspaceAccessV1,
+            workspaceFeaturesV1: this.workspaceFeaturesV1,
             desktopLivePrompt: this.desktopLivePrompt,
             supportedCommands: this.commands,
             supportedActions: [
+              ...(this.workspaceAccessV1 ? ["files", "git_diff", "create_project"] : []),
               "projects",
               "session_metadata",
               "history",
@@ -229,7 +235,8 @@ class MockHost {
             parityComplete: false,
           },
         });
-      if (path === "/api/v1/projects" && request.method() === "GET")
+      if (path === "/api/v1/projects" && request.method() === "GET") {
+        this.projectReads++;
         return route.fulfill({
           json: {
             projects: [
@@ -244,6 +251,7 @@ class MockHost {
             projectsRoot: "/mock",
           },
         });
+      }
       if (path === "/api/v1/projects/loading-project/resources" && request.method() === "GET")
         return route.fulfill({ json: {
           version: 1, success: true, operation: "list", scope: url.searchParams.get("scope"),
@@ -867,6 +875,56 @@ test("late previews cannot paint after navigation or a live snapshot", async ({ 
   expect(host.count(A, "snapshot")).toBe(0);
 });
 
+test("desktop project previews resolve table images without opening the session", async ({ page, host }) => {
+  host.desktopAttached = true;
+  host.workspaceAccessV1 = "preview";
+  host.snapshots[B] = snapshot(B, { messages: [{ role: "user", entryId: `${B}-question`, content: "Report" }, { role: "assistant", entryId: "plot", content: [{type: "text", text: "| A | B |\n|---|---|\n| ![first](a.png) | ![second](b.png) |"}] }], total: 2, lastId: "plot" });
+  await page.route("**/projects/loading-project/image?*", (route) => route.fulfill({
+    contentType: "image/png",
+    body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
+  }));
+  await page.goto(`/?session=${B}`);
+  await received(host, B, "events");
+  for (const name of ["a", "b"]) {
+    const image = page.locator(`table img[src*="/projects/loading-project/image?path=${name}.png"]`).first();
+    await expect(image).toBeVisible();
+    await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  }
+  await expect(page.locator(".composer-area")).toHaveCount(0);
+  expect(host.count(B, "open")).toBe(0);
+});
+
+test("managed workspace reuses the standard composer and live events", async ({ page, host }) => {
+  host.desktopAttached = true;
+  host.workspaceAccessV1 = "manage";
+  // A v1 owner that has no new features must still use SSE, even if raw
+  // transport flags leaked through from another service.
+  host.sessionWebSocket = true;
+  host.sessionPush = true;
+  await start(page, host, B);
+  await received(host, B, "events");
+  await hydrated(page, host, B);
+  expect(host.calls.find((call) => call.kind === "events")?.url.searchParams.has("push")).toBe(false);
+  await expect(page.getByRole("button", { name: "New project", exact: true })).toHaveCount(0);
+  await composer(page).fill("Submit through the shared owner");
+  await send(page).click();
+  await received(host, B, "prompt");
+  const prompt = host.calls.find((call) => call.kind === "prompt");
+  expect(prompt?.url.pathname).toBe(`/api/v1/sessions/${B}/commands`);
+  expect(host.count(B, "open")).toBe(1);
+});
+
+test("desktop project grant reuses the creation dialog without offering arbitrary folders", async ({ page, host }) => {
+  host.desktopAttached = true;
+  host.workspaceAccessV1 = "manage";
+  host.workspaceFeaturesV1 = { projectManagement: true };
+  await start(page, host, B);
+  await hydrated(page, host, B);
+  await page.getByRole("button", { name: "New project", exact: true }).click();
+  await expect(page.locator("#project-name")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open folder" })).toHaveCount(0);
+});
+
 test("desktop attachment reads the requested live session without opening or mutating it", async ({
   page,
   host,
@@ -1236,10 +1294,16 @@ function liveMessage(content: string) {
   return { type: "message_start", message: { role: "user", content } };
 }
 
-test("the push connection replaces the session list and active queue timers", async ({
+for (const backend of ["standalone", "managed desktop"] as const) {
+test(`${backend} push replaces the session list and active queue timers`, async ({
   page,
   host,
 }) => {
+  if (backend === "managed desktop") {
+    host.desktopAttached = true;
+    host.workspaceAccessV1 = "manage";
+    host.workspaceFeaturesV1 = { sessionPush: true, eventFrames: true };
+  }
   host.sessionWebSocket = true;
   host.sessionPush = true;
   host.idleTimeoutSeconds = 6;
@@ -1260,13 +1324,14 @@ test("the push connection replaces the session list and active queue timers", as
   });
   const reads = () => ({ list: host.listReads, queue: host.count(A, "get_queue") });
   const initial = reads();
+  const projectReads = host.projectReads;
   await page.clock.runFor(20_000);
   expect(reads()).toEqual(initial);
   expect(host.sessionReads).toBe(0);
 
   host.queueItems = [{ entryId: "new-item", text: "Queued on a second device", queue: "followUp", status: "queued" }];
   for (let index = 0; index < 4; index++) {
-    socketFrame(socket, { type: "sessions_changed" });
+    socketFrame(socket, { type: "sessions_changed", projectsChanged: true });
     socketFrame(socket, { type: "queue_changed" });
   }
   socketFrame(socket, liveMessage("Live after notification"), 11);
@@ -1274,6 +1339,7 @@ test("the push connection replaces the session list and active queue timers", as
   await page.clock.runFor(50);
   const refreshed = { list: initial.list + 1, queue: initial.queue + 1 };
   await expect.poll(reads).toEqual(refreshed);
+  expect(host.projectReads).toBe(projectReads + (backend === "managed desktop" ? 1 : 0));
   const queued = page.locator(".composer-queue-item").filter({ hasText: "Queued on a second device" });
   await expect(queued).toBeVisible();
   await page.clock.runFor(20_000);
@@ -1297,6 +1363,8 @@ test("the push connection replaces the session list and active queue timers", as
   await expect(queued).toHaveCount(0);
   await expect.poll(reads).toEqual({ ...refreshed, queue: refreshed.queue + 1 });
 });
+
+}
 
 test("session list keeps receiving push after the selected host closes", async ({
   page,

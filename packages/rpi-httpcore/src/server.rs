@@ -12,16 +12,18 @@ use tokio::sync::watch;
 mod auth;
 mod children;
 mod delegations;
-mod events;
+pub(crate) mod events;
 pub(crate) mod extensions;
 mod listener;
 mod middleware;
 mod projects;
+pub(crate) use projects::upload_parts;
 mod response;
 mod sessions;
 #[cfg(test)]
 mod shutdown_tests;
 mod system;
+pub(crate) mod workspace;
 
 use auth::{allowed_hosts, configured_password};
 use listener::serve_http;
@@ -376,9 +378,8 @@ fn routes(state: AppState) -> Router {
         .merge(projects::routes())
         .merge(auth::routes())
         .merge(sessions::routes())
-        .merge(children::routes())
+        .merge(workspace::routes(&state))
         .merge(delegations::routes())
-        .merge(events::routes())
         .merge(extensions::routes(state.web_extensions.clone()))
         .layer(from_fn_with_state(state.clone(), admit_owner))
         .layer(from_fn_with_state(state.clone(), touch_session_activity))

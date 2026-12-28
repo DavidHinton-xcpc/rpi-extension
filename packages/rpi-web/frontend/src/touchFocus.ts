@@ -72,21 +72,25 @@ export function installTouchFocusReset(): () => void {
     }, 0);
   };
 
-  const pointercancel = () => {
+  // A keyboard action can refocus the tapped control before the next paint.
+  // Retire the touch immediately so its queued blur cannot steal that focus.
+  const clearTouch = () => {
     window.clearTimeout(clearTimer);
     touched.clear();
   };
 
   document.addEventListener("pointerdown", remember, true);
   document.addEventListener("pointerup", pointerup, true);
-  document.addEventListener("pointercancel", pointercancel, true);
+  document.addEventListener("pointercancel", clearTouch, true);
+  document.addEventListener("keydown", clearTouch, true);
   document.addEventListener("click", click, true);
 
   return () => {
-    window.clearTimeout(clearTimer);
+    clearTouch();
+    document.removeEventListener("keydown", clearTouch, true);
     document.removeEventListener("pointerdown", remember, true);
     document.removeEventListener("pointerup", pointerup, true);
-    document.removeEventListener("pointercancel", pointercancel, true);
+    document.removeEventListener("pointercancel", clearTouch, true);
     document.removeEventListener("click", click, true);
   };
 }

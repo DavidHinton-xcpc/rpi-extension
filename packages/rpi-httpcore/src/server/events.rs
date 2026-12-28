@@ -38,7 +38,7 @@ pub(super) struct EventQuery {
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct LiveQuery {
+pub(super) struct LiveQuery {
     push: Option<String>,
 }
 
@@ -66,7 +66,7 @@ impl IntoResponse for SubscriptionError {
     }
 }
 
-async fn events(
+pub(super) async fn events(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -84,7 +84,7 @@ async fn events(
     }
 }
 
-async fn live_events(
+pub(super) async fn live_events(
     State(state): State<AppState>,
     lease: Option<Extension<AuthLease>>,
     Query(query): Query<LiveQuery>,
@@ -197,13 +197,14 @@ fn live_frames(
         .chain(watch_frames(SESSIONS_CHANGED, Some(changes))))
 }
 
-pub(super) fn socket_registry(security: &Security) -> ConnectionRegistry {
-    const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) fn socket_registry(security: &Security) -> ConnectionRegistry {
     let policy = ConnectionPolicy::new(64, MAX_FRAME_BYTES, 1).expect("valid event socket policy");
     ConnectionRegistry::new(security.access_state(), policy)
 }
 
-async fn socket(
+pub(super) async fn socket(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -216,12 +217,14 @@ async fn socket(
         Err(status) => return status.into_response(),
     };
     match subscribe(&state, &id, query.after, query).await {
-        Ok(frames) => socket_response(state, lease, upgrade, frames).await,
+        Ok(frames) => {
+            socket_response(state.event_sockets, state.shutdown, lease, upgrade, frames).await
+        }
         Err(error) => error.into_response(),
     }
 }
 
-async fn live_socket(
+pub(super) async fn live_socket(
     State(state): State<AppState>,
     headers: HeaderMap,
     lease: Option<Extension<AuthLease>>,
@@ -233,12 +236,14 @@ async fn live_socket(
         Err(status) => return status.into_response(),
     };
     match live_frames(&state, query) {
-        Ok(frames) => socket_response(state, lease, upgrade, frames).await,
+        Ok(frames) => {
+            socket_response(state.event_sockets, state.shutdown, lease, upgrade, frames).await
+        }
         Err(error) => error.into_response(),
     }
 }
 
-fn socket_lease(
+pub(crate) fn socket_lease(
     headers: &HeaderMap,
     lease: Option<Extension<AuthLease>>,
 ) -> Result<AuthLease, StatusCode> {
@@ -261,16 +266,16 @@ fn socket_lease(
     Ok(lease)
 }
 
-async fn socket_response(
-    state: AppState,
+pub(crate) async fn socket_response(
+    registry: ConnectionRegistry,
+    mut shutdown: watch::Receiver<bool>,
     lease: AuthLease,
     upgrade: WebSocketUpgrade,
     frames: impl Stream<Item = SessionEventFrame> + Send + 'static,
 ) -> Response {
-    let mut shutdown = state.shutdown;
     upgrade_websocket(
         upgrade.max_frame_size(4096),
-        state.event_sockets,
+        registry,
         lease,
         move |socket| async move {
             tokio::select! {
@@ -323,8 +328,8 @@ async fn send_socket_events(
     }
 }
 
-#[derive(serde::Serialize)]
-struct SessionEventFrame {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SessionEventFrame {
     event: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<u64>,
@@ -496,14 +501,6 @@ fn event_frame(mut event: BufferedEvent) -> SessionEventFrame {
         id: Some(event.seq),
         data: event.value,
     }
-}
-
-pub(super) fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
-        .route("/api/v1/sessions/{id}/events", axum::routing::get(events))
-        .route("/api/v1/sessions/{id}/socket", axum::routing::get(socket))
-        .route("/api/v1/live/events", axum::routing::get(live_events))
-        .route("/api/v1/live/socket", axum::routing::get(live_socket))
 }
 
 #[cfg(test)]

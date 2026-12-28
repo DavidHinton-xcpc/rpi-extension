@@ -108,8 +108,5 @@ pub(super) async fn tts(
 }
 
 pub(super) fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
-        .route("/api/v1/health", axum::routing::get(health))
-        .route("/api/v1/capabilities", axum::routing::get(capabilities))
-        .route("/api/v1/tts", axum::routing::post(tts))
+    axum::Router::new().route("/api/v1/health", axum::routing::get(health))
 }

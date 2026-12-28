@@ -1,9 +1,7 @@
 use super::{AppState, HttpReply};
 use crate::security::{self, RequestAuthorization};
 use axum::{
-    extract::{
-        multipart::MultipartError, DefaultBodyLimit, Extension, Json, Multipart, Path, Query, State,
-    },
+    extract::{multipart::MultipartError, Extension, Json, Multipart, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -22,7 +20,7 @@ use serde_json::json;
 
 // The body includes the multipart delimiters and part headers in addition to
 // the file bytes. Core separately enforces its limit on the decoded payload.
-const UPLOAD_BODY_LIMIT: usize = UPLOAD_LIMIT + 64 * 1024;
+pub(super) const UPLOAD_BODY_LIMIT: usize = UPLOAD_LIMIT + 64 * 1024;
 
 /// Read-only resource catalog. `scope` is mandatory so the UI cannot request an
 /// implicit (and possibly surprising) default scope.
@@ -76,20 +74,11 @@ pub(super) async fn upload_project_file(
     State(state): State<AppState>,
     Extension(authorization): Extension<RequestAuthorization>,
     Path(id): Path<String>,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> Response {
-    let field = match multipart.next_field().await {
-        Ok(Some(field)) => field,
-        Ok(None) => {
-            return HttpReply(failure(ReplyKind::InvalidInput, "file is required").into_reply())
-                .into_response();
-        }
-        Err(error) => return multipart_error(error, "invalid upload"),
-    };
-    let filename = field.file_name().unwrap_or("upload").to_string();
-    let bytes = match field.bytes().await {
-        Ok(bytes) => bytes,
-        Err(error) => return multipart_error(error, "cannot read upload"),
+    let (filename, bytes) = match upload_parts(multipart).await {
+        Ok(parts) => parts,
+        Err(response) => return *response,
     };
     let Some(_commit_fence) = security::commit_fence(&state.security, &authorization).await else {
         return security::unauthorized_response();
@@ -100,6 +89,27 @@ pub(super) async fn upload_project_file(
             .into_reply(),
     )
     .into_response()
+}
+
+pub(crate) async fn upload_parts(
+    mut multipart: Multipart,
+) -> Result<(String, axum::body::Bytes), Box<Response>> {
+    let field = match multipart.next_field().await {
+        Ok(Some(field)) => field,
+        Ok(None) => {
+            return Err(Box::new(
+                HttpReply(failure(ReplyKind::InvalidInput, "file is required").into_reply())
+                    .into_response(),
+            ));
+        }
+        Err(error) => return Err(Box::new(multipart_error(error, "invalid upload"))),
+    };
+    let filename = field.file_name().unwrap_or("upload").to_string();
+    let bytes = match field.bytes().await {
+        Ok(bytes) => bytes,
+        Err(error) => return Err(Box::new(multipart_error(error, "cannot read upload"))),
+    };
+    Ok((filename, bytes))
 }
 
 fn multipart_error(error: MultipartError, invalid_message: &'static str) -> Response {
@@ -301,64 +311,10 @@ pub(super) async fn project_diff(
 }
 
 pub(super) fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
-        .route(
-            "/api/v1/projects",
-            axum::routing::get(list_projects).post(create_project),
-        )
-        .route(
-            "/api/v1/project-folders",
-            axum::routing::get(list_project_folders),
-        )
-        .route(
-            "/api/v1/projects/{id}/rename",
-            axum::routing::post(rename_project),
-        )
-        .route(
-            "/api/v1/projects/{id}/metadata",
-            axum::routing::post(project_metadata),
-        )
-        .route(
-            "/api/v1/projects/{id}/files",
-            axum::routing::get(project_files),
-        )
-        .route(
-            "/api/v1/projects/{id}/upload",
-            axum::routing::post(upload_project_file)
-                .layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT)),
-        )
-        .route(
-            "/api/v1/projects/{id}/file",
-            axum::routing::get(project_file),
-        )
-        .route(
-            "/api/v1/projects/{id}/image",
-            axum::routing::get(project_image),
-        )
-        .route(
-            "/api/v1/projects/{id}/document",
-            axum::routing::get(project_document),
-        )
-        .route(
-            "/api/v1/projects/{id}/download",
-            axum::routing::get(project_download),
-        )
-        .route(
-            "/api/v1/projects/{id}/resources",
-            axum::routing::get(project_resources),
-        )
-        .route(
-            "/api/v1/projects/{id}/git/status",
-            axum::routing::get(project_status),
-        )
-        .route(
-            "/api/v1/projects/{id}/git/diff",
-            axum::routing::get(project_diff),
-        )
-        .route(
-            "/api/v1/projects/{id}/related-files",
-            axum::routing::get(project_related_files),
-        )
+    axum::Router::new().route(
+        "/api/v1/project-folders",
+        axum::routing::get(list_project_folders),
+    )
 }
 
 #[cfg(test)]

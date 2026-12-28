@@ -26,7 +26,7 @@ export interface SessionMenuActions {
   onClone: (session: SessionSummary) => void;
   onMultiSelect: (session: SessionSummary) => void;
   onRename: (session: SessionSummary) => void;
-  onEditTags: (session: SessionSummary) => void;
+  onEditTags?: (session: SessionSummary) => void;
   onPin: (session: SessionSummary, pinned: boolean) => void;
   onArchive: (session: SessionSummary, archived: boolean) => void;
   onDelete: (session: SessionSummary) => void;
@@ -139,10 +139,10 @@ export function SessionMenuItems({
             <SquarePen size={14} />
             {t("rename")}
           </button>
-          <button role="menuitem" onClick={run(actions.onEditTags)}>
+          {actions.onEditTags && <button role="menuitem" onClick={run(actions.onEditTags)}>
             <Tag size={14} />
             {t("editTags")}
-          </button>
+          </button>}
           <button
             role="menuitem"
             onClick={() => {

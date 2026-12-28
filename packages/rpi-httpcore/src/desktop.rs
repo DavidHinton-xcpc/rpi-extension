@@ -1,4 +1,5 @@
 //! Browser-facing HTTP adapter for a Work-owned private listener.
+use crate::server::workspace::Access;
 use crate::{
     security::{self, Security},
     transport::authorized_stream,
@@ -6,13 +7,15 @@ use crate::{
 use axum::{
     body::{to_bytes, Body},
     extract::{Request, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::from_fn_with_state,
     response::{IntoResponse, Response},
     routing::{any, get},
     Json, Router,
 };
 use futures_util::{stream, StreamExt};
+#[path = "desktop_workspace.rs"]
+mod backend;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
@@ -20,6 +23,7 @@ use tokio::{net::TcpListener, sync::watch, time::timeout};
 
 const CONTROL: &str = "x-rpi-node-control";
 const LIVE_PROMPT: &str = "desktopLivePrompt";
+const WORKSPACE_ACCESS: &str = "workspaceAccessV1";
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CAPABILITIES_BYTES: usize = 256 * 1024;
 const MAX_PROMPT_BYTES: usize = 16 * 1024;
@@ -35,6 +39,7 @@ pub struct DesktopUpstream {
     token: HeaderValue,
     client: reqwest::Client,
     allow_prompts: bool,
+    workspace: bool,
 }
 
 impl DesktopUpstream {
@@ -65,6 +70,7 @@ impl DesktopUpstream {
             token,
             client,
             allow_prompts: false,
+            workspace: false,
         })
     }
 
@@ -84,6 +90,9 @@ impl DesktopUpstream {
 
 #[derive(Clone)]
 struct Attachment {
+    features: backend::Features,
+    sockets: crate::transport::ConnectionRegistry,
+    access: Access,
     upstream: DesktopUpstream,
     security: Arc<Security>,
     shutdown: watch::Receiver<bool>,
@@ -102,8 +111,11 @@ pub async fn serve_until(
     if password_digest.is_none() && !requested.ip().is_loopback() {
         return Err("desktop Web requires a password digest for a non-loopback bind".into());
     }
-    if upstream.allow_prompts && password_digest.is_none() {
-        return Err("desktop Web prompts require RPI_WEB_DESKTOP_PASSWORD_DIGEST".into());
+    if (upstream.allow_prompts || upstream.workspace) && password_digest.is_none() {
+        return Err(
+            "desktop Web workspace grants and prompts require RPI_WEB_DESKTOP_PASSWORD_DIGEST"
+                .into(),
+        );
     }
     let listener = TcpListener::bind(requested).await?;
     let address = listener.local_addr()?;
@@ -118,13 +130,17 @@ pub async fn serve_until(
     }
     let security = Arc::new(Security::desktop(hosts, password_digest));
     let (shutdown, receiver) = watch::channel(false);
+    let (access, features) = upstream.negotiate().await?;
     let state = Attachment {
+        access,
+        features,
+        sockets: crate::server::events::socket_registry(&security),
         upstream,
         security: security.clone(),
         shutdown: receiver.clone(),
     };
-    let router = Router::new()
-        .route("/api/v1/{*path}", any(dispatch))
+    let router = state
+        .router()
         .route(
             "/api/v1/auth",
             get(auth_status).post(auth_login).delete(auth_logout),
@@ -173,41 +189,6 @@ async fn auth_logout(State(state): State<Attachment>, headers: HeaderMap) -> Res
     security::logout_for(&state.security, &headers).await
 }
 
-#[derive(PartialEq, Eq)]
-enum ReadRoute {
-    Json,
-    Capabilities,
-    Observer,
-    Events,
-    RunTimings,
-}
-
-fn read_route(uri: &Uri) -> Option<ReadRoute> {
-    let path = uri.path().strip_prefix("/api/v1/")?;
-    match path {
-        "capabilities" => return Some(ReadRoute::Capabilities),
-        "projects" | "sessions" => return Some(ReadRoute::Json),
-        _ => {}
-    }
-    let mut segments = path.strip_prefix("sessions/")?.split('/');
-    let id = segments.next()?;
-    if !valid_session_id(id) {
-        return None;
-    }
-    let route = match segments.next() {
-        Some("events") => ReadRoute::Events,
-        Some("snapshot" | "message-summaries" | "message-window") => ReadRoute::Observer,
-        // Run timing query is a read-only POST. It is the only POST routed
-        // here; the strict path match keeps every other mutation blocked.
-        Some("run-timings") if matches!(segments.next(), Some("query")) => {
-            return segments.next().is_none().then_some(ReadRoute::RunTimings);
-        }
-        None => ReadRoute::Json,
-        _ => return None,
-    };
-    segments.next().is_none().then_some(route)
-}
-
 // Validate raw path segments before either URL parsing or upstream path extraction.
 fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
@@ -228,136 +209,7 @@ async fn dispatch(State(state): State<Attachment>, request: Request) -> Response
             return prompt(&state, id.to_owned(), request).await;
         }
     }
-    read(state, request).await
-}
-
-async fn read(state: Attachment, request: Request) -> Response {
-    let Some(route) = read_route(request.uri()) else {
-        return api_error(StatusCode::NOT_FOUND, "unknown desktop attachment endpoint");
-    };
-    let is_timing = route == ReadRoute::RunTimings;
-    let allowed_method = if is_timing { Method::POST } else { Method::GET };
-    if request.method() != allowed_method {
-        return (
-            [(header::ALLOW, if is_timing { "POST" } else { "GET" })],
-            api_error(
-                StatusCode::METHOD_NOT_ALLOWED,
-                "desktop attachment supports GET reads and read-only run-timings POST",
-            ),
-        )
-            .into_response();
-    }
-    let events = route == ReadRoute::Events;
-    let last_event_id = request.headers().get("last-event-id").cloned();
-    let lease = crate::transport::lease_from_request(&request).cloned();
-    let uri = request.uri();
-    let path = uri.path();
-    let address = state.upstream.address;
-    let mut target = match route {
-        ReadRoute::Observer => {
-            let (session_path, resource) = path.rsplit_once('/').expect("session observer path");
-            format!("http://{address}{session_path}/observer/{resource}")
-        }
-        _ => format!("http://{address}{path}"),
-    };
-    if let Some(query) = uri.query() {
-        target.push('?');
-        target.push_str(query);
-    }
-    let method = if is_timing { Method::POST } else { Method::GET };
-    let mut upstream = state.upstream.request(method, target).header(
-        header::ACCEPT,
-        if events {
-            "text/event-stream"
-        } else {
-            "application/json"
-        },
-    );
-    if is_timing {
-        let headers = request.headers().clone();
-        let content_type = headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_owned();
-        if content_type != "application/json" {
-            return api_error(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "run-timings requires application/json",
-            );
-        }
-        let bytes = match to_bytes(request.into_body(), MAX_TIMINGS_BODY_BYTES).await {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                return api_error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "run-timings body is too large",
-                )
-            }
-        };
-        upstream = upstream
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(bytes);
-    }
-    if events {
-        if let Some(id) = last_event_id {
-            upstream = upstream.header("last-event-id", id);
-        }
-    } else {
-        upstream = upstream.timeout(UPSTREAM_TIMEOUT);
-    }
-    let upstream = match send(&state, upstream).await {
-        Ok(upstream) => upstream,
-        Err(error) => return error.into_response(),
-    };
-    let status = upstream.status();
-    let sse = events && status.is_success();
-    if sse
-        && !upstream
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
-            })
-    {
-        return upstream_error();
-    }
-    let body = upstream_stream(upstream).take_until(stopping(state.shutdown));
-    let body = match lease {
-        Some(lease) => Body::from_stream(authorized_stream(
-            body,
-            state.security.access_state(),
-            lease,
-        )),
-        None => Body::from_stream(body),
-    };
-    if route == ReadRoute::Capabilities && status.is_success() {
-        return capabilities(body, state.upstream.allow_prompts).await;
-    }
-    (
-        status,
-        [
-            (
-                header::CONTENT_TYPE,
-                if sse {
-                    "text/event-stream"
-                } else {
-                    "application/json"
-                },
-            ),
-            (header::CACHE_CONTROL, "private, no-store"),
-        ],
-        body,
-    )
-        .into_response()
+    StatusCode::NOT_FOUND.into_response()
 }
 
 enum UpstreamFailure {
@@ -421,7 +273,12 @@ fn supports_live_prompt(caps: &Map<String, Value>) -> bool {
             })
 }
 
-async fn capabilities(body: Body, allow_prompts: bool) -> Response {
+async fn capabilities(
+    body: Body,
+    allow_prompts: bool,
+    access: Access,
+    features: backend::Features,
+) -> Response {
     let Some(mut caps) = read_capabilities(body).await else {
         return upstream_error();
     };
@@ -435,13 +292,62 @@ async fn capabilities(body: Body, allow_prompts: bool) -> Response {
             commands.push(command);
         }
     }
-    caps.insert("supportedCommands".into(), json!(commands));
-    caps.insert("supportedActions".into(), json!(["projects"]));
+    // Remove any claims not granted to this authenticated listener, including
+    // claims from older nodes whose capabilities describe the entire desktop.
+    let mut actions = vec!["projects"];
+    caps.remove(WORKSPACE_ACCESS);
+    if access != Access::Observe {
+        actions.extend(["files", "git_diff"]);
+        caps.insert(
+            WORKSPACE_ACCESS.into(),
+            json!(if access == Access::Manage {
+                "manage"
+            } else {
+                "preview"
+            }),
+        );
+    }
+    if access == Access::Manage {
+        caps.remove(LIVE_PROMPT);
+        if features.project_management {
+            actions.push("create_project");
+        }
+        actions.extend([
+            "session_organization",
+            "session_metadata",
+            "fork",
+            "clone",
+            "history",
+            "queue",
+            "queue_status",
+            "stats",
+            "stats_breakdown",
+        ]);
+    } else {
+        caps.insert("supportedCommands".into(), json!(commands));
+    }
+    if let Some(declared) = caps.get("supportedActions").and_then(Value::as_array) {
+        actions
+            .retain(|action| *action == "projects" || declared.iter().any(|item| item == action));
+    } else {
+        actions.truncate(1);
+    }
+    caps.insert("supportedActions".into(), json!(actions));
     caps.insert("desktopAttached".into(), json!(true));
     caps.insert("parityComplete".into(), json!(false));
     caps.remove("sessionIdleTimeoutSeconds");
     caps.remove("sessionPush");
     caps.remove("sessionWebSocket");
+    caps.remove(backend::FEATURES);
+    if access == Access::Manage {
+        caps.insert(backend::FEATURES.into(), json!(features));
+        if features.event_frames {
+            caps.insert("sessionWebSocket".into(), json!(true));
+        }
+        if features.session_push {
+            caps.insert("sessionPush".into(), json!(true));
+        }
+    }
     ([(header::CACHE_CONTROL, "private, no-store")], Json(caps)).into_response()
 }
 
@@ -625,7 +531,13 @@ mod tests {
                 })
                 .to_string(),
             );
-            let response = capabilities(body, opted_in).await;
+            let response = capabilities(
+                body,
+                opted_in,
+                Access::Observe,
+                backend::Features::default(),
+            )
+            .await;
             let result = read_capabilities(response.into_body()).await.unwrap();
             assert_eq!(
                 result.get(LIVE_PROMPT),

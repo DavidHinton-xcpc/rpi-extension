@@ -224,6 +224,32 @@ test("mobile taps leave no focus highlight on rows", async ({ page }) => {
   expect(await focusVisibleCount(page)).toBe(1);
 });
 
+test("a pending touch reset preserves subsequent keyboard focus", async ({ page }) => {
+  await mockHost(page);
+  const now = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now);
+  await page.goto(`/?session=${sessionId}`);
+  // Let Tab land on the same control before the pending pointerup frame.
+  // A touch that becomes a scroll has no compatibility click.
+  await page.evaluate(() => {
+    const before = document.createElement("button");
+    const target = document.createElement("button");
+    target.id = "touch-to-keyboard";
+    document.body.append(before, target);
+    for (const type of ["pointerdown", "pointerup"]) {
+      target.dispatchEvent(new PointerEvent(type, { pointerType: "touch", bubbles: true }));
+    }
+    before.focus();
+  });
+  await page.keyboard.press("Tab");
+  const target = page.locator("#touch-to-keyboard");
+  await expect(target).toBeFocused();
+  await page.clock.runFor(120);
+  await expect(target).toBeFocused();
+  expect(await focusVisibleCount(page)).toBe(1);
+});
+
 test("mobile taps clear latched hover and active press highlights within 0.5s", async ({
   browser,
   browserName,
