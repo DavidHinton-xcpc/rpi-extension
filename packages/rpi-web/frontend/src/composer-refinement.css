@@ -23,13 +23,14 @@
   background: var(--surface);
 }
 .workspace .composer textarea {
-  /* Fix the resting height so long drafts grow the textarea's own scroll area
-     instead of pushing the send button and footer behind a soft keyboard. */
-  min-height: 84px;
-  height: 84px;
+  /* E1: start at one line, grow to six lines (host script), then scroll.
+     No fixed four-line empty box and no dependency on a plugin. */
+  min-height: 24px;
+  height: auto;
   padding: 15px 16px 9px;
   font-size: 14px;
   line-height: 1.7;
+  overflow-y: hidden;
 }
 /* Queueing during a run: a second, quieter send action beside Stop. */
 .workspace .composer-controls .send-button.composer-action-queue {
@@ -282,7 +283,7 @@
     padding-left: 0;
   }
   .workspace .composer textarea {
-    min-height: 92px;
+    min-height: 24px;
     padding: 13px 14px 8px;
   }
   .workspace .composer-footer {
@@ -308,4 +309,217 @@
   .workspace .composer-shortcut-hint {
     display: none;
   }
+}
+
+
+/* === E1: host-owned composer dock (top-left tab attached to the card frame) ===
+   Only used slots are rendered; cell size / gap tighten with the used count.
+   The dock is outside the card's top-left corner, shares the card outline and
+   has no outer gap on both phone and desktop. */
+.workspace .composer-area.has-dock {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.workspace .composer-area.has-dock > .composer-dock {
+  align-self: flex-start;
+}
+.workspace .composer-area.has-dock > .composer {
+  flex: 0 0 auto;
+}
+.workspace .composer-area.has-dock > .composer,
+.workspace .composer-area.has-dock > .slash-menu,
+.workspace .composer-area.has-dock > .composer-queue-panel,
+.workspace .composer-area.has-dock > .composer-attachments {
+  width: 100%;
+}
+.composer-dock {
+  --e-cell: 34px;
+  --e-gap: 4px;
+  --e-cols: 3;
+  position: relative;
+  z-index: 3;
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(var(--e-cols, 1), var(--e-cell));
+  grid-auto-rows: var(--e-cell);
+  gap: var(--e-gap);
+  width: max-content;
+  max-width: 100%;
+  margin: 0 0 -1px 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 11px 11px 0 0;
+  background: var(--surface);
+  box-shadow: none;
+}
+.composer-dock .composer-dock-button,
+.composer-dock .composer-dock-fold > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--e-cell);
+  height: var(--e-cell);
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+.composer-dock .composer-dock-button::-webkit-details-marker {
+  display: none;
+}
+.composer-dock .composer-dock-button:is(:hover, :focus-visible),
+.composer-dock .composer-dock-fold > summary:is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--text);
+  outline: none;
+}
+.composer-dock .composer-dock-button[aria-pressed="true"],
+.composer-dock .composer-dock-button[aria-pressed="true"]:is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--text);
+}
+.composer-dock .composer-dock-button > svg {
+  width: 13px !important;
+  height: 13px !important;
+  flex: none;
+  pointer-events: none;
+}
+/* Plugin-owned buttons keep their compact 12px icon; host cells stay 34px. */
+.composer-dock .composer-dock-button.vi-tool-btn > svg {
+  width: 12px !important;
+  height: 12px !important;
+}
+.composer-dock .composer-dock-button.vi-tool-btn {
+  color: var(--muted);
+}
+.composer-dock .composer-dock-button.vi-tool-btn:is(:hover, :active, :focus, :focus-visible) {
+  background: transparent;
+  color: var(--muted);
+  outline: none;
+  box-shadow: none;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .composer-dock .composer-dock-button,
+  .composer-dock .composer-dock-fold > summary {
+    width: var(--e-cell);
+    height: var(--e-cell);
+  }
+}
+.composer-dock-fold {
+  position: relative;
+}
+.composer-dock-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 70;
+  display: flex;
+  gap: var(--e-gap);
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 10px 34px #1d1d2522;
+}
+.composer-dock .composer-dock-menu .composer-dock-button {
+  border: 1px solid var(--line);
+}
+/* With a dock attached, the card's top-left corner squares off so the dock and
+   card read as one continuous outline. */
+.workspace .composer-area.has-dock > .composer {
+  border-top-left-radius: 0;
+}
+.workspace .composer-area.has-dock > .composer-dock:not(:empty) {
+  margin-bottom: -1px;
+}
+/* Reserved-slot debug overlay: 18px dashed placeholders never enlarge the dock. */
+.composer-dock.is-reserved .composer-dock-reserved,
+.composer-dock.is-reserved .composer-dock-button[data-reserved="true"] {
+  width: 18px;
+  height: 18px;
+  border: 1px dashed color-mix(in srgb, var(--blue) 30%, transparent);
+}
+
+/* Extension toolbar buttons */
+.workspace .toolbar-extension > svg {
+  width: 17px;
+  height: 17px;
+}
+.toolbar-extensions {
+  position: relative;
+  display: inline-flex;
+}
+.toolbar-extensions > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.toolbar-extensions > summary::-webkit-details-marker {
+  display: none;
+}
+.toolbar-extensions-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 70;
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  box-shadow: 0 10px 34px #1d1d2522;
+}
+
+/* Extensions settings dialog (sidebar Extensions entry + dock slot 6) */
+.extension-settings-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.extension-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.extension-settings-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.extension-settings-group-head strong {
+  color: var(--text);
+  font-size: 13px;
+}
+.extension-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+}
+.extension-settings-card-head h3 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.extension-settings-card-head p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.extension-settings-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
 }

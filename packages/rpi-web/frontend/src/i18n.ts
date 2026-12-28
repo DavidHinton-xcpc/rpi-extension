@@ -49,6 +49,11 @@ const messages = {
     toolsAndExtensions: "Tools & extensions",
     skillsItem: "skills",
     extensionsItem: "extensions",
+    extensionsSettings: "Extensions",
+    extensionsSettingsHint:
+      "Installed plugins and their own settings live here; the dock only shows used slots.",
+    extensionsEmpty: "No plugin is installed yet.",
+    extensionsShowReserved: "Show reserved slots",
     mcpItem: "MCP",
     injectionBuiltIn: "Built-in",
     injectionActive: "active",
@@ -577,6 +582,11 @@ const messages = {
     toolsAndExtensions: "工具与扩展",
     skillsItem: "skills",
     extensionsItem: "extensions",
+    extensionsSettings: "扩展",
+    extensionsSettingsHint:
+      "已安装的插件及各自设置都在这里；插件坞只显示实际用到的槽位。",
+    extensionsEmpty: "尚未安装任何插件。",
+    extensionsShowReserved: "显示预留槽位",
     mcpItem: "MCP",
     injectionBuiltIn: "内置",
     injectionActive: "生效",

@@ -194,7 +194,7 @@ test("a missing UI warns, survives session selection and permits retry", async (
     return attempts === 1 ? route.fulfill({ status: 404 }) : route.fallback();
   });
   await page.goto(`/?session=${sessionId}`);
-  await expect(page.locator(".composer .vi-mic")).toBeVisible();
+  await expect(page.locator(".composer-dock .vi-mic")).toBeVisible();
   await expect(page.locator(".transcript-note")).toHaveText(
     "Plugin rpi-voice-input UI failed to load.",
   );
@@ -207,7 +207,7 @@ test("a missing UI warns, survives session selection and permits retry", async (
 
 for (const [failure, script] of [
   ["module evaluation", 'throw new Error("evaluation failed")'],
-  ["missing bridge", "export {}"],
+  ["missing registration", "export {}"],
   [
     "async registration",
     'window.__RPI_VOICE_INPUT__ = { async register() { throw new Error("registration failed") } }',
@@ -309,17 +309,16 @@ test.describe("rpi-voice-input core behaviors", () => {
     test.skip(browserName !== "chromium", "chromium-only");
     await mockHost(page);
     await page.goto(`/?session=${sessionId}`);
-    await page.locator(".composer .vi-mic").waitFor({ state: "visible" });
+    await page.locator(".composer-dock .vi-mic").waitFor({ state: "visible" });
 
     // Toolbar controls are icon-only, frameless, 12px icons and zero feedback.
     const toolbarAudit = await page.evaluate(() => {
       const buttons = Array.from(
         document.querySelectorAll<HTMLButtonElement>(
-          ".composer-options .vi-tool-btn",
+          ".composer-dock .vi-tool-btn",
         ),
       );
       return buttons.map((button) => {
-        const style = getComputedStyle(button);
         const icon = button.querySelector("svg")!;
         const iconStyle = getComputedStyle(icon);
         const rect = button.getBoundingClientRect();
@@ -327,8 +326,6 @@ test.describe("rpi-voice-input core behaviors", () => {
           text: (button.textContent || "").trim(),
           children: button.children.length,
           title: button.getAttribute("title"),
-          border: style.borderTopWidth,
-          background: style.backgroundColor,
           width: rect.width,
           height: rect.height,
           iconWidth: parseFloat(iconStyle.width),
@@ -336,12 +333,11 @@ test.describe("rpi-voice-input core behaviors", () => {
         };
       });
     });
-    expect(toolbarAudit.map((item) => item.text)).toEqual(["", "", ""]);
+    expect(toolbarAudit.map((item) => item.text)).toEqual(["", ""]);
     for (const item of toolbarAudit) {
       expect(item.children).toBe(1);
-      expect(item.title).toBeNull();
-      expect(item.border).toBe("0px");
-      expect(item.background).toBe("rgba(0, 0, 0, 0)");
+      // Host-owned dock buttons carry the plugin title as tooltip/accessible label.
+      expect(item.title).toBeTruthy();
       expect(item.iconWidth).toBe(12);
       expect(item.iconHeight).toBe(12);
       expect(item.width).toBeGreaterThanOrEqual(30);
@@ -431,7 +427,7 @@ test.describe("rpi-voice-input core behaviors", () => {
       (route) => route.fulfill({ json: { ok: true, text: "延迟润色" } }),
     );
     await page.goto(`/?session=${sessionId}`);
-    await page.locator(".composer .vi-mic").waitFor({ state: "visible" });
+    await page.locator(".composer-dock .vi-mic").waitFor({ state: "visible" });
 
     // Helper: sample a timer text over `durationMs` real ms and assert that the
     // observed displayed decimals advance in exact 0.1s steps (no 0.5s jumps).
@@ -552,7 +548,7 @@ test.describe("rpi-voice-input core behaviors", () => {
     test.skip(browserName !== "chromium", "chromium-only");
     await mockHost(page);
     await page.goto(`/?session=${sessionId}`);
-    await page.locator(".composer .vi-mic").waitFor({ state: "visible" });
+    await page.locator(".composer-dock .vi-mic").waitFor({ state: "visible" });
     const composer = page.locator(".composer textarea").first();
 
     // Case A: pre-existing trailing spaces before caret. Starting from
@@ -602,7 +598,7 @@ test.describe("rpi-voice-input core behaviors", () => {
     test.skip(browserName !== "chromium", "chromium-only");
     await mockHost(page);
     await page.goto(`/?session=${sessionId}`);
-    await page.locator(".composer .vi-settings-btn").waitFor({
+    await page.locator(".composer-dock .composer-dock-settings").waitFor({
       state: "visible",
     });
     await page.locator(".vi-polish").focus();
@@ -627,7 +623,7 @@ test.describe("rpi-voice-input core behaviors", () => {
       },
     );
     await page.goto(`/?session=${sessionId}`);
-    const mic = page.locator(".composer .vi-mic");
+    const mic = page.locator(".composer-dock .vi-mic");
     await mic.waitFor({ state: "visible" });
     const composer = page.locator(".composer textarea").first();
     await composer.fill("不要变");
@@ -904,8 +900,11 @@ test.describe("mobile touch tap residue", () => {
     expect(micIdle.width).toBeGreaterThanOrEqual(34);
     expect(micIdle.height).toBeGreaterThanOrEqual(34);
     const polishIdle = await measure(".vi-polish");
-    const settingsIdle = await measure(".vi-settings-btn");
-    for (const idle of [polishIdle, settingsIdle]) {
+    const settingsIdle = await measure(".composer-dock-settings");
+    expect(settingsIdle.text).toBe("");
+    expect(settingsIdle.width).toBeGreaterThanOrEqual(34);
+    expect(settingsIdle.height).toBeGreaterThanOrEqual(34);
+    for (const idle of [polishIdle]) {
       expect(idle.border).toBe("0px");
       expect(idle.background).toBe("rgba(0, 0, 0, 0)");
       expect(idle.text).toBe("");

@@ -89,6 +89,35 @@ interface ComposerHost {
   note: (message: string) => void;
 }
 
+interface ExtensionHostBridge extends ComposerHost {
+  apiVersion: number;
+  name: string;
+  title?: string;
+  version?: string;
+  apiPrefix?: string;
+  registerSlot: (registration: {
+    id?: string;
+    slot?: "composer-1" | "composer-2" | "composer-3" | "composer-4";
+    title: string;
+    order?: number;
+    mount: (button: HTMLButtonElement) => void | (() => void);
+  }) => () => void;
+  registerSettingsSection: (registration: {
+    id: string;
+    title: string;
+    description?: string;
+    order?: number;
+    render: (container: HTMLElement) => void | (() => void);
+  }) => () => void;
+  registerToolbar: (registration: {
+    id: string;
+    title: string;
+    icon: string;
+    order?: number;
+    onPress: () => void;
+  }) => () => void;
+}
+
 interface VoiceInputHost {
   register: (composer: ComposerHost) => () => void;
 }
@@ -112,6 +141,10 @@ interface EndpointPublic {
 declare global {
   interface Window {
     __RPI_VOICE_INPUT__?: VoiceInputHost;
+    __RPI_WEB_EXTENSIONS__?: Record<
+      string,
+      { register: (host: unknown) => () => void }
+    >;
   }
 }
 
@@ -252,20 +285,6 @@ function pickMime(): string {
   return "";
 }
 
-function escapeHtml(text: string): string {
-  return text.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-      })[c] || c,
-  );
-}
-
 function encodeMonoPcm16Wav(pcm: Int16Array, sampleRate: number): Blob {
   const dataBytes = pcm.length * 2;
   const buffer = new ArrayBuffer(44 + dataBytes);
@@ -359,23 +378,9 @@ function isDeepSeekSttEndpoint(endpoint: EndpointPublic | undefined): boolean {
 function createStyles() {
   const style = document.createElement("style");
   style.textContent = `
-.composer-options{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
-/* Settings dialog buttons keep their normal bordered look. */
 .vi-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;height:28px;padding:0 10px;border:1px solid var(--line,#d9d9e0);border-radius:7px;background:var(--bg,#fff);color:var(--text,#333);font-size:12px;cursor:pointer;user-select:none;-webkit-user-select:none;outline:none}
 .vi-btn:focus,.vi-btn:focus-visible{outline:none;box-shadow:none}
-/* Composer toolbar controls: icon-only, frameless, with zero tap/hover/
-   active/focus feedback on any pointer. Status is shown only in the top toast
-   and in the swipe-to-cancel trace; the icon itself never changes paint. */
-.workspace .composer-options .vi-tool-btn,.vi-tool-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:30px;min-height:27px;height:27px;padding:4px 8px;margin:0;border:0!important;border-radius:6px;background:transparent!important;color:var(--muted,#73736e);font-size:0;line-height:0;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;touch-action:manipulation;outline:none!important;box-shadow:none!important;transform:none!important;filter:none!important;transition:none!important;appearance:none;-webkit-appearance:none}
-.workspace .composer-options .vi-tool-btn:is(:hover,:active,:focus,:focus-visible),
-.vi-tool-btn:is(:hover,:active,:focus,:focus-visible){background:transparent!important;border:0!important;color:var(--muted,#73736e)!important;outline:none!important;box-shadow:none!important;opacity:1!important;transform:none!important;filter:none!important}
-.vi-tool-btn::-moz-focus-inner{border:0;padding:0}
-.vi-tool-btn > svg{width:12px!important;height:12px!important;flex:none;pointer-events:none}
 .vi-mic{touch-action:none}
-.vi-tool-btn:disabled{opacity:1!important;cursor:default}
-@media (pointer:coarse),(max-width:767px){
-  .workspace .composer-options .vi-tool-btn,.vi-tool-btn{min-width:36px;min-height:34px;height:34px;padding:0 10px}
-}
 .vi-cancel-trace{position:fixed;z-index:100001;display:none;flex-direction:column;align-items:center;gap:6px;width:72px;margin-left:-36px;pointer-events:none}
 .vi-cancel-trace.is-visible{display:flex}
 .vi-cancel-trace-label{padding:3px 10px;border-radius:999px;background:rgba(24,24,28,.88);color:#fff;font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap;box-shadow:0 2px 10px rgba(0,0,0,.24)}
@@ -396,17 +401,14 @@ function createStyles() {
 .vi-toast.vi-error{background:rgba(185,28,28,.96)}
 .vi-toast.vi-recording{background:rgba(185,28,28,.94)}
 .vi-toast.vi-ok{background:rgba(24,120,68,.95)}
-.vi-settings{position:fixed;inset:0;z-index:2000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);padding:16px}
-.vi-settings-card{width:min(560px,100%);max-height:88vh;overflow:auto;background:var(--bg,#fff);color:var(--text,#222);border:1px solid var(--line,#ddd);border-radius:14px;padding:20px;box-shadow:0 18px 60px rgba(0,0,0,.3)}
-.vi-settings-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
-.vi-settings-head h3{margin:0;font-size:16px}
-.vi-settings-section{border:1px solid var(--line,#e3e3e8);border-radius:10px;padding:12px;margin-bottom:12px}
+.vi-settings-form{display:flex;flex-direction:column;gap:8px}
+.vi-settings-section{border:1px solid var(--line,#e3e3e8);border-radius:10px;padding:12px;margin-bottom:4px}
 .vi-settings-section h4{margin:0 0 10px;font-size:13px}
 .vi-row{display:flex;flex-direction:column;gap:4px;margin-bottom:9px}
 .vi-row label{font-size:11px;color:var(--text-muted,#777)}
 .vi-row input,.vi-row select,.vi-row textarea{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line,#d8d8e0);border-radius:6px;background:var(--bg,#fff);color:var(--text,#222);font-size:12px;font-family:inherit}
 .vi-row textarea{min-height:74px;resize:vertical}
-.vi-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.vi-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
 .vi-error{color:#e5484d;font-size:12px;min-height:16px}
 .vi-note{color:var(--text-muted,#777);font-size:11px;margin-top:6px;line-height:1.5}
 `;
@@ -415,7 +417,6 @@ function createStyles() {
 
 const MIC_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>`;
 const POLISH_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/></svg>`;
-const SETTINGS_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`;
 
 type Phase = "idle" | "starting" | "recording" | "transcribing" | "polishing";
 type HoldSource = "pointer" | "key";
@@ -426,8 +427,6 @@ class VoiceInputPlugin {
   private host: ComposerHost | null = null;
   private micBtn: HTMLButtonElement | null = null;
   private polishBtn: HTMLButtonElement | null = null;
-  private settingsBtn: HTMLButtonElement | null = null;
-  private composer: HTMLElement | null = null;
   private phase: Phase = "idle";
   private attempt = 0;
   private pointerHeld = false;
@@ -459,7 +458,6 @@ class VoiceInputPlugin {
     createStyles();
     window.__RPI_VOICE_INPUT__ = { register: (host) => this.attach(host) };
     void this.loadConfig();
-    this.observe();
     window.addEventListener("keydown", this.onKeyDown, true);
     window.addEventListener("keyup", this.onKeyUp, true);
     // Fallback in case the composer intercepts `input` from a space key before
@@ -569,62 +567,66 @@ class VoiceInputPlugin {
     }
   }
 
-  private observe() {
-    const scan = () => {
-      const textarea =
-        document.querySelector<HTMLTextAreaElement>(".composer textarea");
-      if (!textarea) {
-        this.detachControls();
-        return;
-      }
-      const composer = textarea.closest<HTMLElement>(".composer");
-      const options = composer?.querySelector<HTMLElement>(".composer-options");
-      if (!composer || !options) return;
-      if (this.composer === composer && this.micBtn?.isConnected) return;
-      this.detachControls();
-      this.composer = composer;
-      this.installControls(composer, options);
-    };
-    new MutationObserver(scan).observe(document.body, {
-      childList: true,
-      subtree: true,
-    });
-    scan();
-  }
-
-  private attach(host: ComposerHost): () => void {
+  /** Generic host bridge: the host owns dock cells and the settings dialog. */
+  private mountIntoHost(host: ExtensionHostBridge): () => void {
     this.host = host;
+    const token = host.registerSlot({
+      id: "dictate",
+      slot: "composer-1",
+      title: tr(
+        "按住说话，松开转文字；上滑取消语音（桌面端也可长按空格键 300ms）",
+        "Hold to dictate, release to transcribe; slide up to cancel (or hold Space >300ms)",
+      ),
+      order: 1,
+      mount: (button) => {
+        button.classList.add("vi-mic", "vi-tool-btn");
+        button.innerHTML = MIC_ICON;
+        this.micBtn = button;
+        this.bindMic(button);
+        this.bindTouchFocusGuard(button);
+        this.syncButtonUi();
+        return () => {
+          if (this.micBtn === button) this.micBtn = null;
+        };
+      },
+    });
+    const polishToken = host.registerSlot({
+      id: "polish",
+      slot: "composer-2",
+      title: tr(
+        "整理提示词逻辑，去除语气词",
+        "Clean up filler words and organize the prompt",
+      ),
+      order: 2,
+      mount: (button) => {
+        button.classList.add("vi-polish", "vi-tool-btn");
+        button.innerHTML = POLISH_ICON;
+        this.polishBtn = button;
+        button.addEventListener("click", this.onPolishClick);
+        this.bindTouchFocusGuard(button);
+        this.syncButtonUi();
+        return () => {
+          button.removeEventListener("click", this.onPolishClick);
+          if (this.polishBtn === button) this.polishBtn = null;
+        };
+      },
+    });
+    const settingsToken = host.registerSettingsSection({
+      id: "voice",
+      title: tr("语音输入接口设置", "Voice Input settings"),
+      description: tr(
+        "配置语音识别 STT 与提示词润色的接口；保存到主机 ~/.rpi/agent/voice-input.json。",
+        "Configure speech-to-text and prompt-polish endpoints; saved on the host at ~/.rpi/agent/voice-input.json.",
+      ),
+      order: 1,
+      render: (container) => this.renderSettings(container),
+    });
     return () => {
+      token();
+      polishToken();
+      settingsToken();
       if (this.host === host) this.host = null;
     };
-  }
-
-  /** Touch taps must never leave keyboard focus on an icon button. */
-  private bindTouchFocusGuard(button: HTMLButtonElement) {
-    const blur = () => {
-      if (document.activeElement === button) button.blur();
-    };
-    const blurAfterTap = () => {
-      window.setTimeout(blur, 0);
-      window.setTimeout(blur, 80);
-    };
-    button.addEventListener(
-      "pointerup",
-      (e) => {
-        if (e.pointerType === "touch") blurAfterTap();
-      },
-      true,
-    );
-    button.addEventListener("pointercancel", blurAfterTap, true);
-    button.addEventListener("touchend", blurAfterTap, {
-      passive: true,
-      capture: true,
-    });
-    button.addEventListener("touchcancel", blurAfterTap, {
-      passive: true,
-      capture: true,
-    });
-    button.addEventListener("click", blurAfterTap, true);
   }
 
   private ensureCancelTrace(): HTMLDivElement {
@@ -683,28 +685,11 @@ class VoiceInputPlugin {
     }
   }
 
-  private detachControls() {
-    // Do not abort an in-flight recording just because React re-rendered the
-    // toolbar (e.g. draft update while recording); keep state, reattach buttons.
-    this.micBtn?.remove();
-    this.polishBtn?.remove();
-    this.settingsBtn?.remove();
-    this.micBtn = this.polishBtn = this.settingsBtn = null;
-    this.composer = null;
-    this.syncButtonUi();
-  }
+  private onPolishClick = () => {
+    void this.polish();
+  };
 
-  private installControls(_composer: HTMLElement, options: HTMLElement) {
-    const mic = document.createElement("button");
-    mic.type = "button";
-    mic.className = "vi-tool-btn vi-mic";
-    mic.innerHTML = MIC_ICON;
-    const micLabel = tr(
-      "按住说话，松开转文字；上滑取消语音（桌面端也可长按空格键 300ms）",
-      "Hold to dictate, release to transcribe; slide up to cancel (or hold Space >300ms)",
-    );
-    mic.setAttribute("aria-label", micLabel);
-
+  private bindMic(mic: HTMLButtonElement) {
     mic.addEventListener("pointerdown", (e) => {
       if (e.pointerType === "mouse" && e.button !== 0) return;
       e.preventDefault();
@@ -750,48 +735,54 @@ class VoiceInputPlugin {
         /* ignore */
       }
       this.hideCancelTrace();
-      if (cancelled) {
-        this.cancelRecording();
-      } else {
-        this.releaseRecording("pointer");
-      }
+      if (cancelled) this.cancelRecording();
+      else this.releaseRecording("pointer");
     };
     mic.addEventListener("pointerup", onPointerEnd);
     mic.addEventListener("pointercancel", onPointerEnd);
     mic.addEventListener("lostpointercapture", (e) => {
-      // When pointer capture is lost mid-hold, stop recording cleanly.
       if (this.pointerHeld && this.pointerId === e.pointerId && e.buttons === 0)
         onPointerEnd(e);
     });
     mic.addEventListener("contextmenu", (e) => e.preventDefault());
-    this.bindTouchFocusGuard(mic);
+  }
 
-    const polish = document.createElement("button");
-    polish.type = "button";
-    polish.className = "vi-tool-btn vi-polish";
-    polish.innerHTML = POLISH_ICON;
-    const polishLabel = tr(
-      "整理提示词逻辑，去除语气词",
-      "Clean up filler words and organize the prompt",
+  attach(host: ComposerHost): () => void {
+    if ("registerSlot" in host && typeof host.registerSlot === "function") {
+      return this.mountIntoHost(host as ExtensionHostBridge);
+    }
+    this.host = host;
+    return () => {
+      if (this.host === host) this.host = null;
+    };
+  }
+
+  /** Touch taps must never leave keyboard focus on an icon button. */
+  private bindTouchFocusGuard(button: HTMLButtonElement) {
+    const blur = () => {
+      if (document.activeElement === button) button.blur();
+    };
+    const blurAfterTap = () => {
+      window.setTimeout(blur, 0);
+      window.setTimeout(blur, 80);
+    };
+    button.addEventListener(
+      "pointerup",
+      (e) => {
+        if (e.pointerType === "touch") blurAfterTap();
+      },
+      true,
     );
-    polish.setAttribute("aria-label", polishLabel);
-    polish.addEventListener("click", () => void this.polish());
-    this.bindTouchFocusGuard(polish);
-
-    const settings = document.createElement("button");
-    settings.type = "button";
-    settings.className = "vi-tool-btn vi-settings-btn";
-    settings.innerHTML = SETTINGS_ICON;
-    const settingsLabel = tr("语音输入接口设置", "Voice input API settings");
-    settings.setAttribute("aria-label", settingsLabel);
-    settings.addEventListener("click", () => this.openSettings());
-    this.bindTouchFocusGuard(settings);
-
-    options.append(mic, polish, settings);
-    this.micBtn = mic;
-    this.polishBtn = polish;
-    this.settingsBtn = settings;
-    this.syncButtonUi();
+    button.addEventListener("pointercancel", blurAfterTap, true);
+    button.addEventListener("touchend", blurAfterTap, {
+      passive: true,
+      capture: true,
+    });
+    button.addEventListener("touchcancel", blurAfterTap, {
+      passive: true,
+      capture: true,
+    });
+    button.addEventListener("click", blurAfterTap, true);
   }
 
   private syncButtonUi() {
@@ -826,9 +817,6 @@ class VoiceInputPlugin {
         "is-polishing",
         this.phase === "polishing",
       );
-    }
-    if (this.settingsBtn) {
-      this.settingsBtn.disabled = this.phase !== "idle";
     }
   }
 
@@ -888,8 +876,7 @@ class VoiceInputPlugin {
     }
     if (this.spaceHeld) return;
     if (this.host?.isMobile()) return;
-    if (document.querySelector("dialog[open], .dialog-card, .vi-settings"))
-      return;
+    if (document.querySelector("dialog[open], .dialog-card")) return;
     if (isInteractiveSpaceTarget(e.target)) return;
     // Only intercept Space for push-to-talk on text inputs (e.g. the composer
     // textarea or a non-interactive surface), not buttons/selects (where Space
@@ -1601,84 +1588,111 @@ class VoiceInputPlugin {
     }
   }
 
-  private openSettings() {
-    if (document.querySelector(".vi-settings")) return;
-    const cfg = this.config;
-    if (!cfg) {
-      this.notify(
-        tr("配置尚未加载，请稍候…", "Configuration is loading…"),
-        "info",
-        2500,
-      );
-      void this.loadConfig().then(() => this.openSettings());
-      return;
-    }
-    const overlay = document.createElement("div");
-    overlay.className = "vi-settings";
-    overlay.innerHTML = `
-<div class="vi-settings-card" role="dialog" aria-modal="true" aria-label="Voice Input Settings">
-  <div class="vi-settings-head"><h3>${tr("语音输入接口设置", "Voice Input Settings")}</h3><button type="button" class="vi-btn vi-close">✕</button></div>
+  /** Rendered inside the host Extensions dialog; the host owns the modal,
+   *  title, focus and layout. The plugin only fills its form container. */
+  private renderSettings(container: HTMLElement): () => void {
+    const form = document.createElement("div");
+    form.className = "vi-settings-form";
+    form.innerHTML = `
   <div class="vi-error"></div>
   <div class="vi-settings-section">
     <h4>${tr("语音识别 STT（OpenAI 兼容 / DashScope / DeepSeek ASR）", "Speech to Text (OpenAI-compatible, DashScope or DeepSeek ASR)")}</h4>
-    <div class="vi-row"><label>Base URL</label><input data-field="stt.baseUrl" value="${escapeHtml(cfg.stt.baseUrl)}" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"/></div>
-    <div class="vi-row"><label>Model</label><input data-field="stt.model" value="${escapeHtml(cfg.stt.model)}" placeholder="qwen-audio-3.1-asr-flash"/></div>
-    <div class="vi-row"><label>API Key${cfg.stt.hasApiKey ? " (已保存，留空保持不变)" : ""}</label><input data-field="stt.apiKey" type="password" placeholder="${cfg.stt.hasApiKey ? "••••••••" : "sk-..."}"/></div>
-    <div class="vi-row"><label>${tr("语言提示（可选，如 zh / en）", "Language hint (optional: zh / en)")}</label><input data-field="language" value="${escapeHtml(cfg.language)}"/></div>
+    <div class="vi-row"><label>Base URL</label><input data-field="stt.baseUrl" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"/></div>
+    <div class="vi-row"><label>Model</label><input data-field="stt.model" placeholder="qwen-audio-3.1-asr-flash"/></div>
+    <div class="vi-row"><label data-key-label>API Key</label><input data-field="stt.apiKey" type="password" placeholder="sk-..."/></div>
+    <div class="vi-row"><label>${tr("语言提示（可选，如 zh / en）", "Language hint (optional: zh / en)")}</label><input data-field="language"/></div>
   </div>
   <div class="vi-settings-section">
     <h4>${tr("提示词润色（OpenAI 兼容 Chat Completions）", "Prompt Polish (OpenAI-compatible)")}</h4>
-    <div class="vi-row"><label>${tr("快捷预设", "Preset")}</label><select data-field="preset"><option value="">${tr("自定义 / 保持当前", "Custom / keep current")}</option>${cfg.presets.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}</option>`).join("")}</select></div>
-    <div class="vi-row"><label>Base URL</label><input data-field="polish.baseUrl" value="${escapeHtml(cfg.polish.baseUrl)}" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"/></div>
-    <div class="vi-row"><label>Model</label><input data-field="polish.model" value="${escapeHtml(cfg.polish.model)}" placeholder="qwen-plus"/></div>
-    <div class="vi-row"><label>API Key${cfg.polish.hasApiKey ? " (已保存，留空保持不变)" : ""}</label><input data-field="polish.apiKey" type="password" placeholder="${cfg.polish.hasApiKey ? "••••••••" : "sk-..."}"/></div>
-    <div class="vi-row"><label>${tr("润色指令", "Polish instruction")}</label><textarea data-field="polishPrompt">${escapeHtml(cfg.polishPrompt)}</textarea></div>
+    <div class="vi-row"><label>${tr("快捷预设", "Preset")}</label><select data-field="preset"><option value="">${tr("自定义 / 保持当前", "Custom / keep current")}</option></select></div>
+    <div class="vi-row"><label>Base URL</label><input data-field="polish.baseUrl" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"/></div>
+    <div class="vi-row"><label>Model</label><input data-field="polish.model" placeholder="qwen-plus"/></div>
+    <div class="vi-row"><label data-key-label>API Key</label><input data-field="polish.apiKey" type="password" placeholder="sk-..."/></div>
+    <div class="vi-row"><label>${tr("润色指令", "Polish instruction")}</label><textarea data-field="polishPrompt"></textarea></div>
   </div>
   <div class="vi-note">${tr("配置保存在主机 ~/.rpi/agent/voice-input.json；支持通义千问、DeepSeek、OpenAI 及任意兼容接口。", "Saved on the host at ~/.rpi/agent/voice-input.json. Supports Qwen, DeepSeek, OpenAI and any compatible endpoint.")}</div>
-  <div class="vi-actions"><button type="button" class="vi-btn vi-cancel">${tr("取消", "Cancel")}</button><button type="button" class="vi-btn vi-save">${tr("保存", "Save")}</button></div>
-</div>`;
-    document.body.appendChild(overlay);
-    const close = () => overlay.remove();
-    overlay.querySelector(".vi-close")?.addEventListener("click", close);
-    overlay.querySelector(".vi-cancel")?.addEventListener("click", close);
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) close();
-    });
+  <div class="vi-actions"><button type="button" class="vi-btn vi-save">${tr("保存", "Save")}</button></div>`;
+    container.appendChild(form);
     const field = (name: string) =>
-      overlay.querySelector<
+      form.querySelector<
         HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
       >(`[data-field="${name}"]`);
+    const fill = () => {
+      const cfg = this.config;
+      if (!cfg) return;
+      const set = (name: string, value: string) => {
+        const el = field(name);
+        if (el) el.value = value;
+      };
+      set("stt.baseUrl", cfg.stt.baseUrl);
+      set("stt.model", cfg.stt.model);
+      set("language", cfg.language);
+      set("polish.baseUrl", cfg.polish.baseUrl);
+      set("polish.model", cfg.polish.model);
+      set("polishPrompt", cfg.polishPrompt);
+    };
+    if (this.config) fill();
+    else void this.loadConfig().then(fill);
+    const sttKey = field("stt.apiKey") as HTMLInputElement | null;
+    const polishKey = field("polish.apiKey") as HTMLInputElement | null;
+    if (sttKey && this.config?.stt.hasApiKey) {
+      sttKey.placeholder = "••••••••";
+      const label = sttKey
+        .closest(".vi-row")
+        ?.querySelector<HTMLElement>("[data-key-label]");
+      if (label)
+        label.textContent = `API Key${tr("（已保存，留空保持不变）", " (saved; leave empty to keep)")}`;
+    }
+    if (polishKey && this.config?.polish.hasApiKey) {
+      polishKey.placeholder = "••••••••";
+      const label = polishKey
+        .closest(".vi-row")
+        ?.querySelector<HTMLElement>("[data-key-label]");
+      if (label)
+        label.textContent = `API Key${tr("（已保存，留空保持不变）", " (saved; leave empty to keep)")}`;
+    }
     const preset = field("preset") as HTMLSelectElement | null;
+    if (preset && this.config) {
+      for (const item of this.config.presets) {
+        const option = document.createElement("option");
+        option.value = item.id;
+        option.textContent = item.label;
+        preset.appendChild(option);
+      }
+    }
     preset?.addEventListener("change", () => {
+      const cfg = this.config;
+      if (!cfg) return;
       const chosen = cfg.presets.find((p) => p.id === preset.value);
       if (!chosen) return;
-      const base = field("polish.baseUrl");
-      const model = field("polish.model");
-      if (base) base.value = chosen.baseUrl;
-      if (model) model.value = chosen.model;
-      const sttBase = field("stt.baseUrl");
-      const sttModel = field("stt.model");
-      if (sttBase) {
-        sttBase.value =
-          chosen.id === "openai"
-            ? "https://api.openai.com/v1"
+      const set = (name: string, value: string) => {
+        const el = field(name);
+        if (el) el.value = value;
+      };
+      set("polish.baseUrl", chosen.baseUrl);
+      set("polish.model", chosen.model);
+      set(
+        "stt.baseUrl",
+        chosen.id === "openai"
+          ? "https://api.openai.com/v1"
+          : chosen.id === "deepseek"
+            ? "https://api.deepseek.com/v1"
+            : chosen.baseUrl,
+      );
+      set(
+        "stt.model",
+        chosen.id === "openai"
+          ? "whisper-1"
+          : chosen.id === "qwen"
+            ? "qwen-audio-3.1-asr-flash"
             : chosen.id === "deepseek"
-              ? "https://api.deepseek.com/v1"
-              : chosen.baseUrl;
-      }
-      if (sttModel) {
-        sttModel.value =
-          chosen.id === "openai"
-            ? "whisper-1"
-            : chosen.id === "qwen"
-              ? "qwen-audio-3.1-asr-flash"
-              : chosen.id === "deepseek"
-                ? "deepseek-asr"
-                : "paraformer-v2";
-      }
+              ? "deepseek-asr"
+              : "paraformer-v2",
+      );
     });
-    overlay.querySelector(".vi-save")?.addEventListener("click", async () => {
-      const errorEl = overlay.querySelector<HTMLElement>(".vi-error");
+    form.querySelector(".vi-save")?.addEventListener("click", async () => {
+      const errorEl = form.querySelector<HTMLElement>(".vi-error");
+      if (errorEl) errorEl.textContent = "";
       const payload: Record<string, unknown> = {
         stt: {
           baseUrl: field("stt.baseUrl")?.value ?? "",
@@ -1691,18 +1705,18 @@ class VoiceInputPlugin {
         language: field("language")?.value ?? "",
         polishPrompt: field("polishPrompt")?.value ?? "",
       };
-      const sttKey = field("stt.apiKey")?.value ?? "";
-      const polishKey = field("polish.apiKey")?.value ?? "";
-      if (sttKey) (payload.stt as Record<string, unknown>).apiKey = sttKey;
-      if (polishKey)
-        (payload.polish as Record<string, unknown>).apiKey = polishKey;
+      const sttKeyValue = field("stt.apiKey")?.value ?? "";
+      const polishKeyValue = field("polish.apiKey")?.value ?? "";
+      if (sttKeyValue)
+        (payload.stt as Record<string, unknown>).apiKey = sttKeyValue;
+      if (polishKeyValue)
+        (payload.polish as Record<string, unknown>).apiKey = polishKeyValue;
       try {
         const res = await apiRequest<{ ok: boolean; config?: PublicConfig }>(
           "/config",
           payload,
         );
         this.config = res.config ?? null;
-        close();
         this.notify(
           tr("语音输入设置已保存", "Voice input settings saved"),
           "ok",
@@ -1712,13 +1726,28 @@ class VoiceInputPlugin {
         if (errorEl) errorEl.textContent = String(error);
       }
     });
+    return () => {
+      form.remove();
+    };
   }
 }
 
-export {};
+export function register(host: ExtensionHostBridge): () => void {
+  const plugin = new VoiceInputPlugin();
+  return plugin.attach(host);
+}
 
 function boot() {
-  new VoiceInputPlugin();
+  let plugin: VoiceInputPlugin | null = null;
+  const register = (host: unknown) => {
+    plugin ??= new VoiceInputPlugin();
+    return plugin.attach(host as ComposerHost);
+  };
+  const registry = (window.__RPI_WEB_EXTENSIONS__ ??= {});
+  registry["rpi-voice-input"] = { register };
+  if (!window.__RPI_VOICE_INPUT__) {
+    window.__RPI_VOICE_INPUT__ = { register };
+  }
 }
 
 boot();

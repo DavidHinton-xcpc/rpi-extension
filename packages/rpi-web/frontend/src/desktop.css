@@ -1084,7 +1084,7 @@
   color: var(--text);
 }
 .workspace .composer textarea {
-  min-height: 88px;
+  min-height: 24px;
   padding: 17px 18px 8px;
   font-size: 13px;
   line-height: 1.7;
@@ -1703,7 +1703,7 @@
   --composer-pad-x: 20px;
 }
 .workspace .composer textarea {
-  min-height: 72px;
+  min-height: 24px;
   padding: 12px 14px 6px;
 }
 .workspace .composer-footer {
@@ -1892,7 +1892,7 @@
   }
   .workspace .composer textarea {
     font-size: 16px;
-    min-height: 100px;
+    min-height: 24px;
     max-height: min(240px, 18vh);
   }
   .workspace .composer-footer {
