@@ -5,6 +5,13 @@
 
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- *(web)* extension backends mount through the generic `WebExtensionBackend` contract; `web-voice`'s STT/polish/config backend now lives in the extension-owned `web-voice-backend` crate instead of hardcoded `rpi-httpcore` routes ([#639](https://github.com/pi-rust/rpi-extension/issues/639))
+
+
 ## [0.2.18-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.17-preview...rpi-web-v0.2.18-preview) - 2026-12-28
 
 ### Fixed

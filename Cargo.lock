@@ -3669,14 +3669,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "web-voice"
-version = "0.1.0-voice.3"
-dependencies = [
- "rpi-plugin-sdk",
- "serde_json",
-]
-
-[[package]]
 name = "rpi-web"
 version = "0.2.19-preview"
 dependencies = [
@@ -3688,6 +3680,7 @@ dependencies = [
  "tokio",
  "tower-http",
  "uuid",
+ "web-voice-backend",
 ]
 
 [[package]]
@@ -5000,6 +4993,27 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "web-voice"
+version = "0.1.0-voice.3"
+dependencies = [
+ "rpi-plugin-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "web-voice-backend"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "reqwest 0.12.28",
+ "rpi-httpcore",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

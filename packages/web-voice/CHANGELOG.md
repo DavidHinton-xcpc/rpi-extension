@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Backend STT/polish/config API moved to the extension-owned `web-voice-backend` crate, mounted through the generic `rpi_httpcore::WebExtensionBackend` contract only while the `web-voice` manifest is installed (issue #639). Routes, config path and `RPI_VOICE_INPUT_*` environment compatibility are unchanged.
+
+
 ## [0.1.0-voice.3] (voice-preview)(https://github.com/pi-rust/rpi-extension/compare/rpi-voice-input-v0.1.0-voice.2...web-voice-v0.1.0-voice.3) - 2026-12-28
 
 ### Changed

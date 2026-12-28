@@ -20,6 +20,8 @@ rpi install web-voice --github pi-rust/rpi-extension --version 0.1.0-voice.3
 
 安装后重启 `rpi --webserver`（或 `rpi --web`）。插件会在 `~/.rpi/agent/extensions/web-assets/web_voice/` 提供静态 UI 与安装标记，rpi-web 会自动发现并加载；未安装时 rpi-web 行为完全不变。
 
+后端的 STT / 润色 / 配置接口由本扩展自己的 `web-voice-backend` crate 提供，通过 `rpi-httpcore` 的通用 `WebExtensionBackend` 挂载约定接入（`/api/v1/extensions/web-voice/api/...`）。路由只在插件 manifest 存在时挂载，不再硬编码在 `rpi-httpcore` 中；配置路径与环境变量保持兼容。
+
 ## 配置
 
 Web 输入框左上角 composer dock 的固定设置按钮（扩展设置入口）可配置接口；也可编辑 `~/.rpi/agent/voice-input.json`：

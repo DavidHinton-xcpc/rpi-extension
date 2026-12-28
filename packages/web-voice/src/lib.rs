@@ -1,8 +1,9 @@
 //! web-voice — Web voice dictation & prompt polish extension.
 //!
 //! The browser UI (`web-assets/web_voice/ui/`) is installed as a
-//! sidecar asset and discovered by rpi-web from disk. The host-side STT /
-//! polish proxy lives in `rpi-httpcore` and is mounted only while this
+//! sidecar asset and discovered by rpi-web from disk. The extension-owned STT /
+//! polish/config API lives in `web-voice-backend` and is composed into rpi-web
+//! through the generic `WebExtensionBackend` contract only while this
 //! extension's manifest is installed, so no plugin code ever runs inside the
 //! Web server or an RPC child process.
 //!

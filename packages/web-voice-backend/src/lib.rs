@@ -1,9 +1,11 @@
-//! Built-in host-side API for the `web-voice` Web extension.
+//! Extension-owned backend API for the `web-voice` Web extension.
 //!
-//! Only mounted when the extension's `manifest.json` is discovered under
-//! `~/.rpi/agent/extensions/web-assets/web_voice/`. When the extension
-//! is not installed these routes do not exist and rpi-web behaves exactly as
-//! before.
+//! The Web host (`rpi-httpcore`) only provides the generic
+//! [`rpi_httpcore::WebExtensionBackend`] mount contract, authentication and
+//! Host/Origin checks. This crate owns the voice-specific routes, config
+//! storage and outbound STT/polish calls, and is composed into `rpi-web`.
+//! Its API exists only while `web-voice`'s manifest is installed under the
+//! Web extensions root, preserving the default-off behavior.
 //!
 //! Config lives in `~/.rpi/agent/voice-input.json` (overridable via
 //! `RPI_AGENT_DIR`). Polish accepts any OpenAI-compatible chat endpoint.
@@ -14,15 +16,11 @@
 //! `POST /v1/tools/asr` (file-only multipart accepting 16-bit PCM WAV or Ogg
 //! Opus; DeepSeek has no `/audio/transcriptions` route).
 
-use super::AppState;
-use crate::security::{self, RequestAuthorization};
-use axum::{
-    extract::{DefaultBodyLimit, Extension, State},
-    response::IntoResponse,
-    routing::{get, post},
-    Json, Router,
-};
 use base64::Engine as _;
+use rpi_httpcore::{
+    ExtensionApiFuture, ExtensionApiMethod, ExtensionApiRequest, ExtensionApiResponse,
+    WebExtensionBackend,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -364,60 +362,99 @@ fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/v1/extensions/web-voice/api/health", get(health))
-        .route(
-            "/api/v1/extensions/web-voice/api/config",
-            get(get_config).post(set_config),
-        )
-        .route(
-            "/api/v1/extensions/web-voice/api/stt",
-            post(stt).layer(DefaultBodyLimit::max(STT_JSON_BODY_LIMIT)),
-        )
-        .route(
-            "/api/v1/extensions/web-voice/api/polish",
-            post(polish).layer(DefaultBodyLimit::disable()),
-        )
+/// `web-voice` backend implementing the generic host mount contract.
+#[derive(Clone, Copy, Default)]
+pub struct VoiceBackend;
+
+impl VoiceBackend {
+    pub fn new() -> Self {
+        Self
+    }
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({"ok": true, "status": 200, "version": env!("CARGO_PKG_VERSION")}))
+impl WebExtensionBackend for VoiceBackend {
+    fn extension_name(&self) -> &str {
+        EXTENSION_NAME
+    }
+
+    fn body_limit(&self, path: &str) -> usize {
+        match path {
+            "/stt" => STT_JSON_BODY_LIMIT,
+            // Polish payloads above the explicit 256 KiB text guard still reach
+            // our JSON error instead of the host's smaller default body limit.
+            "/polish" => 8 * 1024 * 1024,
+            _ => 1024 * 1024,
+        }
+    }
+
+    fn handle<'a>(&'a self, request: ExtensionApiRequest) -> ExtensionApiFuture<'a> {
+        Box::pin(async move {
+            match request.path.as_str() {
+                "/health" => match request.method {
+                    ExtensionApiMethod::Get => health(),
+                    _ => method_not_allowed(),
+                },
+                "/config" => match request.method {
+                    ExtensionApiMethod::Get => get_config(),
+                    ExtensionApiMethod::Post => set_config(&request.body),
+                    _ => method_not_allowed(),
+                },
+                "/stt" => match request.method {
+                    ExtensionApiMethod::Post => stt(&request.body).await,
+                    _ => method_not_allowed(),
+                },
+                "/polish" => match request.method {
+                    ExtensionApiMethod::Post => polish(&request.body).await,
+                    _ => method_not_allowed(),
+                },
+                _ => error_response(404, "not found"),
+            }
+        })
+    }
 }
 
-async fn get_config() -> Json<Value> {
+fn json_value(body: &[u8]) -> Result<Value, ExtensionApiResponse> {
+    serde_json::from_slice(body)
+        .map_err(|error| error_response(400, &format!("invalid JSON: {error}")))
+}
+
+fn health() -> ExtensionApiResponse {
+    ExtensionApiResponse::json(
+        200,
+        &json!({"ok": true, "status": 200, "version": env!("CARGO_PKG_VERSION")}),
+    )
+}
+
+fn get_config() -> ExtensionApiResponse {
     let config = Config::load();
-    Json(json!({"ok": true, "status": 200, "config": config.public()}))
+    ExtensionApiResponse::json(
+        200,
+        &json!({"ok": true, "status": 200, "config": config.public()}),
+    )
 }
 
-async fn set_config(
-    State(state): State<AppState>,
-    Extension(authorization): Extension<RequestAuthorization>,
-    Json(value): Json<Value>,
-) -> axum::response::Response {
-    let Some(_fence) = security::commit_fence(&state.security, &authorization).await else {
-        return security::unauthorized_response();
+fn set_config(body: &[u8]) -> ExtensionApiResponse {
+    let value = match json_value(body) {
+        Ok(value) => value,
+        Err(error) => return error,
     };
     let mut config = Config::load();
     if let Err(error) = config.update(&value) {
-        return error_response(axum::http::StatusCode::BAD_REQUEST, &error);
+        return error_response(400, &error);
     }
     if let Err(error) = config.save() {
-        return error_response(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("could not save config: {error}"),
-        );
+        return error_response(500, &format!("could not save config: {error}"));
     }
-    Json(json!({"ok": true, "status": 200, "config": config.public()})).into_response()
+    ExtensionApiResponse::json(
+        200,
+        &json!({"ok": true, "status": 200, "config": config.public()}),
+    )
 }
 
-async fn stt(
-    State(state): State<AppState>,
-    Extension(authorization): Extension<RequestAuthorization>,
-    Json(request): Json<Value>,
-) -> axum::response::Response {
-    let Some(_fence) = security::commit_fence(&state.security, &authorization).await else {
-        return security::unauthorized_response();
+async fn stt(body: &[u8]) -> ExtensionApiResponse {
+    let request = match json_value(body) {
+        Ok(value) => value,
+        Err(error) => return error,
     };
     let audio_b64 = match request.get("audio").and_then(Value::as_str) {
         Some(value) if !value.is_empty() => value,
@@ -429,10 +466,7 @@ async fn stt(
         Err(error) => return bad_request(&format!("invalid base64 audio: {error}")),
     };
     if audio.len() > MAX_AUDIO_BYTES {
-        return error_response(
-            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-            "audio exceeds the 256 MiB size limit",
-        );
+        return error_response(413, "audio exceeds the 256 MiB size limit");
     }
     let mime = request
         .get("mimeType")
@@ -468,10 +502,7 @@ async fn stt(
     let client = match reqwest::Client::builder().build() {
         Ok(client) => client,
         Err(error) => {
-            return error_response(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("HTTP client error: {error}"),
-            );
+            return error_response(500, &format!("HTTP client error: {error}"));
         }
     };
 
@@ -496,10 +527,7 @@ async fn stt(
         let response = match builder.send().await {
             Ok(response) => response,
             Err(error) => {
-                return error_response(
-                    axum::http::StatusCode::BAD_GATEWAY,
-                    &format!("DashScope ASR request failed: {error}"),
-                );
+                return error_response(502, &format!("DashScope ASR request failed: {error}"));
             }
         };
         let status = response.status();
@@ -507,21 +535,22 @@ async fn stt(
         if !status.is_success() {
             if text.contains("DECODE_ERROR") {
                 return error_response(
-                    axum::http::StatusCode::BAD_GATEWAY,
+                    502,
                     "DECODE_ERROR: audio could not be decoded (recording too short or unsupported codec)",
                 );
             }
             return error_response(
-                axum::http::StatusCode::BAD_GATEWAY,
+                502,
                 &format!("DashScope ASR error ({status}): {}", truncate(&text, 400)),
             );
         }
         return match extract_dashscope_transcript(&text) {
-            Ok(transcript) => {
-                Json(json!({"ok": true, "status": 200, "text": transcript})).into_response()
-            }
+            Ok(transcript) => ExtensionApiResponse::json(
+                200,
+                &json!({"ok": true, "status": 200, "text": transcript}),
+            ),
             Err(error) => error_response(
-                axum::http::StatusCode::BAD_GATEWAY,
+                502,
                 &format!("DashScope ASR returned an invalid response: {error}"),
             ),
         };
@@ -567,10 +596,7 @@ async fn stt(
     let response = match builder.send().await {
         Ok(response) => response,
         Err(error) => {
-            return error_response(
-                axum::http::StatusCode::BAD_GATEWAY,
-                &format!("STT request failed: {error}"),
-            );
+            return error_response(502, &format!("STT request failed: {error}"));
         }
     };
     let status = response.status();
@@ -584,14 +610,17 @@ async fn stt(
             ""
         };
         return error_response(
-            axum::http::StatusCode::BAD_GATEWAY,
+            502,
             &format!("STT API error ({status}){hint}: {}", truncate(&text, 400)),
         );
     }
     let parsed: Value = match serde_json::from_str(&text) {
         Ok(value) => value,
         Err(_) => {
-            return Json(json!({"ok": true, "status": 200, "text": text.trim()})).into_response();
+            return ExtensionApiResponse::json(
+                200,
+                &json!({"ok": true, "status": 200, "text": text.trim()}),
+            );
         }
     };
     let transcript = parsed
@@ -599,26 +628,20 @@ async fn stt(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    Json(json!({"ok": true, "status": 200, "text": transcript})).into_response()
+    ExtensionApiResponse::json(200, &json!({"ok": true, "status": 200, "text": transcript}))
 }
 
-async fn polish(
-    State(state): State<AppState>,
-    Extension(authorization): Extension<RequestAuthorization>,
-    Json(request): Json<Value>,
-) -> axum::response::Response {
-    let Some(_fence) = security::commit_fence(&state.security, &authorization).await else {
-        return security::unauthorized_response();
+async fn polish(body: &[u8]) -> ExtensionApiResponse {
+    let request = match json_value(body) {
+        Ok(value) => value,
+        Err(error) => return error,
     };
     let text = match request.get("text").and_then(Value::as_str) {
         Some(value) if !value.trim().is_empty() => value.trim(),
         _ => return bad_request("missing text"),
     };
     if text.len() > MAX_TEXT_BYTES {
-        return error_response(
-            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-            "text exceeds the 256 KiB limit",
-        );
+        return error_response(413, "text exceeds the 256 KiB limit");
     }
     let config = Config::load();
     let endpoint = config.effective_polish();
@@ -629,10 +652,7 @@ async fn polish(
     let client = match reqwest::Client::builder().build() {
         Ok(client) => client,
         Err(error) => {
-            return error_response(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("HTTP client error: {error}"),
-            );
+            return error_response(500, &format!("HTTP client error: {error}"));
         }
     };
     let payload = json!({
@@ -652,17 +672,14 @@ async fn polish(
     let response = match builder.send().await {
         Ok(response) => response,
         Err(error) => {
-            return error_response(
-                axum::http::StatusCode::BAD_GATEWAY,
-                &format!("polish request failed: {error}"),
-            );
+            return error_response(502, &format!("polish request failed: {error}"));
         }
     };
     let status = response.status();
     let response_text = response.text().await.unwrap_or_default();
     if !status.is_success() {
         return error_response(
-            axum::http::StatusCode::BAD_GATEWAY,
+            502,
             &format!(
                 "polish API error ({status}): {}",
                 truncate(&response_text, 400)
@@ -672,10 +689,7 @@ async fn polish(
     let parsed: Value = match serde_json::from_str(&response_text) {
         Ok(value) => value,
         Err(error) => {
-            return error_response(
-                axum::http::StatusCode::BAD_GATEWAY,
-                &format!("invalid polish JSON: {error}"),
-            );
+            return error_response(502, &format!("invalid polish JSON: {error}"));
         }
     };
     let polished = parsed
@@ -684,11 +698,10 @@ async fn polish(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     match polished {
-        Some(text) => Json(json!({"ok": true, "status": 200, "text": text})).into_response(),
-        None => error_response(
-            axum::http::StatusCode::BAD_GATEWAY,
-            "polish API returned no content",
-        ),
+        Some(text) => {
+            ExtensionApiResponse::json(200, &json!({"ok": true, "status": 200, "text": text}))
+        }
+        None => error_response(502, "polish API returned no content"),
     }
 }
 
@@ -891,16 +904,19 @@ fn apply_headers(
     builder
 }
 
-fn bad_request(message: &str) -> axum::response::Response {
-    error_response(axum::http::StatusCode::BAD_REQUEST, message)
+fn bad_request(message: &str) -> ExtensionApiResponse {
+    error_response(400, message)
 }
 
-fn error_response(status: axum::http::StatusCode, message: &str) -> axum::response::Response {
-    (
+fn method_not_allowed() -> ExtensionApiResponse {
+    error_response(405, "method not allowed")
+}
+
+fn error_response(status: u16, message: &str) -> ExtensionApiResponse {
+    ExtensionApiResponse::json(
         status,
-        Json(json!({"ok": false, "status": status.as_u16(), "error": message})),
+        &json!({"ok": false, "status": status, "error": message}),
     )
-        .into_response()
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -915,6 +931,7 @@ fn truncate(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn public_config_never_leaks_api_keys() {
@@ -1116,19 +1133,45 @@ mod tests {
     static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
-    async fn stt_and_polish_routes_lift_body_and_text_size_caps() {
-        use axum::{
-            body::Body,
-            http::{Request, StatusCode},
-        };
-        use rpi_extcore::service::{BackendConfig, Service};
-        use std::sync::Arc;
-        use tower::ServiceExt;
+    async fn dispatch_preserves_health_and_rejects_unknown_routes_and_methods() {
+        let (status, body) = call_backend(ExtensionApiMethod::Get, "/health", b"").await;
+        assert_eq!(status, 200);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["status"], 200);
 
+        let (status, body) = call_backend(ExtensionApiMethod::Get, "/missing", b"").await;
+        assert_eq!(status, 404);
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["status"], 404);
+
+        let (status, body) = call_backend(ExtensionApiMethod::Get, "/stt", b"").await;
+        assert_eq!(status, 405);
+        assert_eq!(body["status"], 405);
+
+        let (status, body) = call_backend(ExtensionApiMethod::Post, "/config", b"not json").await;
+        assert_eq!(status, 400);
+        assert_eq!(body["ok"], false);
+    }
+
+    async fn call_backend(method: ExtensionApiMethod, path: &str, body: &[u8]) -> (u16, Value) {
+        let response = VoiceBackend::new()
+            .handle(ExtensionApiRequest {
+                extension: EXTENSION_NAME.into(),
+                extension_version: env!("CARGO_PKG_VERSION").into(),
+                method,
+                path: path.into(),
+                query: None,
+                content_type: Some("application/json".into()),
+                body: body.to_vec(),
+            })
+            .await;
+        let parsed = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+        (response.status, parsed)
+    }
+
+    #[tokio::test]
+    async fn stt_and_polish_dispatch_lift_body_and_text_size_caps() {
         let _guard = ENV_LOCK.lock().await;
-
-        // Local mock upstream that accepts STT + polish POSTs and returns fixed
-        // JSON, so no external network is ever touched by unit tests.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_base = format!("http://{}", listener.local_addr().unwrap());
         let mock_server = tokio::spawn(async move {
@@ -1194,112 +1237,27 @@ mod tests {
         .unwrap();
         std::env::set_var("RPI_AGENT_DIR", &root);
 
-        let backend = Service::new(BackendConfig {
-            project: root.clone(),
-            registry: root.join("registry.json"),
-            session_dir: Some(root.join("sessions")),
-            ..BackendConfig::default()
-        })
-        .unwrap();
-        let (_tx, rx) = tokio::sync::watch::channel(false);
-        let app_config = crate::config::AppConfig {
-            project: root.clone(),
-            ..crate::config::AppConfig::default()
-        };
-        let mut state = super::super::super::app_state(backend, &app_config, rx);
-        state.security = Arc::new(security::Security::new(["localhost:3030".to_owned()], None));
-        let security = state.security.clone();
-        let router = routes()
-            .layer(axum::middleware::from_fn_with_state(
-                security,
-                security::guard,
-            ))
-            .with_state(state);
-
-        // 2.5 MiB of raw audio -> ~3.4 MiB base64 JSON. Must clear both axum's
-        // 2 MiB DefaultBodyLimit and the old 16 MiB cap and round-trip upstream.
         let raw = vec![7u8; 2_500_000];
         let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
         let stt_body = serde_json::to_vec(&json!({"audio": b64, "mimeType": "audio/wav"})).unwrap();
         assert!(stt_body.len() > 2 * 1024 * 1024);
-        let stt_response = router
-            .clone()
-            .oneshot(
-                Request::post("/api/v1/extensions/web-voice/api/stt")
-                    .header("host", "localhost:3030")
-                    .header("content-type", "application/json")
-                    .header("x-rpi-web", "1")
-                    .body(Body::from(stt_body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let stt_status = stt_response.status();
-        let stt_bytes = axum::body::to_bytes(stt_response.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        assert_eq!(
-            stt_status,
-            StatusCode::OK,
-            "STT >2 MiB must reach upstream, got {stt_status}: {}",
-            String::from_utf8_lossy(&stt_bytes)
-        );
-        let stt_json: Value = serde_json::from_slice(&stt_bytes).unwrap();
+        let (status, stt_json) = call_backend(ExtensionApiMethod::Post, "/stt", &stt_body).await;
+        assert_eq!(status, 200, "{stt_json}");
         assert_eq!(stt_json["text"], "transcribed ok");
 
-        // 100 KiB polish text (above the old 64 KiB cap) must round-trip.
         let text_100k = "a".repeat(100 * 1024);
         let polish_body = serde_json::to_vec(&json!({"text": text_100k})).unwrap();
-        let polish_response = router
-            .clone()
-            .oneshot(
-                Request::post("/api/v1/extensions/web-voice/api/polish")
-                    .header("host", "localhost:3030")
-                    .header("content-type", "application/json")
-                    .header("x-rpi-web", "1")
-                    .body(Body::from(polish_body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let polish_status = polish_response.status();
-        let polish_bytes = axum::body::to_bytes(polish_response.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        assert_eq!(
-            polish_status,
-            StatusCode::OK,
-            "polish 100 KiB must succeed, got {polish_status}: {}",
-            String::from_utf8_lossy(&polish_bytes)
-        );
-        let polish_json: Value = serde_json::from_slice(&polish_bytes).unwrap();
+        let (status, polish_json) =
+            call_backend(ExtensionApiMethod::Post, "/polish", &polish_body).await;
+        assert_eq!(status, 200, "{polish_json}");
         assert_eq!(polish_json["text"], "polished ok");
 
-        // Beyond our explicit 256 KiB polish text guard, return our JSON 413
-        // (proves DefaultBodyLimit is raised above 2 MiB on the route too).
         let huge_text = "a".repeat(3 * 1024 * 1024);
         let huge_body = serde_json::to_vec(&json!({"text": huge_text})).unwrap();
-        let huge_response = router
-            .clone()
-            .oneshot(
-                Request::post("/api/v1/extensions/web-voice/api/polish")
-                    .header("host", "localhost:3030")
-                    .header("content-type", "application/json")
-                    .header("x-rpi-web", "1")
-                    .body(Body::from(huge_body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(huge_response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        let bytes = axum::body::to_bytes(huge_response.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        assert!(
-            String::from_utf8_lossy(&bytes).contains("256 KiB"),
-            "expected our JSON size guard, got: {}",
-            String::from_utf8_lossy(&bytes)
-        );
+        let (status, huge_json) =
+            call_backend(ExtensionApiMethod::Post, "/polish", &huge_body).await;
+        assert_eq!(status, 413);
+        assert!(huge_json.to_string().contains("256 KiB"), "{huge_json}");
 
         std::env::remove_var("RPI_AGENT_DIR");
         mock_server.abort();
@@ -1308,15 +1266,6 @@ mod tests {
 
     #[tokio::test]
     async fn deepseek_asr_uses_tools_asr_multipart_with_file_only() {
-        use axum::{
-            body::Body,
-            http::{Request, StatusCode},
-        };
-        use rpi_extcore::service::{BackendConfig, Service};
-        use std::sync::Arc;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tower::ServiceExt;
-
         let _guard = ENV_LOCK.lock().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_base = format!("http://{}", listener.local_addr().unwrap());
@@ -1374,48 +1323,13 @@ mod tests {
         .unwrap();
         std::env::set_var("RPI_AGENT_DIR", &root);
 
-        let backend = Service::new(BackendConfig {
-            project: root.clone(),
-            registry: root.join("registry.json"),
-            session_dir: Some(root.join("sessions")),
-            ..BackendConfig::default()
-        })
-        .unwrap();
-        let (_tx, rx) = tokio::sync::watch::channel(false);
-        let app_config = crate::config::AppConfig {
-            project: root.clone(),
-            ..crate::config::AppConfig::default()
-        };
-        let mut state = super::super::super::app_state(backend, &app_config, rx);
-        state.security = Arc::new(security::Security::new(["localhost:3030".to_owned()], None));
-        let security = state.security.clone();
-        let router = routes()
-            .layer(axum::middleware::from_fn_with_state(
-                security,
-                security::guard,
-            ))
-            .with_state(state);
-
         let wav = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
         let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
         let request_body =
             serde_json::to_vec(&json!({"audio": b64, "mimeType": "audio/wav"})).unwrap();
-        let response = router
-            .oneshot(
-                Request::post("/api/v1/extensions/web-voice/api/stt")
-                    .header("host", "localhost:3030")
-                    .header("content-type", "application/json")
-                    .header("x-rpi-web", "1")
-                    .body(Body::from(request_body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        let json_body: Value = serde_json::from_slice(&bytes).unwrap();
+        let (status, json_body) =
+            call_backend(ExtensionApiMethod::Post, "/stt", &request_body).await;
+        assert_eq!(status, 200, "{json_body}");
         assert_eq!(json_body["text"], "deepseek transcript");
 
         let request_text = tokio::time::timeout(std::time::Duration::from_secs(5), captured_rx)

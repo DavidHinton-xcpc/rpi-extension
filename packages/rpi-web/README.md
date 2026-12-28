@@ -802,6 +802,9 @@ The server binds to loopback by default and exposes:
 
 - `GET /api/v1/health`
 - `GET /api/v1/capabilities`
+- `GET /api/v1/extensions` lists installed Web extensions; a registered
+  backend mounts under `<apiPrefix>/api/{*path}` only while its manifest is
+  installed (see [extension-owned Web backend APIs](../../docs/architecture/web-extension-backends.md))
 - `GET/POST/DELETE /api/v1/auth` for the optional password-protected browser
   session; when `RPI_WEB_PASSWORD` is set, all other API and SSE routes require
   the HttpOnly session cookie

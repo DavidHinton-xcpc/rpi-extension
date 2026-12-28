@@ -41,6 +41,7 @@ members = [
     "packages/rpi-provider",
     "packages/rpi-web",
     "packages/web-voice",
+    "packages/web-voice-backend",
     "packages/rpi-extcore",
     "packages/rpi-host",
     "packages/rpi-node-core",

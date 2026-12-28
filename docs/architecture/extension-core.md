@@ -22,6 +22,7 @@ flowchart TD
 - **rpi-httpcore** owns extraction/serialization, HTTP status mapping, cookie authentication, Host/Origin checks, SSE encoding and listener lifecycle. It can embed an existing core instance or run without a frontend. The separate **rpi-http** crate is only the native plugin entry point that maps the `rpi --http` flag and plugin lifecycle onto this library.
 - **rpi-acp** owns ACP JSON-RPC, capabilities, content conversion, stopReason mapping, tool/diff/plan formatting, client request tasks and Zed/terminal-auth integration. Client request tasks belong here because they manage ACP transport resources; native run, text and answer semantics belong to the core.
 - **rpi-web** owns Vite/React resources, `build.rs` embedding, frontend routes, Web configuration and native-extension/standalone entrypoints. The extracted core and HTTP code link into its existing extension library; users do not install additional extension libraries.
+- **Web extension backends** stay out of `rpi-httpcore` and `rpi-extcore`: `rpi-httpcore` exposes a generic `WebExtensionBackend` mount contract (route validation, shared security, body caps, static UI), while an extension-owned backend crate compiles its routes/config behind it and `rpi-web` composes the registered backends. Routes exist only while the extension manifest is installed. See [extension-owned Web backend APIs](web-extension-backends.md).
 
 `rpi-stdio` supplies cancellable inherited stdout and byte-write timeouts to
 stdio adapters. ACP and MCP own framing, queues, timeout policy and connection

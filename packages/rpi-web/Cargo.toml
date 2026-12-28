@@ -31,6 +31,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 rpi-httpcore = { path = "../rpi-httpcore", version = "0.1.38" }
+web-voice-backend = { path = "../web-voice-backend", version = "0.1.0" }
 rpi-plugin-sdk = { workspace = true, features = ["stdio"] }
 axum = "0.8.9"
 serde = { workspace = true, features = ["derive"] }

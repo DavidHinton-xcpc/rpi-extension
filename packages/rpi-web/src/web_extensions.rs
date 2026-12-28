@@ -80,8 +80,15 @@ fn check_ui(name: &str, ui: &str, assets: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn discover_web_extensions(_config: &AppConfig) -> WebExtensionRegistry {
+    discover_web_extensions_in(agent_dir())
+}
+
+fn discover_web_extensions_in(agent_dir: Option<PathBuf>) -> WebExtensionRegistry {
     let registry = WebExtensionRegistry::default();
-    let Some(agent_dir) = agent_dir() else {
+    // Extension-owned backend APIs are composed here; each one mounts only
+    // while its matching manifest is installed below.
+    registry.register_backend(std::sync::Arc::new(web_voice_backend::VoiceBackend::new()));
+    let Some(agent_dir) = agent_dir else {
         return registry;
     };
     let extensions_root = agent_dir.join("extensions");
@@ -121,8 +128,8 @@ pub(crate) fn discover_web_extensions(_config: &AppConfig) -> WebExtensionRegist
         {
             continue;
         }
-        // The Web plugin owns its static UI. The `web-voice` API is
-        // built into rpi-httpcore and mounted only while this manifest exists.
+        // The Web plugin owns its static UI and any registered backend API;
+        // the host mounts backend routes only while this manifest exists.
         let api_prefix = manifest
             .api_prefix
             .unwrap_or_else(|| format!("/api/v1/extensions/{}", manifest.name));
@@ -177,6 +184,34 @@ mod tests {
             assert!(check_ui("demo", "/extensions/demo/alias/entry.js", &root).is_err());
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn voice_backend_registers_and_mounts_only_with_its_manifest() {
+        let root = std::env::temp_dir().join(format!("rpi-web-ext-{}", uuid::Uuid::new_v4()));
+        let installed = root.join("extensions").join("web-assets").join("web_voice");
+        std::fs::create_dir_all(installed.join("ui")).unwrap();
+        std::fs::write(installed.join("ui").join("voice-input.js"), "export {}").unwrap();
+        std::fs::write(
+            installed.join("manifest.json"),
+            r#"{"name":"web-voice","version":"0.1.0","title":"Web Voice","ui":"/extensions/web-voice/voice-input.js","assetsPrefix":"/extensions/web-voice","apiPrefix":"/api/v1/extensions/web-voice","capabilities":["stt","polish","config"]}"#,
+        )
+        .unwrap();
+        let registry = discover_web_extensions_in(Some(root.clone()));
+        assert!(registry.has_backend("web-voice"));
+        assert!(registry.contains("web-voice"));
+        let listed = registry.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["name"], "web-voice");
+        assert_eq!(listed[0]["apiPrefix"], "/api/v1/extensions/web-voice");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        // Without an installed manifest only the backend contract is known;
+        // no extension route is mounted.
+        let empty = discover_web_extensions_in(Some(root));
+        assert!(empty.has_backend("web-voice"));
+        assert!(!empty.contains("web-voice"));
+        assert!(empty.list().is_empty());
     }
 
     #[test]
