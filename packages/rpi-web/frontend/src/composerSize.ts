@@ -3,8 +3,6 @@
  * E1 starts at one line and grows up to six lines, then scrolls.
  */
 
-import { useCallback, useEffect, useState } from "react";
-
 export const COMPOSER_MIN_LINES = 1;
 export const COMPOSER_MAX_LINES = 6;
 
@@ -17,27 +15,14 @@ export function autoGrowTextarea(el: HTMLTextAreaElement | null) {
     (Number.parseFloat(style.paddingBottom) || 0);
   const min = line * COMPOSER_MIN_LINES + padding;
   const max = line * COMPOSER_MAX_LINES + padding;
+  // Cap the inline height at the line budget, but let a CSS `max-height` clamp
+  // shorter viewports and soft keyboards further. Comparing the natural content
+  // height with the actual inline height keeps overflow scrollable whenever the
+  // draft does not fit, so it can always be scrolled back up to line 1.
   el.style.height = "auto";
-  const next = Math.max(min, Math.min(max, el.scrollHeight));
+  const natural = Math.max(min, el.scrollHeight);
+  const next = Math.min(natural, max);
   el.style.height = `${next}px`;
-  el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-}
-
-/** Callback ref for the composer textarea; re-measures when `value` changes. */
-export function useAutoGrowTextarea(value: string) {
-  const [node, setNode] = useState<HTMLTextAreaElement | null>(null);
-  const ref = useCallback((element: HTMLTextAreaElement | null) => {
-    setNode(element);
-  }, []);
-  useEffect(() => {
-    autoGrowTextarea(node);
-  }, [node, value]);
-  useEffect(() => {
-    if (!node) return;
-    autoGrowTextarea(node);
-    const observer = new ResizeObserver(() => autoGrowTextarea(node));
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [node]);
-  return ref;
+  el.style.overflowY =
+    natural > parseFloat(el.style.height) + 1 ? "auto" : "hidden";
 }

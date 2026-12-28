@@ -2,6 +2,7 @@
 
 - Remove the redundant composer dock settings slot (slot 6); use the sidebar Extensions entry instead.
 - Replace footer text symbols with selected grayscale Lucide icons (cache hit Database, context Gauge, session work Timer kept; TTFT Hourglass avoids timer overlap).
+- Fix mobile composer drafts becoming unscrollable when a long draft is clipped by the six-line cap or a soft-keyboard viewport by enabling vertical overflow on the textarea and re-measuring on viewport resize.
 
 # Changelog
 

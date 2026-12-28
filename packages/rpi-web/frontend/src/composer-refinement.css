@@ -30,7 +30,10 @@
   padding: 15px 16px 9px;
   font-size: 14px;
   line-height: 1.7;
-  overflow-y: hidden;
+  /* `autoGrowTextarea` owns vertical overflow: it switches to `auto` as soon
+     as the draft exceeds the available height, so a CSS `max-height` clamp
+     can never leave a long mobile draft clipped with `overflow-y: hidden`. */
+  overflow-y: auto;
 }
 /* Queueing during a run: a second, quieter send action beside Stop. */
 .workspace .composer-controls .send-button.composer-action-queue {

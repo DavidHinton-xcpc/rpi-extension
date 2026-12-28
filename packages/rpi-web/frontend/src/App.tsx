@@ -1025,24 +1025,30 @@ export default function App() {
   const extensionStore = useExtensionStore();
   const extensionDock = resolveComposerDock(extensionStore);
   const hasExtensionDock = extensionDock.hasDock;
-  const textareaGrow = useCallback(
-    (node: HTMLTextAreaElement | null) => {
-      autoGrowTextarea(node);
-      if (!node) return;
-      if (
-        typeof ResizeObserver === "undefined" ||
-        (node as HTMLTextAreaElement & { __rpiGrow?: ResizeObserver })
-          .__rpiGrow
-      )
-        return;
-      const observer = new ResizeObserver(() => autoGrowTextarea(node));
-      observer.observe(node);
-      (
-        node as HTMLTextAreaElement & { __rpiGrow?: ResizeObserver }
-      ).__rpiGrow = observer;
-    },
-    [],
-  );
+  const textareaGrow = useCallback((node: HTMLTextAreaElement | null) => {
+    const typed = node as (HTMLTextAreaElement & {
+      __rpiGrow?: ResizeObserver;
+      __rpiGrowResize?: () => void;
+    }) | null;
+    if (typed?.__rpiGrow) {
+      typed.__rpiGrow.disconnect();
+      if (typed.__rpiGrowResize)
+        window.removeEventListener("resize", typed.__rpiGrowResize);
+      typed.__rpiGrow = undefined;
+      typed.__rpiGrowResize = undefined;
+    }
+    autoGrowTextarea(node);
+    if (!typed || typeof ResizeObserver === "undefined") return;
+    const resize = () => autoGrowTextarea(typed);
+    const observer = new ResizeObserver(resize);
+    observer.observe(typed);
+    // Mobile browsers resize the layout viewport (and therefore the CSS
+    // `max-height` of the textarea) when a soft keyboard opens without
+    // changing the textarea box itself, so re-measure on window resize too.
+    window.addEventListener("resize", resize);
+    typed.__rpiGrow = observer;
+    typed.__rpiGrowResize = resize;
+  }, []);
 
   const [toolMessageDisplay, setToolMessageDisplay] =
     useState<ToolMessageDisplay>(readToolMessageDisplay);
