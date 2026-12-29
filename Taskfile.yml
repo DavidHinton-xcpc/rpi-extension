@@ -163,6 +163,7 @@ tasks:
       - cargo publish --dry-run --allow-dirty -p rpi-lens
       - cargo publish --dry-run --allow-dirty -p rpi-todo
       - cargo publish --dry-run --allow-dirty -p rpi-goal
+      - cargo publish --dry-run --allow-dirty -p rpi-loop
       - cargo publish --dry-run --allow-dirty -p rpi-plan-mode
       - cargo publish --dry-run --allow-dirty -p rpi-codegraph
       - cargo publish --dry-run --allow-dirty -p rpi-ask-user
@@ -189,6 +190,7 @@ tasks:
       - cargo publish --allow-dirty -p rpi-lens
       - cargo publish --allow-dirty -p rpi-todo
       - cargo publish --allow-dirty -p rpi-goal
+      - cargo publish --allow-dirty -p rpi-loop
       - cargo publish --allow-dirty -p rpi-plan-mode
       - cargo publish --allow-dirty -p rpi-codegraph
       - cargo publish --allow-dirty -p rpi-ask-user

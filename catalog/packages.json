@@ -224,6 +224,22 @@
     "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-goal-v0.2.9/rpi-extension.json"
   },
   {
+    "name": "rpi-loop",
+    "nameZh": "rpi-loop",
+    "nameEn": "rpi-loop",
+    "descriptionZh": "在当前会话中定时运行提示词，支持查看和取消已安排的任务。",
+    "descriptionEn": "Run prompts at fixed intervals in the current session and list or cancel scheduled jobs.",
+    "description": "Run prompts at fixed intervals in the current session and list or cancel scheduled jobs.",
+    "version": "0.1.0",
+    "type": "extension",
+    "tool": "/loop",
+    "inspiredBy": "Claude Code /loop",
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-loop --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-loop-v0.1.0/rpi-extension.json"
+  },
+  {
     "name": "rpi-optchat",
     "nameZh": "rpi-optchat",
     "nameEn": "rpi-optchat",
