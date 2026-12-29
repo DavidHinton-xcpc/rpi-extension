@@ -1,10 +1,11 @@
 /* Regression tests for the web-voice Web plugin:
  * 1. Space hold >300ms records without ever inserting a space; <=300ms types a space.
- * 2. Toolbar buttons are icon-only, frameless, 12px icons, larger hit area and zero tap feedback.
- * 3. Recording, STT and polish timers update every 0.1s in the top toast (no button labels).
- * 4. Recording has no max-duration cutoff (keeps recording past 60s until release).
- * 5. Sliding up while holding the mic cancels: visible trace + top 取消语音 prompt, no STT request.
- * 6. DeepSeek STT endpoints receive a 16 kHz mono 16-bit PCM WAV upload instead of WebM.
+ * 2. Tapping the mic button toggles recording: tap to start, tap again to stop and transcribe.
+ * 3. Toolbar buttons are icon-only, frameless, 12px icons, larger hit area and zero tap feedback.
+ * 4. Recording, STT and polish timers update every 0.1s in the top toast (no button labels).
+ * 5. Recording shows a volume-responsive waveform and has no max-duration cutoff.
+ * 6. Sliding up while holding the initial mic press cancels: visible trace + top 取消语音 prompt, no STT request.
+ * 7. DeepSeek STT endpoints receive a 16 kHz mono 16-bit PCM WAV upload instead of WebM.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -28,7 +29,7 @@ const capabilities = {
   webExtensions: [
     {
       name: "web-voice",
-      version: "0.1.0-voice.3",
+      version: "0.1.0-voice.6",
       ui: "/extensions/web-voice/voice-input.js",
       apiPrefix: "/api/v1/extensions/web-voice",
     },
@@ -350,8 +351,8 @@ test.describe("web-voice core behaviors", () => {
       });
     });
     expect(toolbarAudit.map((item) => item.text)).toEqual(["", ""]);
+    expect(toolbarAudit.map((item) => item.children)).toEqual([2, 1]);
     for (const item of toolbarAudit) {
-      expect(item.children).toBe(1);
       // Host-owned dock buttons carry the plugin title as tooltip/accessible label.
       expect(item.title).toBeTruthy();
       expect(item.iconWidth).toBe(12);
@@ -438,9 +439,8 @@ test.describe("web-voice core behaviors", () => {
     await page.route("**/api/v1/extensions/web-voice/api/stt", (route) =>
       route.fulfill({ json: { ok: true, text: "延迟识别" } }),
     );
-    await page.route(
-      "**/api/v1/extensions/web-voice/api/polish",
-      (route) => route.fulfill({ json: { ok: true, text: "延迟润色" } }),
+    await page.route("**/api/v1/extensions/web-voice/api/polish", (route) =>
+      route.fulfill({ json: { ok: true, text: "延迟润色" } }),
     );
     await page.goto(`/?session=${sessionId}`);
     await page.locator(".composer-dock .vi-mic").waitFor({ state: "visible" });
@@ -541,12 +541,19 @@ test.describe("web-voice core behaviors", () => {
     await expect(page.locator(".vi-mic")).toHaveClass(/is-recording/);
     await assertTenthSecondTicks(".vi-toast", 520);
     await expect(page.locator(".vi-mic")).toHaveText("");
-
-    // 3) STT timer (top toast only).
+    // A plain tap release keeps recording (tap-to-toggle mode).
     await page.locator(".vi-mic").dispatchEvent("pointerup", {
       pointerId: 1,
       pointerType: "mouse",
       buttons: 0,
+    });
+    await expect(page.locator(".vi-mic")).toHaveClass(/is-recording/);
+
+    // 3) STT timer (top toast only), triggered by the second tap.
+    await page.locator(".vi-mic").dispatchEvent("pointerdown", {
+      pointerId: 2,
+      pointerType: "mouse",
+      buttons: 1,
     });
     await expect(page.locator(".vi-toast")).toContainText(
       /正在识别语音 \d+\.\ds/,
@@ -555,6 +562,281 @@ test.describe("web-voice core behaviors", () => {
     await expect(page.locator(".vi-mic")).toHaveText("");
     await flushPending();
     await expect(composer).toHaveValue("延迟识别");
+  });
+
+  test("mic click toggles recording: tap starts, tap again stops and transcribes", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "chromium-only");
+    await mockHost(page);
+    let sttCalls = 0;
+    await page.route("**/api/v1/extensions/web-voice/api/stt", (route) => {
+      sttCalls += 1;
+      return route.fulfill({ json: { ok: true, text: "点按识别" } });
+    });
+    await page.goto(`/?session=${sessionId}`);
+    const mic = page.locator(".composer-dock .vi-mic");
+    await mic.waitFor({ state: "visible" });
+    const composer = page.locator(".composer textarea").first();
+    await composer.fill("起点");
+
+    // First click/tap starts recording; releasing the pointer does NOT stop it.
+    await mic.dispatchEvent("pointerdown", {
+      bubbles: true,
+      pointerId: 61,
+      pointerType: "touch",
+      buttons: 1,
+    });
+    await mic.dispatchEvent("pointerup", {
+      bubbles: true,
+      pointerId: 61,
+      pointerType: "touch",
+      buttons: 0,
+    });
+    await expect(mic).toHaveClass(/is-recording/);
+    await page.waitForTimeout(520);
+    expect(sttCalls).toBe(0);
+
+    // While recording the mic icon is replaced by the waveform bars.
+    const waveAudit = await mic.evaluate((el) => {
+      const wave = el.querySelector<HTMLElement>(".vi-mic-wave")!;
+      const svg = el.querySelector<SVGSVGElement>("svg")!;
+      return {
+        waveBars: wave.querySelectorAll("i").length,
+        waveDisplay: getComputedStyle(wave).display,
+        iconDisplay: getComputedStyle(svg).display,
+      };
+    });
+    expect(waveAudit.waveBars).toBe(5);
+    expect(waveAudit.waveDisplay).not.toBe("none");
+    expect(waveAudit.iconDisplay).toBe("none");
+
+    // Second click stops recording, sends STT, and inserts the transcript.
+    await mic.dispatchEvent("pointerdown", {
+      bubbles: true,
+      pointerId: 62,
+      pointerType: "touch",
+      buttons: 1,
+    });
+    await mic.dispatchEvent("pointerup", {
+      bubbles: true,
+      pointerId: 62,
+      pointerType: "touch",
+      buttons: 0,
+    });
+    await expect.poll(() => sttCalls).toBe(1);
+    await expect(composer).toHaveValue("起点 点按识别");
+    await expect(mic).not.toHaveClass(/is-recording/);
+
+    // After stopping, the idle mic icon returns.
+    const idleIcon = await mic.evaluate((el) => {
+      const wave = el.querySelector<HTMLElement>(".vi-mic-wave")!;
+      const svg = el.querySelector<SVGSVGElement>("svg")!;
+      return {
+        waveDisplay: getComputedStyle(wave).display,
+        iconDisplay: getComputedStyle(svg).display,
+      };
+    });
+    expect(idleIcon.waveDisplay).toBe("none");
+    expect(idleIcon.iconDisplay).not.toBe("none");
+  });
+
+  test("recording waveform tracks microphone amplitude continuously with real-time envelopes", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "chromium-only");
+    await page.addInitScript(() => {
+      const state = { amplitude: 0.002, phase: 0 };
+      (
+        window as unknown as { __setWaveAmplitude: (value: number) => void }
+      ).__setWaveAmplitude = (value: number) => {
+        state.amplitude = value;
+      };
+      class MockAudioContext {
+        state = "running";
+        createMediaStreamSource() {
+          return { connect() {}, disconnect() {} };
+        }
+        createAnalyser() {
+          return {
+            fftSize: 1024,
+            smoothingTimeConstant: 0,
+            getFloatTimeDomainData(samples: Float32Array) {
+              // Simulate a 220Hz voice fundamental plus 3rd harmonic at 48kHz
+              // (~4.6 samples per period in 1024-sample window? no: 220Hz at
+              // 48kHz has 218 samples/period -> ~4.7 cycles per 1024 window).
+              for (let i = 0; i < samples.length; i++) {
+                const t = i / 48000;
+                samples[i] =
+                  state.amplitude *
+                  (Math.sin(2 * Math.PI * 220 * t) * 0.8 +
+                    Math.sin(2 * Math.PI * 660 * t) * 0.2);
+              }
+            },
+          };
+        }
+        async resume() {}
+        async close() {}
+      }
+      (window as unknown as { AudioContext: unknown }).AudioContext =
+        MockAudioContext;
+    });
+    await mockHost(page);
+    await page.goto(`/?session=${sessionId}`);
+    const mic = page.locator(".composer-dock .vi-mic");
+    await mic.waitFor({ state: "visible" });
+    const composer = page.locator(".composer textarea").first();
+
+    await mic.dispatchEvent("pointerdown", {
+      bubbles: true,
+      pointerId: 71,
+      pointerType: "mouse",
+      buttons: 1,
+    });
+    await mic.dispatchEvent("pointerup", {
+      bubbles: true,
+      pointerId: 71,
+      pointerType: "mouse",
+      buttons: 0,
+    });
+    await expect(mic).toHaveClass(/is-recording/);
+    await expect(mic).toHaveAttribute("data-wave-state", "live");
+
+    const centerHeight = async () =>
+      mic
+        .locator(".vi-mic-wave i")
+        .nth(2)
+        .evaluate((bar) => bar.getBoundingClientRect().height);
+    const quietFloor = await centerHeight();
+    expect(quietFloor).toBeLessThanOrEqual(4);
+
+    // Soft speech (~0.02 peak => -34 dB): rises above silence, not full-scale.
+    await page.evaluate(() =>
+      (
+        window as unknown as { __setWaveAmplitude: (value: number) => void }
+      ).__setWaveAmplitude(0.02),
+    );
+    await expect.poll(centerHeight, { timeout: 3000 }).toBeGreaterThan(8);
+    const softHeight = await centerHeight();
+
+    // Louder speech (~0.12 peak => -18.4 dB): distinctly taller than soft.
+    await page.evaluate(() =>
+      (
+        window as unknown as { __setWaveAmplitude: (value: number) => void }
+      ).__setWaveAmplitude(0.12),
+    );
+    await expect
+      .poll(centerHeight, { timeout: 3000 })
+      .toBeGreaterThan(softHeight + 4);
+    const loudHeight = await centerHeight();
+    expect(loudHeight).toBeGreaterThan(15);
+
+    // Envelope is progressive, not an instant jump on the very first frame:
+    // from loud back to silence, bars decay smoothly rather than snapping.
+    await page.evaluate(() =>
+      (
+        window as unknown as { __setWaveAmplitude: (value: number) => void }
+      ).__setWaveAmplitude(0.001),
+    );
+    await expect.poll(centerHeight, { timeout: 3000 }).toBeLessThan(4.5);
+    expect(loudHeight - softHeight).toBeGreaterThan(4);
+
+    // Toast stays timer-only.
+    await expect(page.locator(".vi-toast .vi-wave")).toHaveCount(0);
+    const toastText = (await page.locator(".vi-toast").textContent()) || "";
+    expect(toastText).toMatch(/^● 正在录音 \d+\.\ds$/);
+
+    // Second tap stops and cleans up.
+    await mic.dispatchEvent("pointerdown", {
+      bubbles: true,
+      pointerId: 72,
+      pointerType: "mouse",
+      buttons: 1,
+    });
+    await mic.dispatchEvent("pointerup", {
+      bubbles: true,
+      pointerId: 72,
+      pointerType: "mouse",
+      buttons: 0,
+    });
+    await expect(composer).toHaveValue("识别的文字");
+    await expect(mic).not.toHaveClass(/is-recording/);
+  });
+
+  test("recording waveform falls back to a static wave when AudioContext stays suspended", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "chromium-only");
+    await page.addInitScript(() => {
+      class SuspendedAudioContext {
+        state = "suspended";
+        createMediaStreamSource() {
+          return { connect() {}, disconnect() {} };
+        }
+        createAnalyser() {
+          return {
+            fftSize: 1024,
+            smoothingTimeConstant: 0,
+            getFloatTimeDomainData(samples: Float32Array) {
+              samples.fill(0);
+            },
+          };
+        }
+        resume() {
+          return Promise.resolve();
+        }
+        close() {
+          this.state = "closed";
+          return Promise.resolve();
+        }
+      }
+      (window as unknown as { AudioContext: unknown }).AudioContext =
+        SuspendedAudioContext;
+    });
+    await mockHost(page);
+    await page.goto(`/?session=${sessionId}`);
+    const mic = page.locator(".composer-dock .vi-mic");
+    await mic.waitFor({ state: "visible" });
+
+    await mic.dispatchEvent("pointerdown", {
+      bubbles: true,
+      pointerId: 81,
+      pointerType: "touch",
+      buttons: 1,
+    });
+    await mic.dispatchEvent("pointerup", {
+      bubbles: true,
+      pointerId: 81,
+      pointerType: "touch",
+      buttons: 0,
+    });
+    await expect(mic).toHaveAttribute("data-wave-state", "static", {
+      timeout: 4000,
+    });
+    const staticHeights = await mic
+      .locator(".vi-mic-wave i")
+      .evaluateAll((bars) =>
+        bars.map((bar) => bar.getBoundingClientRect().height),
+      );
+    expect(staticHeights[2]).toBeGreaterThan(staticHeights[0]);
+
+    // Clean stop.
+    await mic.dispatchEvent("pointerdown", {
+      bubbles: true,
+      pointerId: 82,
+      pointerType: "touch",
+      buttons: 1,
+    });
+    await mic.dispatchEvent("pointerup", {
+      bubbles: true,
+      pointerId: 82,
+      pointerType: "touch",
+      buttons: 0,
+    });
+    await expect(mic).not.toHaveClass(/is-recording/);
   });
 
   test("Space long-press removes only the inserted space, never adjacent spaces or selected text", async ({
@@ -631,13 +913,10 @@ test.describe("web-voice core behaviors", () => {
     test.skip(browserName !== "chromium", "chromium-only");
     await mockHost(page);
     let sttCalls = 0;
-    await page.route(
-      "**/api/v1/extensions/web-voice/api/stt",
-      (route) => {
-        sttCalls += 1;
-        return route.fulfill({ json: { ok: true, text: "识别的文字" } });
-      },
-    );
+    await page.route("**/api/v1/extensions/web-voice/api/stt", (route) => {
+      sttCalls += 1;
+      return route.fulfill({ json: { ok: true, text: "识别的文字" } });
+    });
     await page.goto(`/?session=${sessionId}`);
     const mic = page.locator(".composer-dock .vi-mic");
     await mic.waitFor({ state: "visible" });
@@ -746,6 +1025,16 @@ test.describe("web-voice core behaviors", () => {
       clientX: cx,
       clientY: cy,
     });
+    // Releasing the first tap no longer transcribes; a second tap does.
+    await expect(mic).toHaveClass(/is-recording/);
+    await mic.dispatchEvent("pointerdown", {
+      bubbles: true,
+      pointerId: 43,
+      pointerType: "touch",
+      buttons: 1,
+      clientX: cx,
+      clientY: cy,
+    });
     await expect.poll(() => sttCalls).toBe(1);
     await expect(composer).toHaveValue("不要变 识别的文字");
   });
@@ -782,16 +1071,13 @@ test.describe("web-voice core behaviors", () => {
     });
     await mockHost(page, "https://api.deepseek.com/v1", "deepseek-asr");
     let sttBody: { audio?: string; mimeType?: string } | null = null;
-    await page.route(
-      "**/api/v1/extensions/web-voice/api/stt",
-      (route) => {
-        sttBody = route.request().postDataJSON() as {
-          audio?: string;
-          mimeType?: string;
-        };
-        return route.fulfill({ json: { ok: true, text: "深度识别" } });
-      },
-    );
+    await page.route("**/api/v1/extensions/web-voice/api/stt", (route) => {
+      sttBody = route.request().postDataJSON() as {
+        audio?: string;
+        mimeType?: string;
+      };
+      return route.fulfill({ json: { ok: true, text: "深度识别" } });
+    });
     await page.goto(`/?session=${sessionId}`);
     const mic = page.locator(".vi-mic");
     await mic.waitFor({ state: "visible" });
@@ -811,6 +1097,13 @@ test.describe("web-voice core behaviors", () => {
       pointerId: 55,
       pointerType: "mouse",
       buttons: 0,
+    });
+    await expect(mic).toHaveClass(/is-recording/);
+    await mic.dispatchEvent("pointerdown", {
+      bubbles: true,
+      pointerId: 56,
+      pointerType: "mouse",
+      buttons: 1,
     });
 
     await expect(composer).toHaveValue("测试 深度识别");
@@ -989,6 +1282,30 @@ test.describe("mobile touch tap residue", () => {
           bubbles: true,
           pointerType: "touch",
           pointerId: 77,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+          buttons: 0,
+        }),
+      );
+    });
+    await page.evaluate(() => {
+      const el = document.querySelector(".vi-mic")!;
+      const rect = el.getBoundingClientRect();
+      el.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerType: "touch",
+          pointerId: 78,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+          buttons: 1,
+        }),
+      );
+      el.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerType: "touch",
+          pointerId: 78,
           clientX: rect.left + rect.width / 2,
           clientY: rect.top + rect.height / 2,
           buttons: 0,

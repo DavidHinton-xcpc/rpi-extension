@@ -70,7 +70,7 @@
   color: var(--muted);
   background: transparent;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .login-theme:hover,
   .login-reveal:hover {
     background: var(--soft);
@@ -183,7 +183,7 @@
   font-weight: 500;
   transition: opacity 150ms;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .login-submit:hover:not(:disabled) {
     background: var(--text);
     color: var(--bg);

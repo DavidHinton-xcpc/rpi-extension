@@ -175,7 +175,7 @@
     border-color 0.15s,
     color 0.15s;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .sidebar-filter:hover {
     border-color: var(--line);
     background: var(--surface);
@@ -338,7 +338,7 @@
   gap: 0;
   border-radius: 6px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .project-group-header:hover {
     background: var(--hover);
   }
@@ -386,7 +386,7 @@
 .project-group-header .project-menu-trigger {
   opacity: 1;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .project-group-header:hover .project-new-session,
   .project-group-header:hover .project-menu-trigger {
     opacity: 1;
@@ -397,7 +397,7 @@
 .project-menu-trigger[aria-expanded="true"] {
   opacity: 1;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .project-group-header:focus-within .project-new-session,
   .project-group-header:focus-within .project-menu-trigger {
     opacity: 0;
@@ -416,7 +416,7 @@
   min-height: 31px;
   padding-right: 2px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .project-session:hover,
   .recent-session-row:hover {
     background: var(--hover);
@@ -548,7 +548,7 @@
   background: transparent !important;
   color: var(--muted);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .project-session:hover .session-menu-trigger {
     opacity: 1;
     background: var(--hover) !important;
@@ -733,7 +733,7 @@
   border: 0;
   background: transparent;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .sidebar-bottom .account-panel > .icon-button:hover {
     background: var(--hover);
   }
@@ -1073,7 +1073,7 @@
   color: var(--muted);
   font-size: 10px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .workspace .composer-controls .composer-queue-button:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
@@ -1178,7 +1178,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .composer-queue-editing:hover:not(:disabled) {
     border-color: var(--blue);
     background: var(--hover);
@@ -1206,7 +1206,7 @@
   color: var(--muted);
   opacity: 0.7;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .workspace .send-button:hover:not(:disabled) {
     background: var(--text);
     opacity: 0.85;
@@ -1236,7 +1236,7 @@
     opacity: 0.45;
   }
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .workspace .send-button.composer-action-stop:hover:not(:disabled) {
     background: var(--soft);
     opacity: 1;
@@ -1450,7 +1450,7 @@
   color: var(--text);
   text-align: left;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .folder-option:hover:not(:disabled) {
     background: var(--soft);
     border-color: var(--line);
@@ -1665,7 +1665,7 @@
   font-size: 11px;
   line-height: 1.45;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .message-search-result:hover {
     border-color: var(--line);
     background: var(--hover);
@@ -1998,7 +1998,7 @@
     color var(--ui-transition),
     opacity var(--ui-transition);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .workspace button:active:not(:disabled),
   .workspace .mobile-session-option:active,
   .workspace .project-session-link:active {

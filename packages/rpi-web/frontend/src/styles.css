@@ -103,7 +103,7 @@ button {
    screens a tap would otherwise stick the hover background until the user
    taps somewhere else (stuck-hover artifact, most visible on toolbar
    icon buttons). */
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   button:hover:not(:disabled) {
     background: var(--hover);
   }
@@ -117,7 +117,7 @@ button.primary {
   color: #fff;
   border-color: transparent;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   button.primary:hover:not(:disabled) {
     background: #0064c9;
   }
@@ -164,7 +164,7 @@ a {
 }
 /* Underline links on hover only for pointer devices; touch taps would
      otherwise leave the underline stuck. */
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   a:hover {
     text-decoration: underline;
   }
@@ -225,7 +225,7 @@ code {
   color: var(--muted);
   flex-shrink: 0;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .icon-button:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
@@ -314,7 +314,7 @@ code {
   background: transparent;
   text-align: left;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .session-notification-main:hover:not(:disabled) {
     background: var(--hover);
   }
@@ -341,7 +341,7 @@ code {
   font-weight: 600;
   white-space: nowrap;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .session-notification-continue:hover:not(:disabled) {
     background: color-mix(in srgb, var(--danger) 12%, transparent);
   }
@@ -880,7 +880,7 @@ code {
   bottom: 18px;
   color: var(--muted);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .suggestions button:hover {
     border-color: var(--blue);
     background: var(--soft) !important;
@@ -1003,7 +1003,7 @@ code {
 .attachment-card > summary::before {
   content: none;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .attachment-card > summary:hover {
     background: var(--hover);
   }
@@ -1096,7 +1096,7 @@ code {
   min-width: 0;
   color: var(--muted);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .composer-attach:hover:not(:disabled) {
     color: var(--text);
   }
@@ -1163,7 +1163,7 @@ code {
   color: var(--muted);
   opacity: 1;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .send-button:hover:not(:disabled) {
     background: #0066cf;
   }
@@ -1323,7 +1323,7 @@ code {
 }
 /* The copy button appears on hover for pointer users and on focus for
    keyboard users; a touch tap must not reveal it permanently. */
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .message:hover .message-copy {
     opacity: 1;
   }
@@ -1331,7 +1331,7 @@ code {
 .message:focus-within .message-copy {
   opacity: 1;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .message:focus-within .message-copy {
     opacity: 0;
   }
@@ -1345,7 +1345,7 @@ code {
     opacity: 1;
   }
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .message-copy:hover {
     border-color: var(--line);
     background: var(--soft);
@@ -1364,7 +1364,7 @@ code {
   opacity: 0.35;
   cursor: default;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .message-action-icon:disabled:hover {
     border-color: transparent;
     background: transparent;
@@ -1390,6 +1390,15 @@ code {
   color: var(--text);
   font-size: 13px;
   margin: 0;
+}
+.footer-metric-settings .settings-row-label label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.footer-metric-settings .settings-row-label label svg {
+  flex: none;
+  color: var(--muted);
 }
 .settings-row-hint {
   color: var(--muted);
@@ -1589,7 +1598,7 @@ code {
   text-transform: none;
   letter-spacing: 0;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .markdown-copy:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
@@ -1894,7 +1903,7 @@ details[open] > summary:before {
 .tool-card > summary::before {
   content: none;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .tool-card > summary:hover {
     background: var(--soft);
   }
@@ -2156,7 +2165,7 @@ details[open] > summary:before {
   font-size: 12px;
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .shell-command-toggle:hover {
     background: var(--hover);
     color: var(--text);
@@ -2180,7 +2189,7 @@ details[open] > summary:before {
   font-family: inherit;
   font-size: 10px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .shell-window .shell-copy:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
@@ -2490,7 +2499,7 @@ details[open] > summary:before {
   color: var(--danger);
   pointer-events: auto;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .working-indicator-action:hover {
     border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
   }
@@ -2693,7 +2702,7 @@ details[open] > summary:before {
 .select-menu-option.highlighted {
   background: var(--hover);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .select-menu-option:hover:not(:disabled) {
     background: var(--hover);
   }
@@ -2758,7 +2767,7 @@ details[open] > summary:before {
   text-align: left;
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .dropdown-item:hover {
     background: var(--hover);
   }
@@ -3812,7 +3821,7 @@ details[open] > summary:before {
 
 /* Touch taps must not stick the hover highlight inside the mobile session
    switcher; pointer devices inside the narrow viewport keep the hover. */
-@media (max-width: 767px) and (hover: hover) {
+@media (max-width: 767px) and (hover: hover) and (pointer: fine) {
   .mobile-session-option:hover {
     border-color: var(--line);
     background: var(--soft);
@@ -4238,7 +4247,7 @@ details[open] > summary:before {
   font-size: 12px;
   color: var(--text);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .slash-item:hover:not(:disabled) {
     background: var(--hover);
   }
@@ -4282,7 +4291,7 @@ details[open] > summary:before {
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     .slash-item:active:not(:disabled) {
       background: var(--hover);
     }
@@ -4309,7 +4318,7 @@ details[open] > summary:before {
   white-space: nowrap;
   flex-shrink: 0;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .banner-action:hover:not(:disabled) {
     border-color: var(--blue);
     color: var(--blue-text);
@@ -4366,7 +4375,7 @@ details[open] > summary:before {
 .load-earlier .rpi-touch-press {
   background-color: var(--bg) !important;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .load-earlier button:hover:not(:disabled) {
     color: var(--blue-text);
     border-color: var(--blue);
@@ -4544,7 +4553,7 @@ details[open] > summary:before {
   padding: 4px;
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .history-actions button:hover {
     color: var(--blue-text);
     border-color: var(--blue);
@@ -4598,7 +4607,7 @@ details[open] > summary:before {
   text-align: left;
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .auth-provider:hover {
     border-color: var(--line);
     background: var(--surface);
@@ -5114,7 +5123,7 @@ details[open] > summary:before {
   cursor: pointer;
   user-select: none;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .history-block-collapsed:hover {
     color: var(--blue-text);
   }

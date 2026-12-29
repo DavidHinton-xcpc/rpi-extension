@@ -151,9 +151,15 @@ test("an extension registers slots without editing host CSS or .composer-options
       used: dock.getAttribute("data-used"),
       cells: dock.querySelectorAll(".composer-dock-button").length,
       dockLeft: Math.round(d.left),
-      cardLeft: Math.round(c.left),
+      dockTop: Math.round(d.top),
+      dockRight: Math.round(d.right),
       dockBottom: Math.round(d.bottom),
+      cardLeft: Math.round(c.left),
       cardTop: Math.round(c.top),
+      cardRight: Math.round(c.right),
+      cardBottom: Math.round(c.bottom),
+      dockBorder: getComputedStyle(dock).borderTopWidth,
+      dockBackground: getComputedStyle(dock).backgroundColor,
       dockWidth: Math.round(d.width),
       dockHeight: Math.round(d.height),
       textareaHeight: Math.round(
@@ -166,10 +172,14 @@ test("an extension registers slots without editing host CSS or .composer-options
   expect(geometry.cells).toBe(2);
   await expect(page.locator("[data-slot='composer-6']")).toHaveCount(0);
   await expect(page.locator(".composer-dock-settings")).toHaveCount(0);
-  // Same top-left anchor as E1: dock left aligns with card left and overlaps
-  // its top border by one pixel.
-  expect(Math.abs(geometry.dockLeft - geometry.cardLeft)).toBeLessThanOrEqual(1);
-  expect(Math.abs(geometry.dockBottom - geometry.cardTop)).toBeLessThanOrEqual(2);
+  // The dock is a row inside the composer card: the card border wraps it
+  // 1:1 and the dock contributes no border, radius or fill of its own.
+  expect(geometry.dockLeft).toBeGreaterThanOrEqual(geometry.cardLeft);
+  expect(geometry.dockTop).toBeGreaterThanOrEqual(geometry.cardTop);
+  expect(geometry.dockRight).toBeLessThanOrEqual(geometry.cardRight);
+  expect(geometry.dockBottom).toBeLessThan(geometry.cardBottom);
+  expect(geometry.dockBorder).toBe("0px");
+  expect(geometry.dockBackground).toBe("rgba(0, 0, 0, 0)");
 
   // Slot press does not submit the form; plugin listener still fires.
   await page.locator("[data-plugin-mounted='mic']").click();
@@ -192,6 +202,26 @@ test("an extension registers slots without editing host CSS or .composer-options
   // form inside it (the redundant dock slot 6 button is gone).
   await page.locator(".slim-settings", { hasText: "扩展" }).click();
   await expect(page.locator(".workspace-dialog")).toBeVisible();
+  // Each extension group starts folded; its header keeps the title flush
+  // left and places the sole disclosure chevron on the right.
+  const group = page.locator(".extension-settings-group");
+  await expect(group).not.toHaveAttribute("open", "");
+  const groupSummary = group.locator(".extension-settings-group-head");
+  await expect(groupSummary).toContainText("Demo Slots");
+  await expect(groupSummary).toContainText("v1.2.3");
+  await expect
+    .poll(() =>
+      groupSummary.evaluate((node) => ({
+        before: getComputedStyle(node, "::before").content,
+        after: getComputedStyle(node, "::after").content,
+      })),
+    )
+    .toEqual({ before: "none", after: '"›"' });
+  await expect(
+    page.locator(".extension-settings-card [data-plugin-settings='endpoint']"),
+  ).toBeHidden();
+  await groupSummary.click();
+  await expect(group).toHaveAttribute("open", "");
   await expect(
     page.locator(".extension-settings-card [data-plugin-settings='endpoint']"),
   ).toBeVisible();
@@ -202,6 +232,11 @@ test("an extension registers slots without editing host CSS or .composer-options
   await expect(page.locator(".workspace-dialog")).toHaveCount(0);
   await page.locator(".slim-settings", { hasText: "扩展" }).click();
   await expect(page.locator(".workspace-dialog")).toBeVisible();
+  // Reopening the dialog resets every group to folded.
+  await expect(page.locator(".extension-settings-group")).not.toHaveAttribute(
+    "open",
+    "",
+  );
 });
 
 test("no extension keeps the composer free of a dock and starts at one line", async ({

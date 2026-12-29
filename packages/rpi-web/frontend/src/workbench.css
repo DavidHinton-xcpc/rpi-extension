@@ -20,12 +20,12 @@
   background: transparent;
   transition: background 0.15s;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .workspace-splitter:hover::after {
     background: var(--blue);
   }
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .workspace-splitter:active::after {
     background: var(--blue);
   }
@@ -327,7 +327,7 @@
   white-space: nowrap;
   flex-shrink: 0;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .source-download:hover {
     background: var(--hover);
     color: var(--text);
@@ -432,7 +432,7 @@
   line-height: 1;
   white-space: nowrap;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .jump-to-bottom:hover:not(:disabled) {
     border-color: var(--text);
     background: var(--hover);

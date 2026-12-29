@@ -3,20 +3,23 @@
  *
  * Mounted automatically when the `web-voice` extension is installed.
  *
- * - Hold Space >300ms (desktop) or hold the mic button (mobile / mouse) to
- *   record; release to transcribe and insert at the current caret. Short Space
- *   presses keep normal native space input.
- * - While holding the mic button, sliding upward shows a vertical cancel trace
- *   and a top "取消语音" prompt; releasing past the threshold discards the
- *   recording without sending any STT request.
- * - Composer toolbar controls are icon-only and frameless (12px icons matching
- *   the 12px host Paperclip icon) with zero hover / active / focus / tap
- *   feedback on any pointer. Phase progress and results are shown only in the
- *   top toast (recording, STT and polish all tick every 0.1s).
- * - Survives the permission-dialog race: if `getUserMedia()` resolves after the
- *   user already released their finger/key (typical on the first permission
- *   prompt), the stream is immediately closed and a clear toast asks them to
- *   press and hold again — never leaving an orphaned recording running.
+ * - Tap the mic button to start recording, then tap it again to stop,
+ *   transcribe and insert at the current caret. Desktop Space hold >300ms keeps
+ *   working as push-to-talk; short Space presses keep native space input.
+ * - While the first mic press is still held, sliding upward shows a vertical
+ *   cancel trace and a top "取消语音" prompt; releasing past the threshold
+ *   discards the recording without sending any STT request. A plain tap release
+ *   keeps recording until the next tap stops it.
+ * - Recording replaces the mic icon with a waveform driven in real time by
+ *   microphone loudness (dB envelope), while the top toast shows only the 0.1s
+ *   timer; falls back to a static wave if AudioContext stays suspended.
+ *   0.1s phase timer. Composer toolbar controls stay icon-only and frameless
+ *   (12px icons matching the 12px host Paperclip icon) with zero hover / active
+ *   / focus / tap feedback on any pointer.
+ * - Survives the permission-dialog race for Space push-to-talk: if the key is
+ *   released before `getUserMedia()` resolves, the stream is immediately closed
+ *   and a clear toast asks the user to hold Space again — never leaving an
+ *   orphaned recording running.
  * - Self-contained toast feedback (no reliance on the chat `note` row list) and
  *   dual-path composer insertion (host bridge + native React value setter).
  */
@@ -26,12 +29,29 @@ const API = "/api/v1/extensions/web-voice/api";
 const HOLD_MS = 300;
 const MIN_RECORD_MS = 450;
 // No client-side max recording duration: self-hosted ASR has no duration cap, so
-// recording continues until the user releases Space or the mic button.
+// recording continues until Space is released or the mic button is tapped again.
 const TIMER_TICK_MS = 100;
 const REQUEST_TIMEOUT_MS = 0; // 0 = no client-side timeout on long recordings' STT / polish calls
-// Upward swipe-to-cancel gesture on the mic button.
+// Upward swipe-to-cancel gesture while the tap-to-start press is still held.
 const CANCEL_TRACE_START_PX = 8;
 const CANCEL_SWIPE_PX = 64;
+// Live waveform bars shown in place of the mic icon while recording.
+// Levels are computed from float time-domain samples in dBFS (-48..-14 dB)
+// with an asymmetric envelope (fast attack, gentle release) per bar slice.
+const WAVE_BAR_COUNT = 5;
+const WAVE_BAR_WEIGHTS = [0.62, 0.88, 1, 0.88, 0.62];
+const WAVE_MIN_PX = 3;
+const WAVE_MAX_PX = 20;
+const WAVE_DB_FLOOR = -52;
+const WAVE_DB_CEIL = -18;
+// Time constants in ms: ~30ms attack, ~160ms release (no perceivable lag,
+// no sudden jumps to full scale on consonant transients).
+const WAVE_ATTACK_MS = 28;
+const WAVE_RELEASE_MS = 150;
+// If AudioContext cannot leave "suspended" (mobile webview gesture lock), fall
+// back to a clean static waveform instead of fake or frozen bars.
+const WAVE_SUSPEND_FALLBACK_MS = 1200;
+const STATIC_WAVE_HEIGHTS_PX = [9, 15, 20, 14, 9];
 // Speech-to-text services (e.g. DeepSeek ASR) require 16-bit PCM WAV or Ogg
 // Opus; browsers record WebM/MP4, so recordings are converted to 16 kHz mono
 // WAV client-side before upload. The generic OpenAI/DashScope endpoints accept
@@ -375,7 +395,13 @@ function createStyles() {
   style.textContent = `
 .vi-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;height:28px;padding:0 10px;border:1px solid var(--line,#d9d9e0);border-radius:7px;background:var(--bg,#fff);color:var(--text,#333);font-size:12px;cursor:pointer;user-select:none;-webkit-user-select:none;outline:none}
 .vi-btn:focus,.vi-btn:focus-visible{outline:none;box-shadow:none}
-.vi-mic{touch-action:none}
+.vi-mic{touch-action:none;position:relative;overflow:visible}
+.vi-mic > svg{transition:opacity .12s}
+.vi-mic-wave{display:none;align-items:center;justify-content:center;gap:1.5px;width:16px;height:20px;pointer-events:none}
+.vi-mic-wave i{display:block;width:2px;height:3px;border-radius:1px;background:currentColor}
+.vi-mic.is-recording > svg{display:none}
+.vi-mic.is-recording .vi-mic-wave{display:inline-flex}
+.vi-mic.is-recording,.composer-dock .composer-dock-button.vi-mic.is-recording{color:#e5484d}
 .vi-cancel-trace{position:fixed;z-index:100001;display:none;flex-direction:column;align-items:center;gap:6px;width:72px;margin-left:-36px;pointer-events:none}
 .vi-cancel-trace.is-visible{display:flex}
 .vi-cancel-trace-label{padding:3px 10px;border-radius:999px;background:rgba(24,24,28,.88);color:#fff;font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap;box-shadow:0 2px 10px rgba(0,0,0,.24)}
@@ -394,7 +420,7 @@ function createStyles() {
 .vi-toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:100000;max-width:min(92vw,520px);padding:10px 16px;border-radius:10px;background:rgba(24,24,28,.94);color:#fff;font-size:13px;line-height:1.45;box-shadow:0 8px 28px rgba(0,0,0,.28);text-align:center;pointer-events:none;opacity:0;transition:opacity .16s;white-space:pre-wrap;word-break:break-word}
 .vi-toast.is-visible{opacity:1}
 .vi-toast.vi-error{background:rgba(185,28,28,.96)}
-.vi-toast.vi-recording{background:rgba(185,28,28,.94)}
+.vi-toast.vi-recording{background:rgba(185,28,28,.94);white-space:nowrap}
 .vi-toast.vi-ok{background:rgba(24,120,68,.95)}
 .vi-settings-form{display:flex;flex-direction:column;gap:8px}
 .vi-settings-section{border:1px solid var(--line,#e3e3e8);border-radius:10px;padding:12px;margin-bottom:4px}
@@ -412,6 +438,9 @@ function createStyles() {
 
 const MIC_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>`;
 const POLISH_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/></svg>`;
+function waveBarsMarkup(): string {
+  return Array.from({ length: WAVE_BAR_COUNT }, () => "<i></i>").join("");
+}
 
 type Phase = "idle" | "starting" | "recording" | "transcribing" | "polishing";
 type HoldSource = "pointer" | "key";
@@ -436,6 +465,16 @@ class VoiceInputPlugin {
   private stageTicker: number | null = null;
   private stageStartedAt = 0;
   private toastStage: TimerPurpose | null = null;
+  private recordingMode: "toggle" | "space" | null = null;
+  private waveRaf: number | null = null;
+  private waveCtx: AudioContext | null = null;
+  private waveSource: MediaStreamAudioSourceNode | null = null;
+  private waveAnalyser: AnalyserNode | null = null;
+  private waveSamples: Float32Array<ArrayBuffer> | null = null;
+  private waveBarLevels: number[] = new Array(WAVE_BAR_COUNT).fill(0);
+  private waveLastTickAt = 0;
+  private waveStartedAt = 0;
+  private waveState: "idle" | "starting" | "live" | "static" = "idle";
   private pointerId: number | null = null;
   private pointerStartY: number | null = null;
   private cancelArmed = false;
@@ -474,10 +513,12 @@ class VoiceInputPlugin {
         if (this.cancelTraceVisible) {
           return tr("↑ 上滑取消语音", "↑ Slide up to cancel");
         }
-        return tr(
-          `● 正在录音 ${secs}s（松开结束）`,
-          `● Recording ${secs}s (release to finish)`,
-        );
+        return this.recordingMode === "space"
+          ? tr(
+              `● 正在录音 ${secs}s（松开结束）`,
+              `● Recording ${secs}s (release to finish)`,
+            )
+          : tr(`● 正在录音 ${secs}s`, `● Recording ${secs}s`);
       case "transcribing":
         return tr(`● 正在识别语音 ${secs}s`, `● Transcribing ${secs}s`);
       case "polishing":
@@ -489,6 +530,18 @@ class VoiceInputPlugin {
     if (!this.toastStage || !this.toastEl) return;
     const text = this.stageToastText(this.toastStage);
     if (this.toastEl.textContent !== text) this.toastEl.textContent = text;
+  }
+
+  private ensureToast(): HTMLDivElement {
+    if (!this.toastEl) {
+      const el = document.createElement("div");
+      el.className = "vi-toast";
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", "polite");
+      document.body.appendChild(el);
+      this.toastEl = el;
+    }
+    return this.toastEl;
   }
 
   private updateStageToast() {
@@ -522,15 +575,7 @@ class VoiceInputPlugin {
     alsoChatNote = false,
     keepTimer = false,
   ) {
-    if (!this.toastEl) {
-      const el = document.createElement("div");
-      el.className = "vi-toast";
-      el.setAttribute("role", "status");
-      el.setAttribute("aria-live", "polite");
-      document.body.appendChild(el);
-      this.toastEl = el;
-    }
-    const el = this.toastEl;
+    const el = this.ensureToast();
     el.textContent = text;
     el.className = `vi-toast is-visible vi-${kind}`;
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
@@ -568,13 +613,13 @@ class VoiceInputPlugin {
       id: "dictate",
       slot: "composer-1",
       title: tr(
-        "按住说话，松开转文字；上滑取消语音（桌面端也可长按空格键 300ms）",
-        "Hold to dictate, release to transcribe; slide up to cancel (or hold Space >300ms)",
+        "点按开始录音，再次点按结束并转文字（桌面端也可长按空格键 300ms）",
+        "Tap to record, tap again to stop and transcribe (or hold Space >300ms)",
       ),
       order: 1,
       mount: (button) => {
         button.classList.add("vi-mic", "vi-tool-btn");
-        button.innerHTML = MIC_ICON;
+        button.innerHTML = `${MIC_ICON}<span class="vi-mic-wave" aria-hidden="true">${waveBarsMarkup()}</span>`;
         this.micBtn = button;
         this.bindMic(button);
         this.bindTouchFocusGuard(button);
@@ -619,6 +664,7 @@ class VoiceInputPlugin {
       token();
       polishToken();
       settingsToken();
+      this.disposeWave();
       if (this.host === host) this.host = null;
     };
   }
@@ -658,6 +704,7 @@ class VoiceInputPlugin {
     this.cancelArmed = false;
     this.cancelTraceEl?.classList.remove("is-visible", "is-armed");
     this.micBtn?.classList.remove("is-cancelling");
+    this.refreshStageToast();
   }
 
   private cancelRecording() {
@@ -666,7 +713,10 @@ class VoiceInputPlugin {
     this.recorder = null;
     this.chunks = [];
     this.pointerHeld = false;
+    this.pointerId = null;
+    this.pointerStartY = null;
     this.spaceHeld = false;
+    this.recordingMode = null;
     this.hideCancelTrace();
     try {
       if (recorder && recorder.state !== "inactive") recorder.stop();
@@ -686,8 +736,19 @@ class VoiceInputPlugin {
   private bindMic(mic: HTMLButtonElement) {
     mic.addEventListener("pointerdown", (e) => {
       if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (this.pointerHeld) return;
       e.preventDefault();
       e.stopPropagation();
+      // Second tap stops an active tap-to-record session and sends it to STT.
+      if (
+        this.recordingMode === "toggle" &&
+        (this.phase === "recording" || this.phase === "starting")
+      ) {
+        if (this.phase === "starting") this.cancelRecording();
+        else this.finishRecordingAttempt(true);
+        return;
+      }
+      this.ensureWaveAudioContext();
       this.pointerHeld = true;
       this.pointerId = e.pointerId;
       this.pointerStartY = e.clientY;
@@ -729,8 +790,13 @@ class VoiceInputPlugin {
         /* ignore */
       }
       this.hideCancelTrace();
-      if (cancelled) this.cancelRecording();
-      else this.releaseRecording("pointer");
+      if (cancelled) {
+        this.cancelRecording();
+        return;
+      }
+      // A plain tap keeps recording until the next tap stops it; Space
+      // push-to-talk still stops on key release via releaseRecording().
+      if (this.recordingMode === "space") this.releaseRecording("pointer");
     };
     mic.addEventListener("pointerup", onPointerEnd);
     mic.addEventListener("pointercancel", onPointerEnd);
@@ -747,6 +813,7 @@ class VoiceInputPlugin {
     }
     this.host = host;
     return () => {
+      this.disposeWave();
       if (this.host === host) this.host = null;
     };
   }
@@ -792,15 +859,20 @@ class VoiceInputPlugin {
         this.phase === "starting"
           ? tr("正在开启麦克风…", "Opening microphone…")
           : this.phase === "recording"
-            ? tr(
-                "正在录音，松开结束，上滑取消",
-                "Recording — release to finish, slide up to cancel",
-              )
+            ? this.recordingMode === "space"
+              ? tr(
+                  "正在录音，松开结束，上滑取消",
+                  "Recording — release to finish, slide up to cancel",
+                )
+              : tr(
+                  "正在录音，再次点按结束并转文字",
+                  "Recording — tap again to stop and transcribe",
+                )
             : this.phase === "transcribing"
               ? tr("正在识别语音…", "Transcribing…")
               : tr(
-                  "按住说话，松开转文字；上滑取消语音（桌面端也可长按空格键 300ms）",
-                  "Hold to dictate, release to transcribe; slide up to cancel (or hold Space >300ms)",
+                  "点按开始录音，再次点按结束并转文字（桌面端也可长按空格键 300ms）",
+                  "Tap to record, tap again to stop and transcribe (or hold Space >300ms)",
                 );
       mic.setAttribute("aria-label", label);
     }
@@ -841,11 +913,13 @@ class VoiceInputPlugin {
 
   private resetToIdle() {
     this.clearTimers();
+    this.stopWave();
     this.stopTracks();
     this.hideCancelTrace();
     this.recorder = null;
     this.chunks = [];
     this.phase = "idle";
+    this.recordingMode = null;
     this.spaceHeld = false;
     this.pointerHeld = false;
     this.pointerId = null;
@@ -869,6 +943,7 @@ class VoiceInputPlugin {
       return;
     }
     if (this.spaceHeld) return;
+    if (this.phase !== "idle") return;
     if (this.host?.isMobile()) return;
     if (document.querySelector("dialog[open], .dialog-card")) return;
     if (isInteractiveSpaceTarget(e.target)) return;
@@ -884,6 +959,7 @@ class VoiceInputPlugin {
       return;
     }
 
+    this.ensureWaveAudioContext();
     this.spaceHeld = true;
     this.holdTriggered = false;
     this.holdTarget = e.target;
@@ -892,7 +968,7 @@ class VoiceInputPlugin {
     // fires do we strip that single space and start recording.
     this.holdTimer = window.setTimeout(() => {
       this.holdTimer = null;
-      if (!this.spaceHeld) return;
+      if (!this.spaceHeld || this.phase !== "idle") return;
       this.holdTriggered = true;
       const el = isSpaceEditableTarget(this.holdTarget)
         ? (this.holdTarget as HTMLInputElement | HTMLTextAreaElement)
@@ -1042,9 +1118,13 @@ class VoiceInputPlugin {
     this.holdTarget = null;
     this.resetSpaceTracking();
     if (this.holdTimer !== null) {
-      // Short press (<= HOLD_MS): leave native space input intact.
+      // Short press (<= HOLD_MS): leave native space input intact and release
+      // the prewarmed AudioContext if recording never started.
       window.clearTimeout(this.holdTimer);
       this.holdTimer = null;
+      if (this.phase !== "recording" && this.waveCtx?.state === "running") {
+        void Promise.resolve(this.waveCtx.suspend?.()).catch(() => {});
+      }
       return;
     }
     if (wasHeld && wasTriggered) {
@@ -1052,7 +1132,7 @@ class VoiceInputPlugin {
       e.stopImmediatePropagation();
       // Also swallow the compatibility click a button would emit on keyup.
       this.suppressNextClick();
-      this.releaseRecording("key");
+      if (this.recordingMode === "space") this.releaseRecording("key");
     }
   };
 
@@ -1072,7 +1152,7 @@ class VoiceInputPlugin {
     // On mobile WebViews, the OS permission dialog fires window blur!
     // Do NOT cancel an active "starting" attempt on window blur while a
     // permission prompt might be open; instead, leave it to resolve and be
-    // handled by the "finger already released" check.
+    // handled by the "released before permission granted" check.
     if (this.phase === "starting") return;
     this.spaceHeld = false;
     this.pointerHeld = false;
@@ -1086,15 +1166,17 @@ class VoiceInputPlugin {
       window.clearTimeout(this.holdTimer);
       this.holdTimer = null;
     }
-    if (this.phase === "recording") {
+    // Tap-to-record keeps running when the window loses focus; only the
+    // Space push-to-talk gesture depends on the held key.
+    if (this.phase === "recording" && this.recordingMode === "space") {
       this.finishRecordingAttempt(true);
     }
   };
 
   private onVisibilityChange = () => {
-    if (document.visibilityState === "hidden" && this.phase === "starting")
-      return;
-    if (document.visibilityState === "hidden" && this.phase === "recording") {
+    if (document.visibilityState !== "hidden") return;
+    if (this.phase === "starting") return;
+    if (this.phase === "recording" && this.recordingMode === "space") {
       this.pointerHeld = false;
       this.spaceHeld = false;
       this.holdTriggered = false;
@@ -1102,6 +1184,194 @@ class VoiceInputPlugin {
       this.finishRecordingAttempt(true);
     }
   };
+
+  /**
+   * Create/resume AudioContext synchronously inside a user gesture (pointerdown
+   * or keydown) so mobile WebViews / Safari do not leave it in "suspended"
+   * state after the async getUserMedia() prompt resolves.
+   */
+  private ensureWaveAudioContext(): AudioContext | null {
+    const AudioCtx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return null;
+    try {
+      if (!this.waveCtx || this.waveCtx.state === "closed") {
+        this.waveCtx = new AudioCtx();
+      }
+      if (this.waveCtx.state !== "running" && this.waveCtx.resume) {
+        void this.waveCtx.resume().catch(() => {});
+      }
+      return this.waveCtx;
+    } catch {
+      return null;
+    }
+  }
+
+  private startWave(stream: MediaStream) {
+    this.stopWaveSource();
+    const ctx = this.ensureWaveAudioContext();
+    if (!ctx) {
+      this.useStaticWave();
+      return;
+    }
+    try {
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      // 1024 samples @48kHz ≈ 21ms window: covers a full vocal period so RMS
+      // is steady within a syllable yet tracks speech amplitude in real time.
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0;
+      source.connect(analyser);
+      this.waveSource = source;
+      this.waveAnalyser = analyser;
+      this.waveSamples = new Float32Array(analyser.fftSize);
+      this.waveBarLevels.fill(0);
+      this.waveLastTickAt = performance.now();
+      this.waveStartedAt = Date.now();
+      this.waveState = "starting";
+      this.micBtn?.setAttribute("data-wave-state", "starting");
+      void ctx.resume?.().catch(() => {});
+
+      const levelToUnit = (rms: number) => {
+        const db = 20 * Math.log10(Math.max(rms, 1e-6));
+        return Math.max(
+          0,
+          Math.min(1, (db - WAVE_DB_FLOOR) / (WAVE_DB_CEIL - WAVE_DB_FLOOR)),
+        );
+      };
+      const smooth = (current: number, target: number, dtMs: number) => {
+        const tau = target > current ? WAVE_ATTACK_MS : WAVE_RELEASE_MS;
+        const alpha = 1 - Math.exp(-dtMs / tau);
+        return current + (target - current) * alpha;
+      };
+
+      const tick = (now: number) => {
+        const analyserNow = this.waveAnalyser;
+        const samples = this.waveSamples;
+        if (!analyserNow || !samples || !this.waveCtx) return;
+        const dtMs = Math.min(80, Math.max(1, now - this.waveLastTickAt));
+        this.waveLastTickAt = now;
+
+        // Context suspended by browser policy: keep trying to resume inside
+        // active gestures; fall back to a static wave if never unlocked.
+        if (this.waveCtx.state === "suspended") {
+          if (Date.now() - this.waveStartedAt >= WAVE_SUSPEND_FALLBACK_MS) {
+            this.useStaticWave();
+            return;
+          }
+          this.waveRaf = window.requestAnimationFrame(tick);
+          return;
+        }
+
+        analyserNow.getFloatTimeDomainData(samples);
+        const sliceLen = Math.floor(samples.length / WAVE_BAR_COUNT);
+        let totalSq = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const v = samples[i] ?? 0;
+          totalSq += v * v;
+        }
+        const overallLevel = levelToUnit(Math.sqrt(totalSq / samples.length));
+        for (let b = 0; b < WAVE_BAR_COUNT; b++) {
+          let sliceSq = 0;
+          const base = b * sliceLen;
+          for (let j = 0; j < sliceLen; j++) {
+            const v = samples[base + j] ?? 0;
+            sliceSq += v * v;
+          }
+          const sliceLevel = levelToUnit(Math.sqrt(sliceSq / sliceLen));
+          // Blend overall loudness (cohesive volume response) with the slice
+          // envelope (organic per-bar movement) and fixed contour weights.
+          const target =
+            (0.65 * overallLevel + 0.35 * sliceLevel) *
+            (WAVE_BAR_WEIGHTS[b] ?? 0.8);
+          this.waveBarLevels[b] = smooth(
+            this.waveBarLevels[b] ?? 0,
+            target,
+            dtMs,
+          );
+        }
+        this.waveState = "live";
+        this.paintWave(overallLevel);
+        this.waveRaf = window.requestAnimationFrame(tick);
+      };
+      this.waveRaf = window.requestAnimationFrame(tick);
+    } catch {
+      this.useStaticWave();
+    }
+    this.paintWave(0);
+  }
+
+  private useStaticWave() {
+    if (this.waveRaf !== null) {
+      window.cancelAnimationFrame(this.waveRaf);
+      this.waveRaf = null;
+    }
+    this.waveState = "static";
+    this.micBtn?.setAttribute("data-wave-state", "static");
+    const bars = this.micBtn?.querySelectorAll<HTMLElement>(".vi-mic-wave i");
+    bars?.forEach((bar, i) => {
+      bar.style.height = `${STATIC_WAVE_HEIGHTS_PX[i] ?? 10}px`;
+    });
+    this.micBtn?.setAttribute("data-wave-level", "0.000");
+  }
+
+  private paintWave(overallLevel: number) {
+    const bars = this.micBtn?.querySelectorAll<HTMLElement>(".vi-mic-wave i");
+    if (bars?.length) {
+      bars.forEach((bar, index) => {
+        const lvl = this.waveBarLevels[index] ?? overallLevel;
+        const height = WAVE_MIN_PX + (WAVE_MAX_PX - WAVE_MIN_PX) * lvl;
+        bar.style.height = `${Math.max(WAVE_MIN_PX, height).toFixed(2)}px`;
+      });
+    }
+    this.micBtn?.setAttribute("data-wave-level", overallLevel.toFixed(3));
+    if (this.waveState !== "idle") {
+      this.micBtn?.setAttribute("data-wave-state", this.waveState);
+    }
+  }
+
+  private stopWaveSource() {
+    try {
+      this.waveSource?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    this.waveSource = null;
+    this.waveAnalyser = null;
+    this.waveSamples = null;
+  }
+
+  private stopWave() {
+    if (this.waveRaf !== null) {
+      window.cancelAnimationFrame(this.waveRaf);
+      this.waveRaf = null;
+    }
+    this.stopWaveSource();
+    this.waveBarLevels.fill(0);
+    this.waveState = "idle";
+    this.micBtn?.removeAttribute("data-wave-state");
+    this.micBtn?.setAttribute("data-wave-level", "0.000");
+    const bars = this.micBtn?.querySelectorAll<HTMLElement>(".vi-mic-wave i");
+    bars?.forEach((bar) => {
+      bar.style.height = `${WAVE_MIN_PX}px`;
+    });
+  }
+
+  /** Close the pooled AudioContext only when the plugin unregisters. */
+  private disposeWave() {
+    this.stopWave();
+    const ctx = this.waveCtx;
+    this.waveCtx = null;
+    if (ctx && ctx.state !== "closed") {
+      try {
+        void Promise.resolve(ctx.close?.()).catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   private releaseRecording(source: HoldSource) {
     if (source === "pointer") this.pointerHeld = false;
@@ -1111,7 +1381,8 @@ class VoiceInputPlugin {
       // the stream arrives and closes it cleanly if the finger is gone.
       return;
     }
-    // Release always stops the recording (user-triggered release -> transcribe).
+    // Only Space push-to-talk stops on release; tap mode stops on the next tap.
+    if (source === "key" && this.recordingMode !== "space") return;
     this.finishRecordingAttempt(true);
   }
 
@@ -1151,6 +1422,7 @@ class VoiceInputPlugin {
 
     const token = ++this.attempt;
     this.phase = "starting";
+    this.recordingMode = source === "key" ? "space" : "toggle";
     this.chunks = [];
     this.startStageTimer("starting");
     this.syncButtonUi();
@@ -1191,19 +1463,17 @@ class VoiceInputPlugin {
       this.stopTracks(stream);
       return;
     }
-    if (!this.isHeld(source)) {
+    // Space push-to-talk requires the key to still be held. A mic tap is a
+    // toggle: releasing the finger while the permission prompt is open still
+    // starts recording, and the next tap stops it.
+    if (source === "key" && !this.isHeld(source)) {
       this.stopTracks(stream);
       this.resetToIdle();
       this.notify(
-        source === "key"
-          ? tr(
-              "麦克风已就绪，请重新长按空格键说话（松开即转文字）",
-              "Microphone ready — hold Space again to dictate",
-            )
-          : tr(
-              "麦克风已就绪，请再次按住「语音」按钮说话（松开即转文字）",
-              "Microphone ready — press and hold Voice again to dictate",
-            ),
+        tr(
+          "麦克风已就绪，请重新长按空格键说话（松开即转文字）",
+          "Microphone ready — hold Space again to dictate",
+        ),
         "ok",
         6500,
       );
@@ -1236,6 +1506,7 @@ class VoiceInputPlugin {
     this.recorder = recorder;
     this.chunks = [];
     this.recordStartedAt = Date.now();
+    this.startWave(stream);
 
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) this.chunks.push(ev.data);
@@ -1265,8 +1536,8 @@ class VoiceInputPlugin {
         this.resetToIdle();
         this.notify(
           tr(
-            "录音时间太短或没有声音，请按住按钮至少半秒并正常说话",
-            "Recording too short or silent — hold for at least half a second while speaking",
+            "录音时间太短或没有声音，请点按录音并正常说话至少半秒后再点按结束",
+            "Recording too short or silent — tap to record, speak for at least half a second, then tap again to stop",
           ),
           "error",
           5000,
@@ -1279,7 +1550,7 @@ class VoiceInputPlugin {
 
     try {
       // Request timeslices so dataavailable flushes regularly even if the page
-      // is briefly backgrounded during a long hold.
+      // is briefly backgrounded during a long recording.
       recorder.start(200);
     } catch (error) {
       this.stopTracks(stream);
@@ -1304,6 +1575,7 @@ class VoiceInputPlugin {
   private finishRecordingAttempt(userStopped: boolean) {
     if (this.phase !== "recording") return;
     this.clearTimers();
+    this.stopWave();
     this.phase = "transcribing";
     this.startStageTimer("transcribing");
     this.syncButtonUi();

@@ -83,7 +83,7 @@
 .workspace .transcript-row .tool-card[open] > summary {
   background: light-dark(#efefec, #30302e);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .workspace .transcript-row .tool-card > summary:hover {
     background: light-dark(#efefec, #30302e);
   }

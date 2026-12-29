@@ -467,17 +467,17 @@
     "name": "web-voice",
     "nameZh": "web-voice",
     "nameEn": "web-voice",
-    "descriptionZh": "在浏览器输入框旁提供按住说话、语音转文字与提示词润色。",
-    "descriptionEn": "Hold-to-dictate speech-to-text and prompt polish beside the browser composer.",
-    "description": "Hold-to-dictate speech-to-text and prompt polish beside the browser composer.",
-    "version": "0.1.0-voice.3",
+    "descriptionZh": "在浏览器输入框旁提供点按录音、语音转文字、声波提示与提示词润色。",
+    "descriptionEn": "Tap-to-record speech-to-text with live waveform and prompt polish beside the browser composer.",
+    "description": "Tap-to-record speech-to-text with live waveform and prompt polish beside the browser composer.",
+    "version": "0.1.0-voice.6",
     "type": "extension",
     "tool": null,
     "inspiredBy": "Push-to-talk web dictation",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install web-voice --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/web-voice-v0.1.0-voice.3/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/web-voice-v0.1.0-voice.6/rpi-extension.json"
   },
   {
     "name": "rpi-server",

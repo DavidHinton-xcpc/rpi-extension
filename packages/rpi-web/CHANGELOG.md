@@ -2,10 +2,15 @@
 
 ## 0.2.19-preview
 
+- Render the composer extension dock as the first row inside the composer card instead of a separate tab protruding above it: no dock border/fill/negative margin, so the card border wraps it 1:1 and it no longer covers the scrolling transcript.
+- Fold each extension's settings group in the Extensions dialog by default, with the title on the left and a single disclosure chevron on the right.
 - Remove the redundant composer dock settings slot (slot 6); use the sidebar Extensions entry instead.
 - Replace footer text symbols with selected grayscale Lucide icons (cache hit Database, context Gauge, session work Timer kept; TTFT Hourglass avoids timer overlap).
+- *(web)* show the matching footer readout icon before each readout name in **Settings → Footer readouts**
 - *(web)* extension backends mount through the generic `WebExtensionBackend` contract; `web-voice`'s STT/polish/config backend now lives in the extension-owned `web-voice-backend` crate instead of hardcoded `rpi-httpcore` routes ([#639](https://github.com/pi-rust/rpi-extension/issues/639))
 - *(web)* download `.rpi/uploads` attachments from Related even when the path was only mentioned in a user message
+- *(web)* keep the visible message anchored when older history pages load (live and inline historical windows) instead of jumping to the page top; expand collapsed history blocks in place on timeline clicks and never slice away the anchored user message in a historical window
+- Fix mobile composer drafts becoming unscrollable when a long draft is clipped by the six-line cap or a soft-keyboard viewport by enabling vertical overflow on the textarea and re-measuring on viewport resize.
 
 ## [0.2.18-preview](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.2.17-preview...rpi-web-v0.2.18-preview) - 2026-12-28
 

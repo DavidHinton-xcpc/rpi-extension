@@ -260,7 +260,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
   });
 }
 
-test("tapping Load earlier glides up to the loaded history", async ({
+test("tapping Load earlier keeps the reading anchor without jumping to page top", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -287,15 +287,50 @@ test("tapping Load earlier glides up to the loaded history", async ({
 
   await page.goto("/");
   await expect(page.locator(".message.user")).toHaveCount(20);
+  const anchorId = await page
+    .locator(".transcript")
+    .evaluate((el) => {
+      el.scrollTop = 400;
+      el.dispatchEvent(new Event("scroll", { bubbles: true }));
+      const top = el.getBoundingClientRect().top;
+      const row = Array.from(
+        el.querySelectorAll<HTMLElement>("[data-transcript-row]"),
+      ).find((item) => item.getBoundingClientRect().bottom > top + 8)!;
+      return row.dataset.transcriptRow!;
+    });
+  await page.locator(".transcript").evaluate((el) => {
+    el.scrollTop = 400;
+  });
+  await page.waitForTimeout(50);
+  const offsetBefore = await page
+    .locator(`[data-transcript-row="${anchorId}"]`)
+    .evaluate((el) => {
+      const node = el.closest(".transcript")!;
+      return (
+        el.getBoundingClientRect().top - node.getBoundingClientRect().top
+      );
+    });
   const button = page.getByRole("button", { name: "加载更早的消息" });
-  await button.click();
+  await expect(button).toBeVisible();
+  await button.evaluate((el) => (el as HTMLButtonElement).click());
   await expect(page.locator(".message.user")).toHaveCount(24);
   await expect(page.locator(".message.user").first()).toContainText(
     "Tap loaded history 0",
   );
+  // The previously visible message stays at the same screen position so the
+  // reader continues upward at their own pace ("滑到哪看到哪").
   await expect
-    .poll(() => page.locator(".transcript").evaluate((el) => el.scrollTop))
-    .toBe(0);
+    .poll(() =>
+      page
+        .locator(`[data-transcript-row="${anchorId}"]`)
+        .evaluate((el) => {
+          const node = el.closest(".transcript")!;
+          return (
+            el.getBoundingClientRect().top - node.getBoundingClientRect().top
+          );
+        }),
+    )
+    .toBeCloseTo(offsetBefore, 0);
 });
 
 test("a stalled earlier-page read times out and retries instead of spinning forever", async ({
@@ -360,7 +395,7 @@ test("a stalled earlier-page read times out and retries instead of spinning fore
   expect(failedUrls.some((reason) => reason.includes("ABORTED"))).toBe(true);
 });
 
-test("one scroll loads one visible page until the reader returns to the top", async ({
+test("loading older history keeps the anchor without auto-skipping, and continuing upward to the top loads the next page", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -391,15 +426,94 @@ test("one scroll loads one visible page until the reader returns to the top", as
   const rows = page.locator(".message.user");
   await expect(rows).toHaveCount(20);
   await scrollPagingTo(page, 120);
-  await expect(rows.first()).toContainText("Earlier 1 row 0");
-  await expect
-    .poll(() => page.locator(".transcript").evaluate((el) => el.scrollTop))
-    .toBe(0);
-  await scrollPagingTo(page, 0);
+  // One page per gesture: no chained auto-skip, and no jump to the new page's top.
+  await page.waitForTimeout(500);
   expect(cursors).toEqual(["scroll-current-0"]);
-  await scrollPagingTo(page, 400);
-  await scrollPagingTo(page, 120);
-  await expect(rows.first()).toContainText("Earlier 2 row 0");
+  // The visible region stays within the original window (far from the new
+  // block's start), letting the reader keep scrolling up at their own pace.
+  expect(
+    await page.locator(".transcript").evaluate((el) => el.scrollTop),
+  ).toBeGreaterThan(2000);
+  // Reader continues upward to the very top of the newly loaded block -> next page.
   await scrollPagingTo(page, 0);
+  await expect(rows).toHaveCount(20 + 96);
   expect(cursors).toEqual(["scroll-current-0", "page-1-0"]);
+});
+
+test("timeline click on a collapsed released block expands it in place and lands on that row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockHost(page);
+  let pageNumber = 0;
+  await page.route(
+    `**/api/v1/sessions/${sessionId}/commands`,
+    async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.type !== "get_messages" || !body.beforeId)
+        return route.fallback();
+      pageNumber++;
+      const older = Array.from({ length: 24 }, (_, i) => ({
+        role: "user",
+        entryId: `released-page-${pageNumber}-${i}`,
+        content: `Released history ${pageNumber}-${i}\nLine 2\nLine 3\nLine 4`,
+      }));
+      return route.fulfill({
+        json: response(
+          {
+            messages: older,
+            firstId: older[0].entryId,
+            hasMore: pageNumber < 2,
+          },
+          "get_messages",
+        ),
+      });
+    },
+  );
+  await page.goto("/");
+  await expect(page.locator(".message.user")).toHaveCount(20);
+  await scrollPagingTo(page, 0);
+  await expect(page.locator(".message.user")).toHaveCount(44);
+  await page.waitForTimeout(100);
+  // Move away from top and return to trigger the second page, pushing page 1
+  // well outside the 1-viewport release margin.
+  await scrollPagingTo(page, 600);
+  await scrollPagingTo(page, 0);
+  await expect(page.locator(".message.user")).toHaveCount(68);
+  // Follow the tail across two scroll frames so scanBlocks sees following=true.
+  for (let pass = 0; pass < 3; pass++) {
+    await page.locator(".transcript").evaluate(async (el) => {
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new Event("scroll", { bubbles: true }));
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    });
+  }
+  await expect(
+    page.locator(".history-block-collapsed").first(),
+  ).toBeVisible();
+  // Pick a user row inside the released block that is not the block's first row.
+  const innerId = "released-page-1-3";
+  await page
+    .getByRole("button", { name: /^(Conversation timeline|对话时间线)$/ })
+    .click();
+  const node = page.locator(`[data-timeline-target="${innerId}"]`);
+  await expect(node).toHaveCount(1);
+  await node.evaluate((el) =>
+    el.scrollIntoView({ block: "nearest" }),
+  );
+  await node.evaluate((el) => (el as HTMLButtonElement).click());
+
+  const target = page.locator(`[data-transcript-row="${innerId}"]`);
+  await expect(target).toHaveCount(1);
+  await expect
+    .poll(() =>
+      target.evaluate(
+        (el) =>
+          el.getBoundingClientRect().top -
+          el.closest(".transcript")!.getBoundingClientRect().top,
+      ),
+    )
+    .toBeLessThan(30);
 });

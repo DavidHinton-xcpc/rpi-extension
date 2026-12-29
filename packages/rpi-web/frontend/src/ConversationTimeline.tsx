@@ -62,6 +62,7 @@ export function ConversationTimeline({
   transcriptAutoBlocked,
   onLoadEarlier: loadTranscriptEarlier,
   onNavigate,
+  onNavigateLoaded,
   sessionId = "",
   nativeQueries = false,
   snapshotLeafId = "",
@@ -80,6 +81,8 @@ export function ConversationTimeline({
   transcriptAutoBlocked: boolean;
   onLoadEarlier: () => Promise<void>;
   onNavigate: (target: HTMLElement) => void;
+  /** Reveal a row already in the live transcript (e.g. inside a collapsed block). */
+  onNavigateLoaded?: (rowId: string) => void;
 }) {
   const native = useTimelineSummaries(sessionId, nativeQueries, snapshotLeafId);
   const loadedEntries = useMemo(() => timelineEntries(rows, language), [rows, language]);
@@ -393,16 +396,32 @@ export function ConversationTimeline({
     );
   };
   const navigate = (rowId: string, loadWindow = true) => {
-    const target = targets.current.get(rowId);
+    let target = targets.current.get(rowId);
     if (!target || !transcript.current?.contains(target)) {
-      const entry = entries.find((entry) => entry.rowId === rowId);
-      if (loadWindow && native.enabled && native.page?.leafId && entry && onHistoryNavigate) {
-        onHistoryNavigate({ entryId: entry.id, leafId: native.page.leafId });
-        setPreview(null);
-      }
+      // Released/expanded blocks can replace DOM nodes without changing rowIds.
+      target = Array.from(
+        transcript.current?.querySelectorAll<HTMLElement>("[data-transcript-row]") ?? [],
+      ).find((element) => element.dataset.transcriptRow === rowId);
+    }
+    if (target && transcript.current?.contains(target)) {
+      onNavigate(target);
+      railAnchor.current = null;
+      setActive(rowId);
+      setPreview(null);
       return;
     }
-    onNavigate(target);
+    if (!loadWindow) return;
+    const entry = entries.find((entry) => entry.rowId === rowId);
+    if (!entry) return;
+    // A loaded row collapsed into a released strip must expand in place, not
+    // fetch a separate historical window that may not even contain it.
+    if (onNavigateLoaded && loadedEntries.some((item) => item.rowId === rowId)) {
+      onNavigateLoaded(rowId);
+    } else if (native.enabled && native.page?.leafId && onHistoryNavigate) {
+      onHistoryNavigate({ entryId: entry.id, leafId: native.page.leafId });
+    } else {
+      return;
+    }
     railAnchor.current = null;
     setActive(rowId);
     setPreview(null);

@@ -16,3 +16,26 @@
     min-height: 44px;
   }
 }
+
+/* Non-layout highlight after index navigation; does not move the reading anchor. */
+.transcript-row-flash {
+  animation: transcript-row-flash 1.2s ease-out;
+}
+@keyframes transcript-row-flash {
+  0%,
+  35% {
+    background-color: color-mix(in srgb, var(--blue, #2563eb) 14%, transparent);
+    border-radius: 10px;
+  }
+  100% {
+    background-color: transparent;
+    border-radius: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .transcript-row-flash {
+    animation: none;
+    background-color: color-mix(in srgb, var(--blue, #2563eb) 12%, transparent);
+    border-radius: 10px;
+  }
+}

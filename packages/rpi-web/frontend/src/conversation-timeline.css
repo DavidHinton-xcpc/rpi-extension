@@ -45,7 +45,7 @@
   color: var(--muted);
   font-size: 14px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .conversation-timeline .timeline-load-earlier:hover {
     color: var(--text);
     background: var(--soft);
@@ -113,7 +113,7 @@
   height: 3px;
   opacity: 1;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .conversation-timeline .timeline-node:hover {
     color: var(--text);
     background: var(--soft);

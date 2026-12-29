@@ -1432,6 +1432,95 @@ for (const width of [1280, 390]) {
   });
 }
 
+test("native anchor window keeps the selected question even when tool rows expand beyond 48 rendered rows", async ({ page, host }) => {
+  await page.setViewportSize({ width: 390, height: 860 });
+  enableNative(host);
+  // 1 anchor user message + 16 older + 31 newer messages. Assistant blocks in
+  // the newer tail expand into many rendered rows; slicing allRows.slice(-48)
+  // used to cut away the selected user question itself.
+  const messages: Record<string, unknown>[] = [];
+  for (let i = 0; i < 16; i++)
+    messages.push({ role: "user", entryId: `old-${i}`, content: `Older body ${i}` });
+  messages.push({ role: "user", entryId: "native-10", content: "Selected question body" });
+  for (let i = 0; i < 31; i++) {
+    messages.push({
+      role: "assistant",
+      entryId: `after-a-${i}`,
+      content: [{ type: "text", text: `Answer part ${i}` }, { type: "thinking", thinking: `Thinking ${i}` }],
+    });
+  }
+  host.windows.push({
+    data: {
+      ...nativeWindowPage(),
+      messages,
+      firstId: "old-0",
+      lastId: "after-a-30",
+      nextBeforeId: "old-0",
+      nextAfterId: "after-a-30",
+      hasMoreBefore: true,
+      hasMoreAfter: true,
+    },
+  });
+  await open(page, 10);
+  await nodes(page).first().click();
+  const targetRow = transcript(page).locator('[data-transcript-row="native-10"]');
+  await expect(targetRow).toHaveCount(1);
+  await expect(targetRow).toContainText("Selected question body");
+  await expect.poll(() => targetRow.evaluate((el) => {
+    const top = el.closest(".transcript")!.getBoundingClientRect().top;
+    return Math.round(el.getBoundingClientRect().top - top);
+  })).toBe(12);
+  // Scrolling down after landing must not teleport back to 0/scrollHeight.
+  await transcript(page).evaluate((el) => { el.scrollTop += 260; el.dispatchEvent(new Event("scroll", { bubbles: true })); });
+  const afterScroll = await transcript(page).evaluate((el) => el.scrollTop);
+  expect(afterScroll).toBeGreaterThan(100);
+  await page.waitForTimeout(200);
+  expect(await transcript(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+});
+
+test("native inline landing auto-pages without moving focus and continues upward smoothly", async ({ page, host }) => {
+  await page.setViewportSize({ width: 390, height: 860 });
+  enableNative(host);
+  const body = (id: number) => ({
+    role: "user", entryId: `native-${id}`,
+    content: `Historical native body ${id}\nLine 2\nLine 3\nLine 4\nLine 5`,
+  });
+  const anchorPage = {
+    ...nativeWindowPage(10, 4, true),
+    messages: [10, 11, 12, 13].map(body),
+    firstId: "native-10", lastId: "native-13",
+    nextBeforeId: "native-10", nextAfterId: "native-13",
+    hasMoreBefore: true, hasMoreAfter: true,
+  };
+  const olderPage = {
+    ...nativeWindowPage(5, 5, true),
+    messages: [5, 6, 7, 8, 9].map(body),
+    firstId: "native-5", lastId: "native-9",
+    nextBeforeId: "native-5", nextAfterId: "native-9",
+    hasMoreBefore: false, hasMoreAfter: true,
+  };
+  host.windows.push({ data: anchorPage }, { data: olderPage });
+  await open(page, 10);
+  await nodes(page).first().click();
+  const anchorRow = transcript(page).locator('[data-transcript-row="native-10"]');
+  await expect(anchorRow).toBeVisible();
+  // Anchor page lands near top (scrollTop <= 24), which auto-loads the next
+  // older page. The reader's anchor row must stay put, not jump to the new page
+  // start (native-5) or scrollHeight.
+  await expect(transcript(page).locator('[data-transcript-row="native-5"]')).toHaveCount(1);
+  await expect.poll(() => anchorRow.evaluate((el) =>
+    el.getBoundingClientRect().top - el.closest(".transcript")!.getBoundingClientRect().top,
+  )).toBeLessThan(40);
+  // Continuing upward immediately reveals the preceding message native-9.
+  await transcript(page).evaluate((el) => {
+    const node = el as HTMLDivElement;
+    const prev = node.querySelector<HTMLElement>('[data-transcript-row="native-9"]')!;
+    node.scrollTop += prev.getBoundingClientRect().top - node.getBoundingClientRect().top - 12;
+    el.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await expect(transcript(page).locator('[data-transcript-row="native-9"]')).toBeInViewport();
+});
+
 test("native local timeline selection cancels pending historical paging", async ({ page, host }) => {
   enableNative(host);
   const held = gate();
