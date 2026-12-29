@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>rpi-web 输入框留白方案对比 Demo</title>
+    <style>
+      :root {
+        /* Tokens mirrored from rpi-web/frontend/src/styles.css (light theme) */
+        --bg: #fff;
+        --shell: #f5f5f7;
+        --surface: #fff;
+        --soft: #f5f5f7;
+        --hover: #e9e9ed;
+        --text: #252529;
+        --muted: #62626a;
+        --line: #e3e3e8;
+        --blue: #0071e3;
+        --blue-soft: #e5efff;
+        --blue-text: #005fc5;
+        --green: #218147;
+        --demo-bg: #ebebef;
+        --placeholder: #8c8c94;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+        color: var(--text);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--demo-bg);
+        color: var(--text);
+        min-height: 100vh;
+        padding: 20px 14px 48px;
+      }
+      .shell { max-width: 1180px; margin: 0 auto; }
+      .top {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: flex-end;
+        gap: 10px 20px;
+        margin-bottom: 16px;
+      }
+      h1 { margin: 0 0 4px; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
+      .subtitle { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+      .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+      .controls button {
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--text);
+        border-radius: 9px;
+        padding: 7px 12px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .controls button:hover { background: var(--soft); }
+      .controls button[aria-pressed="true"] {
+        background: var(--blue);
+        border-color: var(--blue);
+        color: #fff;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+        gap: 16px;
+        align-items: start;
+      }
+      .card {
+        background: var(--shell);
+        border: 1px solid #dfdfe5;
+        border-radius: 18px;
+        overflow: hidden;
+        box-shadow: 0 6px 22px #1d1d2510;
+      }
+      .card-head {
+        padding: 12px 14px 10px;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+      .card-head h2 { margin: 0; font-size: 13.5px; font-weight: 650; display: flex; align-items: center; gap: 7px; }
+      .card-head h2 .badge { flex: none; }
+      .badge {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: var(--soft);
+        border: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 10px;
+        font-weight: 500;
+      }
+      .badge.current { background: var(--blue-soft); border-color: transparent; color: var(--blue-text); }
+      .card-head p { margin: 4px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+      .card-foot .measure { white-space: normal; }
+
+      /* Phone frame: 390x700 approximates the screenshot's Android viewport. */
+      .phone {
+        width: 100%;
+        max-width: 390px;
+        height: 700px;
+        margin: 14px auto 0;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        position: relative;
+      }
+      .statusbar {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 9px 18px 4px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .status-icons { font-size: 10.5px; color: var(--muted); letter-spacing: 0.04em; }
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 7px 14px 10px;
+        border-bottom: 1px solid var(--line);
+      }
+      .cloud { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 600; }
+      .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+      .topbar-icons { display: flex; gap: 14px; color: var(--text); }
+      .topbar-icons svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+      .sessionbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 9px 14px;
+        border-bottom: 1px solid var(--line);
+      }
+      .session-title { display: flex; align-items: center; gap: 10px; }
+      .session-title svg { width: 17px; height: 17px; stroke: var(--text); fill: none; stroke-width: 1.7; }
+      .session-title small { display: block; font-size: 10px; color: var(--muted); line-height: 1.3; }
+      .session-title strong { display: block; font-size: 13px; font-weight: 600; }
+      .welcome {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 0 24px 30px;
+        text-align: center;
+        overflow: hidden;
+      }
+      .welcome .brand { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+      .welcome h3 { margin: 0 0 8px; font-size: 30px; font-weight: 600; letter-spacing: -0.02em; }
+      .welcome .lead { margin: 0 0 24px; font-size: 14px; color: var(--muted); }
+      .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 9px 12px;
+        border-radius: 9px;
+        background: var(--soft);
+        font-size: 12px;
+        color: var(--text);
+      }
+      .chip svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+
+      /* Composer area — mirrors .composer-area on mobile. */
+      .composer-area {
+        --composer-pad-x: 14px;
+        padding: 10px var(--composer-pad-x) max(13px, env(safe-area-inset-bottom));
+        flex: none;
+        position: relative;
+      }
+      .dock {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: max-content;
+        margin: 0 0 -1px 0;
+        padding: 3px 6px;
+        border: 1px solid var(--line);
+        border-bottom: 0;
+        border-radius: 11px 11px 0 0;
+        background: var(--surface);
+        color: var(--muted);
+      }
+      .dock svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+      .composer {
+        position: relative;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        border-radius: 15px;
+        overflow: hidden;
+        padding: 13px 13px 10px;
+        box-shadow: 0 3px 16px #00000005;
+        transition: border-color 0.15s, box-shadow 0.15s;
+      }
+      .has-dock .composer { border-top-left-radius: 0; }
+      .composer:focus-within { border-color: #c8c8d2; }
+      textarea {
+        display: block;
+        width: 100%;
+        resize: none;
+        border: 0;
+        outline: none;
+        background: none;
+        padding: 15px 16px 9px;
+        font-family: inherit;
+        font-size: 16px;
+        line-height: 1.7;
+        color: var(--text);
+        overflow-y: hidden;
+      }
+      textarea::placeholder { color: var(--placeholder); opacity: 1; }
+      .composer-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 4px 2px;
+        margin: 0 2px;
+      }
+      .composer-options { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .icon-btn:hover { background: var(--soft); color: var(--text); }
+      .icon-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+      .picker {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+        padding: 4px 5px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 10.5px;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .picker:hover { color: var(--text); }
+      .picker .label { overflow: hidden; text-overflow: ellipsis; max-width: 118px; }
+      .picker svg { width: 11px; height: 11px; stroke: currentColor; fill: none; stroke-width: 2; flex: none; }
+      .send-button {
+        width: 36px;
+        height: 36px;
+        min-height: 36px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--soft);
+        color: #9b9ba3;
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+      }
+      .send-button.active { background: var(--blue); color: #fff; }
+      .send-button svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 2; }
+      .metrics {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-top: 4px;
+        padding: 6px 4px 1px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 9.5px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .metrics .metric { display: inline-flex; align-items: center; gap: 4px; }
+      .metrics .metric > svg { width: 11px; height: 11px; stroke: currentColor; fill: none; stroke-width: 1.7; flex: none; }
+      .metrics .more { margin-left: auto; color: var(--text); }
+      .home-bar { display: grid; place-items: center; padding: 6px 0 9px; }
+      .home-bar > span { width: 108px; height: 4px; border-radius: 999px; background: #d8d8df; }
+
+      /* ---- Variant: baseline (current rpi-web) ---- */
+      .variant-baseline textarea { min-height: 24px; }
+      /* ---- Variant: 2 lines / 3 lines ---- */
+      .variant-lines[data-min-lines="2"] textarea,
+      .variant-lines[data-min-lines="3"] textarea { min-height: 0; }
+
+      /* ---- Variant: two rows (separate guidance line above the input) ---- */
+      .variant-rows .input-frame {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      .variant-rows .guidance {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 8px 12px;
+        background: var(--soft);
+        border-bottom: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 11px;
+        line-height: 1.5;
+      }
+      .variant-rows .guidance svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 1.8; flex: none; }
+      .variant-rows textarea {
+        min-height: 0;
+        padding: 11px 12px 9px;
+        font-size: 15px;
+        line-height: 1.65;
+      }
+      .variant-rows .composer { padding: 11px 12px 9px; }
+      .variant-rows .composer-footer { padding-top: 8px; }
+
+      /* ---- Variant: relaxed (alternative: larger padding + line-height, no extra empty lines) ---- */
+      .variant-relaxed .composer { padding: 15px 14px 12px; }
+      .variant-relaxed textarea {
+        min-height: 0;
+        padding: 14px 14px 14px;
+        font-size: 16px;
+        line-height: 1.85;
+        letter-spacing: 0.01em;
+      }
+      .variant-relaxed .composer-footer { margin: 0 6px; padding: 10px 4px 4px; }
+      .variant-relaxed .picker { font-size: 11px; padding: 5px 6px; }
+      .variant-relaxed .metrics { margin-top: 6px; padding: 8px 6px 2px; font-size: 10px; }
+
+      .card-foot {
+        padding: 10px 14px 12px;
+        border-top: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 11px;
+        line-height: 1.6;
+      }
+      .measure {
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        color: var(--text);
+        font-size: 10.5px;
+        margin-top: 4px;
+      }
+      .notes {
+        max-width: 1180px;
+        margin: 22px auto 0;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 16px 18px;
+      }
+      .notes h2 { margin: 0 0 8px; font-size: 14px; }
+      .notes ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12px; line-height: 1.75; }
+      .notes strong { color: var(--text); }
+      @media (max-width: 420px) {
+        body { padding: 14px 8px 40px; }
+        .grid { grid-template-columns: 1fr; }
+        .phone { height: 660px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <div class="top">
+        <div>
+          <h1>rpi-web 输入框留白对比 Demo</h1>
+          <p class="subtitle">同样 390px 手机宽度，对比默认 1 / 2 / 3 行，以及两种「不靠空行」的排版方案。每张卡片里的输入框都可以直接打字、换行试手感。</p>
+        </div>
+        <div class="controls">
+          <button type="button" id="toggle-typing" aria-pressed="false">填入示例长文本</button>
+          <button type="button" id="toggle-dark" aria-pressed="false">深色模式</button>
+        </div>
+      </div>
+
+      <div class="grid" id="grid"></div>
+
+      <section class="notes">
+        <h2>我的建议 / 方案说明</h2>
+        <ul>
+          <li><strong>把默认行数从 1 提到 2 行</strong>最稳妥：直接复用现有 <code>COMPOSER_MIN_LINES</code> + <code>autoGrowTextarea</code>，占位提示和正文有呼吸感，输入后仍按内容增长，空状态不会浪费太多屏幕。3 行在手机软键盘弹出时明显吃 transcript 空间。</li>
+          <li><strong>方案 D「双行分区」</strong>：用一条很轻的提示行承载「发送消息，或输入 / 使用命令」，输入框本身保持 1 行。留白来自字号、内边距和行距，而不是空白行；提示语在输入后仍保留，适合希望文字不密集又不想让输入框变高的场景。上方外层框会略高。</li>
+          <li><strong>方案 E「疏朗单行」</strong>：维持 1 行，但把上下 padding 和 line-height 拉开（1.85）、foot 控件间距加大。改动最小，空输入框高度接近现状，密集感缓解有限。</li>
+          <li>当前线上实现：<code>packages/rpi-web/frontend/src/composerSize.ts</code> 中 <code>COMPOSER_MIN_LINES = 1</code>、<code>COMPOSER_MAX_LINES = 6</code>；<code>composer-refinement.css</code> 中 <code>line-height: 1.7</code>、<code>padding: 15px 16px 9px</code>（手机端 <code>13px 14px 8px</code>、字号 16px）。此 Demo 仅做视觉/交互对照，不改动正式代码。</li>
+        </ul>
+      </section>
+    </div>
+
+    <script>
+      const SAMPLE = "请帮我梳理一下当前项目的输入栏布局，重点看看手机上软键盘弹出时留白和正文空间怎么平衡，再给一个最小改动方案。";
+      const icons = {
+        refresh: '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
+        download: '<svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 19h16"/></svg>',
+        sliders: '<svg viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>',
+        panel: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16"/></svg>',
+        search: '<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>',
+        expand: '<svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>',
+        list: '<svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>',
+        copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>',
+        mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+        spark: '<svg viewBox="0 0 24 24"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="m18 16 .8 2.2L21 19l-2.2.8L18 22l-.8-2.2L15 19l2.2-.8L18 16Z"/></svg>',
+        clip: '<svg viewBox="0 0 24 24"><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></svg>',
+        chevron: '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
+        arrow: '<svg viewBox="0 0 24 24"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>',
+        db: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/></svg>',
+        gauge: '<svg viewBox="0 0 24 24"><path d="M5 17a8 8 0 1 1 14 0"/><path d="m12 13 4-4"/></svg>',
+        bolt: '<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 10-12h-7l1-8Z"/></svg>',
+        chat: '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20l1-4.5A8.5 8.5 0 1 1 21 11.5Z"/></svg>',
+      };
+
+      const variants = [
+        { id: "baseline", badge: "当前线上", title: "A · 默认 1 行（现状）", desc: "COMPOSER_MIN_LINES = 1，仅在输入时增高。", css: "variant-baseline", min: 1, lines: 23.8, height: 12 + 27 + 9 },
+        { id: "lines2", badge: "推荐", title: "B · 默认 2 行", desc: "COMPOSER_MIN_LINES = 2，其余 CSS 不变。", css: "variant-lines", min: 2, lines: 27.2, height: 12 + 54.4 + 9 },
+        { id: "lines3", badge: "对比", title: "C · 默认 3 行", desc: "COMPOSER_MIN_LINES = 3，空状态更高、更松。", css: "variant-lines", min: 3, lines: 27.2, height: 12 + 81.6 + 9 },
+        { id: "rows", badge: "另一个思路", title: "D · 提示行 + 输入框（双行分区）", desc: "提示文字独立占一行，输入框保持 1 行，靠分区而非空行留白。", css: "variant-rows", min: 1, lines: 26.4, height: 11 + 28 + 20 + 9 },
+        { id: "relaxed", badge: "最小改动", title: "E · 疏朗 1 行（只调间距）", desc: "不加空行，增大内边距、行距与底部控件呼吸感。", css: "variant-relaxed", min: 1, lines: 29.6, height: 15 + 28 + 14 + 12 },
+      ];
+
+      function phoneMarkup(v) {
+        const guidance = v.id === "rows"
+          ? `<div class="guidance">${icons.chat}<span>发送消息，或输入 / 使用命令…</span></div>`
+          : "";
+        const placeholder = v.id === "rows" ? "输入消息…" : "发送消息，或输入 / 使用命令…";
+        const extraStyle = v.min > 1 ? ` data-min-lines="${v.min}"` : "";
+        return `
+          <div class="phone ${v.css}" data-id="${v.id}"${extraStyle}>
+            <div class="statusbar"><span>11:27</span><span class="status-icons">5A · 12 ▰</span></div>
+            <div class="topbar">
+              <div class="cloud"><span class="dot"></span> Cloud</div>
+              <div class="topbar-icons">${icons.chevron}${icons.refresh}${icons.download}${icons.sliders}</div>
+            </div>
+            <div class="sessionbar">
+              <div class="session-title">
+                ${icons.panel}
+                <div><small>pi-rust</small><strong>新建会话</strong></div>
+              </div>
+              <div class="topbar-icons">${icons.chevron}${icons.search}${icons.expand}<span class="dot"></span>${icons.list}${icons.copy}</div>
+            </div>
+            <div class="welcome">
+              <div class="brand">pi-rust</div>
+              <h3>今天想做点什么？</h3>
+              <p class="lead">描述一个任务，从当前项目开始。</p>
+              <div class="chips">
+                <span class="chip">${icons.spark}了解当前项目</span>
+                <span class="chip">&lt;/&gt; 审阅代码变更</span>
+                <span class="chip">${icons.chat}寻找下一项工作</span>
+              </div>
+            </div>
+            <div class="composer-area has-dock">
+              <div class="dock">${icons.mic}${icons.spark}</div>
+              <div class="composer">
+                ${guidance ? `<div class="input-frame">${guidance}` : ""}
+                <textarea rows="${v.min}" placeholder="${placeholder}" aria-label="${v.title} 输入框"></textarea>
+                ${guidance ? `</div>` : ""}
+                <div class="composer-footer">
+                  <div class="composer-options">
+                    <button type="button" class="icon-btn" title="添加文件">${icons.clip}</button>
+                    <div class="composer-runtime-controls">
+                      <button type="button" class="picker"><span class="label">Hy4.1 Flash (WorkBudd…</span>${icons.chevron}</button>
+                      <button type="button" class="picker"><span>高</span>${icons.chevron}</button>
+                    </div>
+                  </div>
+                  <button type="button" class="send-button" title="发送">${icons.arrow}</button>
+                </div>
+                <div class="metrics">
+                  <span class="metric">${icons.db} —</span><span class="metric">${icons.gauge} 0 / 960k</span><span class="metric">⏱ —</span><span class="metric">1.5s</span><span class="metric">${icons.bolt} 182t/s</span><span class="more">明细</span>
+                </div>
+              </div>
+              <div class="home-bar"><span></span></div>
+            </div>
+          </div>`;
+      }
+
+      const grid = document.getElementById("grid");
+      grid.innerHTML = variants.map((v) => `
+        <article class="card" data-id="${v.id}">
+          <div class="card-head">
+            <h2>${v.title} <span class="badge${v.badge === "推荐" ? " current" : ""}">${v.badge}</span></h2>
+            <p>${v.desc}</p>
+          </div>
+          ${phoneMarkup(v)}
+          <div class="card-foot">
+            <div>空状态输入框高度：<strong data-measure="${v.id}">—</strong></div>
+            <div class="measure">textarea min-height ≈ ${v.lines}px · composer padding ≈ ${v.height}px</div>
+          </div>
+        </article>
+      `).join("");
+
+      function autoGrow(el, minLines) {
+        if (!el) return;
+        const style = getComputedStyle(el);
+        const line = Number.parseFloat(style.lineHeight) || 24;
+        const padding = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+        const min = line * minLines + padding;
+        const max = line * 6 + padding;
+        el.style.height = "auto";
+        const next = Math.max(min, Math.min(max, el.scrollHeight));
+        el.style.height = `${next}px`;
+        el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+      }
+
+      function measure() {
+        for (const v of variants) {
+          const phone = document.querySelector(`.phone[data-id="${v.id}"]`) ||
+            document.querySelector(`.card[data-id="${v.id}"] .phone`);
+          const ta = phone.querySelector("textarea");
+          const composer = phone.querySelector(".composer");
+          const out = document.querySelector(`[data-measure="${v.id}"]`);
+          out.textContent = `输入框 ${Math.round(ta.getBoundingClientRect().height)}px · 整块 ${Math.round(composer.getBoundingClientRect().height)}px`;
+        }
+      }
+
+      for (const v of variants) {
+        const card = document.querySelector(`.card[data-id="${v.id}"]`);
+        const ta = card.querySelector("textarea");
+        const send = card.querySelector(".send-button");
+        const sync = () => {
+          autoGrow(ta, v.min);
+          send.classList.toggle("active", Boolean(ta.value.trim()));
+          requestAnimationFrame(measure);
+        };
+        ta.addEventListener("input", sync);
+        ta.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            ta.value = "";
+            sync();
+          }
+        });
+        if (typeof ResizeObserver !== "undefined") {
+          new ResizeObserver(sync).observe(ta);
+        }
+        sync();
+      }
+      window.addEventListener("resize", measure);
+      requestAnimationFrame(measure);
+
+      const toggle = document.getElementById("toggle-typing");
+      toggle.addEventListener("click", () => {
+        const on = toggle.getAttribute("aria-pressed") !== "true";
+        toggle.setAttribute("aria-pressed", String(on));
+        toggle.textContent = on ? "清空示例文本" : "填入示例长文本";
+        for (const v of variants) {
+          const ta = document.querySelector(`.card[data-id="${v.id}"] textarea`);
+          ta.value = on ? SAMPLE : "";
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      });
+
+      document.getElementById("toggle-dark").addEventListener("click", (event) => {
+        const on = event.currentTarget.getAttribute("aria-pressed") !== "true";
+        event.currentTarget.setAttribute("aria-pressed", String(on));
+        if (on) {
+          document.documentElement.style.setProperty("--bg", "#1c1c1e");
+          document.documentElement.style.setProperty("--shell", "#161618");
+          document.documentElement.style.setProperty("--surface", "#2c2c2e");
+          document.documentElement.style.setProperty("--soft", "#252527");
+          document.documentElement.style.setProperty("--hover", "#38383c");
+          document.documentElement.style.setProperty("--text", "#f2f2f4");
+          document.documentElement.style.setProperty("--muted", "#aeafb8");
+          document.documentElement.style.setProperty("--line", "#3a3a3e");
+          document.documentElement.style.setProperty("--blue", "#3093ff");
+          document.documentElement.style.setProperty("--blue-soft", "#153b65");
+          document.documentElement.style.setProperty("--blue-text", "#74b6ff");
+          document.documentElement.style.setProperty("--demo-bg", "#101012");
+          document.documentElement.style.setProperty("--placeholder", "#8e8e98");
+          document.querySelectorAll(".card").forEach((c) => (c.style.borderColor = "#3a3a3e"));
+          document.querySelectorAll(".phone").forEach((c) => (c.style.borderColor = "#3a3a3e"));
+        } else {
+          location.reload();
+        }
+      });
+    </script>
+  </body>
+</html>
