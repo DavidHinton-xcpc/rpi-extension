@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.20-preview
+
+- Composer dock renders inside the composer card border; hover paint is gated on fine pointers so touch WebViews keep no residue.
+- Footer readout options show their matching grayscale icon in Settings.
+- History strips stay collapsed instead of flickering; history paging preserves the reading anchor, expands collapsed timeline targets in place and keeps anchored messages in historical windows. Reproduced and verified against #672.
+- Long mobile composer drafts stay scrollable when clipped by the six-line cap or a soft-keyboard viewport.
+- Extension settings groups start folded in the Extensions dialog.
+- Web Voice switches to tap-to-toggle recording with a live volume waveform and static-wave fallback; Space push-to-talk remains.
+
 ## 0.2.19-preview
 
 - Render the composer extension dock as the first row inside the composer card instead of a separate tab protruding above it: no dock border/fill/negative margin, so the card border wraps it 1:1 and it no longer covers the scrolling transcript.
