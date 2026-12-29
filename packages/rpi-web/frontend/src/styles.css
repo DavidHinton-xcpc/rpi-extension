@@ -1391,6 +1391,15 @@ code {
   font-size: 13px;
   margin: 0;
 }
+.footer-metric-settings .settings-row-label label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.footer-metric-settings .settings-row-label label svg {
+  flex: none;
+  color: var(--muted);
+}
 .settings-row-hint {
   color: var(--muted);
   font-size: 11px;

@@ -7780,31 +7780,35 @@ export default function App() {
                     </span>
                   </div>
                 </summary>
-                {FOOTER_METRICS.map((metric) => (
-                  <div className="settings-row" key={metric}>
-                    <div className="settings-row-label">
-                      <label htmlFor={`settings-footer-${metric}`}>
-                        {t(FOOTER_METRIC_LABELS[metric].label)}
-                      </label>
+                {FOOTER_METRICS.map((metric) => {
+                  const Icon = FOOTER_METRIC_ICONS[metric];
+                  return (
+                    <div className="settings-row" key={metric}>
+                      <div className="settings-row-label">
+                        <label htmlFor={`settings-footer-${metric}`}>
+                          <Icon size={13} aria-hidden="true" />{" "}
+                          {t(FOOTER_METRIC_LABELS[metric].label)}
+                        </label>
+                      </div>
+                      <span className="settings-switch">
+                        <input
+                          id={`settings-footer-${metric}`}
+                          type="checkbox"
+                          checked={footerMetrics.includes(metric)}
+                          onChange={(event) =>
+                            setFooterMetrics((previous) =>
+                              normalizeFooterMetrics(
+                                event.target.checked
+                                  ? [...previous, metric]
+                                  : previous.filter((item) => item !== metric),
+                              ),
+                            )
+                          }
+                        />
+                      </span>
                     </div>
-                    <span className="settings-switch">
-                      <input
-                        id={`settings-footer-${metric}`}
-                        type="checkbox"
-                        checked={footerMetrics.includes(metric)}
-                        onChange={(event) =>
-                          setFooterMetrics((previous) =>
-                            normalizeFooterMetrics(
-                              event.target.checked
-                                ? [...previous, metric]
-                                : previous.filter((item) => item !== metric),
-                            ),
-                          )
-                        }
-                      />
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </details>
             </div>
             {capabilities?.autoName !== undefined && (

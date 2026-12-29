@@ -581,11 +581,12 @@ uploads, the ring around the attachment icon shows progress for the current file
 ### Composer footer and runtime details
 
 Expand **Settings → Footer readouts / 底部指标显示** to choose which metrics
-appear under the composer. Cache hit, context and session work are visible by
-default. Input, output, total and cached tokens, tool calls and agent runs are
-optional. Tool calls count the messages currently loaded in the chat. The
-browser remembers the selection and keeps the **details / 明细** button
-available.
+appear under the composer. Each option shows the same grayscale Lucide icon as
+the corresponding footer readout ahead of its name. Cache hit, context and
+session work are visible by default. Input, output, total and cached tokens,
+tool calls and agent runs are optional. Tool calls count the messages currently
+loaded in the chat. The browser remembers the selection and keeps the
+**details / 明细** button available.
 
 Session work sums every recorded native run in the session, including rounds
 that scrolled out of the loaded transcript window, and adds the current run's

@@ -9,6 +9,7 @@ import {
 } from "./controls";
 import { writeFile } from "node:fs/promises";
 import { test, expect, devices, type Page, type Route } from "@playwright/test";
+import { FOOTER_METRICS } from "../src/footerMetrics";
 
 const timelineToggle = (page: Page) =>
   page.getByRole("button", { name: /^(Conversation timeline|对话时间线)$/ });
@@ -21370,6 +21371,9 @@ test("settings hide a footer readout without touching the values or the details 
     settings.getByRole("checkbox", { name: "Cache hit", exact: true }),
   ).toHaveCount(0);
   await summary.click();
+  const cacheLabel = settings.locator("label[for='settings-footer-cache']");
+  await expect(cacheLabel.locator("svg")).toHaveCount(1);
+  expect(await cacheLabel.textContent()).toBe(" Cache hit");
   const cache = settings.getByRole("checkbox", {
     name: "Cache hit",
     exact: true,
@@ -21648,6 +21652,16 @@ test("optional footer readouts use existing session data and fit on mobile", asy
     const option = settings.getByRole("checkbox", { name: label, exact: true });
     await expect(option).not.toBeChecked();
     await option.check();
+  }
+  // Each footer readout label carries the same icon as the composer footer,
+  // followed by one space and the label text.
+  for (const metric of FOOTER_METRICS) {
+    const label = settings.locator(`label[for='settings-footer-${metric}']`);
+    await expect(label.locator("svg")).toHaveCount(1);
+    expect(
+      (await label.textContent())?.startsWith(" ") &&
+        !(await label.textContent())?.slice(1).startsWith(" "),
+    ).toBe(true);
   }
   await page.keyboard.press("Escape");
   await expect(settings).toHaveCount(0);
