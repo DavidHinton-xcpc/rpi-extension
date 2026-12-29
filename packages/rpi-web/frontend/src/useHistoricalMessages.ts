@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type MessageWindowPage } from "./api";
 import { rowsFromMessages, type Row } from "./transcript";
 
@@ -12,12 +12,12 @@ type WindowState = {
   scope: string;
   target: HistoryTarget;
   cursor: Cursor;
-  downward: boolean;
   pages: LoadedPage[];
   nextBeforeId: string | null;
   nextAfterId: string | null;
   loading: boolean;
   error: string;
+  revision: number;
 };
 
 const PAGE_SIZE = 48;
@@ -40,7 +40,7 @@ function mergeRows(pages: LoadedPage[]): Row[] {
   return rows;
 }
 
-/** A bounded sliding window anchored at the selected message. Pages from both
+/** A contiguous window anchored at the selected message. Pages from both
  * edges are appended to the same reading surface, so the reader can scroll
  * through continuous context instead of paging one fixed window at a time.
  * Live rows and their SSE cursor stay independent. */
@@ -54,7 +54,7 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
     request.current = null;
   }, [scope]);
 
-  const load = useCallback(async (target: HistoryTarget, cursor: Cursor, downward = false) => {
+  const load = useCallback(async (target: HistoryTarget, cursor: Cursor) => {
     // Keep a single in-flight bounded query while still allowing a newer
     // selection to cancel it and start from a fresh anchor.
     if (request.current) return false;
@@ -67,11 +67,11 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
       const keep = previous?.scope === scope && previous.target.entryId === target.entryId && previous.target.leafId === target.leafId;
       return {
         scope, target, cursor,
-        downward,
         pages: keep ? previous.pages : [],
         nextBeforeId: keep ? previous.nextBeforeId : null,
         nextAfterId: keep ? previous.nextAfterId : null,
         loading: true, error: "",
+        revision: keep ? previous.revision : (previous?.revision ?? 0) + 1,
       };
     });
     try {
@@ -83,7 +83,6 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
         return {
           ...previous,
           cursor,
-          downward,
           pages,
           nextBeforeId: direction === "after"
             ? previous.nextBeforeId
@@ -92,15 +91,9 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
             ? previous.nextAfterId
             : page.hasMoreAfter ? page.nextAfterId : null,
           loading: false, error: "",
+          revision: previous.revision + 1,
         };
       });
-      if (
-        downward &&
-        direction === "anchor" &&
-        page.hasMoreAfter &&
-        page.nextAfterId
-      )
-        void load(target, { afterId: page.nextAfterId });
     } catch (cause) {
       if (current()) setState(previous => previous?.scope === scope ? {
         ...previous, loading: false, error: cause instanceof Error ? cause.message : String(cause),
@@ -116,8 +109,13 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
     setState(null);
   }, []);
   const selected = state?.scope === scope ? state : null;
-  const allRows = selected ? mergeRows(selected.pages) : [];
-  const rows = selected?.downward ? allRows.slice(-48) : allRows;
+  // Never slice rendered rows: a message can expand into several rows, and
+  // slicing from the end can cut away the selected user message itself.
+  const selectedPages = selected?.pages;
+  const rows = useMemo(
+    () => (selectedPages ? mergeRows(selectedPages) : []),
+    [selectedPages],
+  );
   const pages = selected?.pages ?? [];
   const page = [...pages].reverse().find(entry => entry.direction === "anchor")?.page ?? pages.at(-1)?.page ?? null;
   return {
@@ -130,13 +128,14 @@ export function useHistoricalMessages(sessionId: string, scope: string) {
     target: selected?.target,
     loading: selected?.loading ?? false,
     error: selected?.error ?? "",
+    revision: selected?.revision ?? 0,
     hasMoreBefore: Boolean(selected?.nextBeforeId),
     hasMoreAfter: Boolean(selected?.nextAfterId),
-    open: (target: HistoryTarget, downward = false) => {
+    open: (target: HistoryTarget) => {
       if (selected?.target.entryId === target.entryId && selected.target.leafId === target.leafId) return;
       request.current?.abort();
       request.current = null;
-      void load(target, { anchorId: target.entryId }, downward);
+      void load(target, { anchorId: target.entryId });
     },
     retry: () => { if (selected && !request.current) void load(selected.target, selected.cursor); },
     earlier: () => {
