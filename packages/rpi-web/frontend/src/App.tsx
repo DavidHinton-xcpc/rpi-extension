@@ -1562,6 +1562,8 @@ export default function App() {
   const [failedRun, setFailedRun] = useState(false);
   const [recoveryNoticeDismissed, setRecoveryNoticeDismissed] = useState(false);
   const [firstId, setFirstId] = useState("");
+  const firstIdRef = useRef(firstId);
+  firstIdRef.current = firstId;
   const [hasMore, setHasMore] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const earlierRequest = useRef<{
@@ -1570,10 +1572,6 @@ export default function App() {
     controller: AbortController;
   } | null>(null);
   const autoEarlierCursor = useRef<string | null>(null);
-  // Latch an automatic page until the reader scrolls away from the top. Cursor
-  // strings alone get overwritten by anchor restoration / pending state resets
-  // before a single upward gesture has finished, causing multi-page sweeps.
-  const autoEarlierLatched = useRef(false);
   const failedEarlierCursor = useRef<string | null>(null);
   const autoEarlierRetries = useRef(new Map<string, number>());
   const retryEarlierTimer = useRef<number | null>(null);
@@ -4339,7 +4337,6 @@ export default function App() {
     setLeafId("");
     earlierRequest.current = null;
     autoEarlierCursor.current = null;
-    autoEarlierLatched.current = false;
     continueEarlier.current = null;
     if (retryEarlierTimer.current !== null) {
       window.clearTimeout(retryEarlierTimer.current);
@@ -6044,26 +6041,25 @@ export default function App() {
   const loadEarlier = useCallback(
     async (
       automatic = false,
-      source: "transcript" | "timeline" | "fill" = "transcript",
-      continueEmpty = false,
+      source: "transcript" | "timeline" = "transcript",
+      requestedBeforeId?: string,
     ) => {
-
+      const effectiveFirstId = requestedBeforeId ?? firstId;
       const navigation = navigationRevision.current;
-      const cursor = `${navigation}:${sessionId}:${firstId}`;
+      const cursor = `${navigation}:${sessionId}:${effectiveFirstId}`;
       if (
         !sessionId ||
-        !firstId ||
+        !effectiveFirstId ||
         !hasMore ||
         historical.active ||
         loadingSession ||
         mutationPending ||
         earlierRequest.current ||
-        (!liveOnly && !supported.has("get_messages")) ||
-        ((automatic || source === "fill") && autoEarlierLatched.current && !continueEmpty)
+        (!liveOnly && !supported.has("get_messages"))
       )
         return;
       const controller = new AbortController();
-      const request = { navigation, beforeId: firstId, controller };
+      const request = { navigation, beforeId: effectiveFirstId, controller };
       earlierRequest.current = request;
       continueEarlier.current = null;
       if (retryEarlierTimer.current !== null) {
@@ -6072,12 +6068,10 @@ export default function App() {
       }
       // A no-progress cursor is still suppressed until the reader leaves the top.
       autoEarlierCursor.current = cursor;
-      if (automatic) {
-        autoEarlierLatched.current = true;
-        // An upward paging gesture takes over history loading for this visit;
-        // stop cold-start viewport filling from racing or chaining off it.
+      if (automatic)
+        // An explicit upward paging gesture takes over history reads; cold-start
+        // viewport filling must not race anchor restoration and chain pages.
         viewportFill.current = { navigation, pages: 3 };
-      }
       failedEarlierCursor.current = null;
       setLoadingEarlier(true);
       // Abort stalled reads so the progress ring never spins forever on a hung host.
@@ -6088,7 +6082,7 @@ export default function App() {
       }, 20_000);
       try {
         const query = {
-          beforeId: historical.nextBeforeId || firstId,
+          beforeId: historical.nextBeforeId || effectiveFirstId,
           limit: 48,
         };
         const signal = controller.signal;
@@ -6132,9 +6126,9 @@ export default function App() {
         setRows((previous) => prependRows(older, previous));
         setFirstId(nextId);
         setHasMore(more);
-        if (source === "timeline" || source === "fill") {
-          // Anchor restoration or viewport fill after a gesture must not
-          // start transcript automatic continuation on the new cursor.
+        if (source === "timeline") {
+          // An anchor restoration after a rail page must not start the
+          // transcript's automatic continuation on the newly advanced cursor.
           autoEarlierCursor.current = `${navigation}:${sessionId}:${nextId}`;
         } else if (!followingRef.current && older.length > 0) {
           // Consume the new cursor so a top-of-viewport anchor restoration
@@ -6175,7 +6169,6 @@ export default function App() {
               return;
             const node = transcriptRef.current;
             if (!node || node.scrollTop > 160 || followingRef.current) return;
-            autoEarlierLatched.current = false;
             autoEarlierCursor.current = null;
             void loadEarlier(true);
           }, 400 * 2 ** (attempts - 1));
@@ -6217,7 +6210,7 @@ export default function App() {
       !followingRef.current &&
       !connectionFailed
     ) {
-      void loadEarlier(true, "transcript", true);
+      void loadEarlier(true);
     }
   }, [loadEarlier, loadingEarlier, rows, connectionFailed]);
 
@@ -6249,7 +6242,6 @@ export default function App() {
       if (
         navigation !== navigationRevision.current ||
         document.hidden ||
-        autoEarlierLatched.current ||
         earlierRequest.current ||
         autoEarlierCursor.current === cursor ||
         viewportFill.current.pages >= 3 ||
@@ -6260,7 +6252,7 @@ export default function App() {
       // Keep using the normal cursor and request lock. If several pages
       // collapse into a few rows, stop after three automatic reads.
       viewportFill.current.pages++;
-      void loadEarlier(false, "fill");
+      void loadEarlier();
     };
     const observer = new ResizeObserver(fill);
     observer.observe(node);
@@ -8463,7 +8455,6 @@ export default function App() {
                   setFollowing(nearBottom);
                   rememberTranscriptPosition();
                   if (node.scrollTop > 160) {
-                    autoEarlierLatched.current = false;
                     autoEarlierCursor.current = null;
                     autoEarlierRetries.current.clear();
                     if (retryEarlierTimer.current !== null) {
@@ -8473,11 +8464,13 @@ export default function App() {
                   } else if (
                     !nearBottom &&
                     !loadingSession &&
-                    !connectionFailed
+                    !connectionFailed &&
+                    !loadingEarlier
                   ) {
-                    const cursor = `${navigationRevision.current}:${sessionId}:${firstId}`;
+                    const latestFirstId = firstIdRef.current;
+                    const cursor = `${navigationRevision.current}:${sessionId}:${latestFirstId}`;
                     if (autoEarlierCursor.current !== cursor)
-                      void loadEarlier(true);
+                      void loadEarlier(true, "transcript", latestFirstId);
                   }
                 }}
               >

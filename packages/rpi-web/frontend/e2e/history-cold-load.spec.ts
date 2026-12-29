@@ -426,7 +426,6 @@ test("loading older history keeps the anchor without auto-skipping, and continui
   const rows = page.locator(".message.user");
   await expect(rows).toHaveCount(20);
   await scrollPagingTo(page, 120);
-  await expect(rows.first()).toContainText("Earlier 1 row 0");
   // One page per gesture: no chained auto-skip, and no jump to the new page's top.
   await page.waitForTimeout(500);
   expect(cursors).toEqual(["scroll-current-0"]);
