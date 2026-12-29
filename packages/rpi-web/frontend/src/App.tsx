@@ -8446,7 +8446,7 @@ export default function App() {
                   followingRef.current = nearBottom;
                   setFollowing(nearBottom);
                   rememberTranscriptPosition();
-                  if (node.scrollTop > 160) {
+                  if (node.scrollTop > 320) {
                     autoEarlierCursor.current = null;
                     autoEarlierRetries.current.clear();
                     if (retryEarlierTimer.current !== null) {

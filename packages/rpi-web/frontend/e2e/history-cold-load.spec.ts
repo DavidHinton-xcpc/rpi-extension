@@ -290,7 +290,7 @@ test("tapping Load earlier keeps the reading anchor without jumping to page top"
   const anchorId = await page
     .locator(".transcript")
     .evaluate((el) => {
-      el.scrollTop = 200;
+      el.scrollTop = 400;
       el.dispatchEvent(new Event("scroll", { bubbles: true }));
       const top = el.getBoundingClientRect().top;
       const row = Array.from(
@@ -299,7 +299,7 @@ test("tapping Load earlier keeps the reading anchor without jumping to page top"
       return row.dataset.transcriptRow!;
     });
   await page.locator(".transcript").evaluate((el) => {
-    el.scrollTop = 200;
+    el.scrollTop = 400;
   });
   await page.waitForTimeout(50);
   const offsetBefore = await page
