@@ -23,13 +23,15 @@ PY
 
 ## What the extension ships today
 
-One dynamic library (`rpi-provider`, SDK pinned to `=0.31.0`), ten provider
-ids, 53 fixed catalog entries, and WorkBuddy's `auto` plus models discovered at
-login. `github-copilot` only adds browser sign-in for the host's `openai`
-provider, so it ships no catalog of its own:
+One dynamic library (`rpi-provider`, SDK pinned to `=0.31.0`), twelve provider
+IDs, 66 fixed catalog entries, and WorkBuddy's `auto` plus models discovered at
+login.
 
 | provider | models | wire API | auth | implementation |
 | --- | --- | --- | --- | --- |
+| `github-copilot` | 1 | `openai-completions` | GitHub device authorization | Copilot Chat transport |
+| `mimo` | 2 | `anthropic-messages` | `MIMO_API_KEY` | Xiaomi pay as you go, empty signature replay |
+| `xiaomi_plan` | 2 | `anthropic-messages` | `XIAOMI_TOKEN_PLAN_API_KEY` | Xiaomi Token Plan, China endpoint by default |
 | `deepseek` | 2 | `openai-completions` | `DEEPSEEK_API_KEY` | SDK protocol + DeepSeek compat defaults |
 | `google` | 6 | `google-generative-ai` (Developer API) | `GEMINI_API_KEY` | own conversion, SSE and retry; seed catalog without prices |
 | `openrouter` | 1 (`openrouter/auto`) | `openai-completions` | `OPENROUTER_API_KEY` or browser authorization | SDK protocol + referer/title headers |
@@ -38,7 +40,7 @@ provider, so it ships no catalog of its own:
 | `llama-cpp` | 1 (`local`) | `openai-completions` | optional | local server + `/v1/models` management |
 | `proxy` | 1 (`default`) | `openai-completions` | optional | generic OpenAI-compatible proxy |
 | `antigravity` | 6 | `google-generative-ai` (Cloud Code Assist envelope) | OAuth only | own conversion, SSE, project discovery |
-| `openai-codex` | 3 | `openai-codex-responses` | OAuth only | own Responses conversion + SSE |
+| `openai-codex` | 11 | `openai-codex-responses` | OAuth only | own Responses conversion + SSE |
 
 The host core already implements three wire protocols without any extension:
 `anthropic-messages`, `openai-completions`, `openai-responses`
@@ -94,7 +96,7 @@ public `rpi_ai::providers` types.
 | `cerebras` | 2 | `openai-completions` | `CEREBRAS_API_KEY` |
 | `moonshotai` / `moonshotai-cn` | 6 + 6 | `openai-completions` | `MOONSHOT_API_KEY` |
 | `zai` / `zai-coding-cn` | 7 + 4 | `openai-completions` | `ZAI_API_KEY`, `ZAI_CODING_CN_API_KEY` |
-| `xiaomi` + `-token-plan-ams/-cn/-sgp` | 3 + 2 + 2 + 2 | `openai-completions` | `XIAOMI_API_KEY`, `XIAOMI_TOKEN_PLAN_*_API_KEY` |
+| `xiaomi` + `-token-plan-ams/-cn/-sgp` (MiMo uses Anthropic Messages here) | 3 + 2 + 2 + 2 | `openai-completions` | `XIAOMI_API_KEY`, `XIAOMI_TOKEN_PLAN_*_API_KEY` |
 | `qwen-token-plan` + `-cn` + `-individual` + `-individual-cn` | 20 + 20 + 13 + 13 | `openai-completions` | `QWEN_TOKEN_PLAN_*_API_KEY` |
 | `minimax` / `minimax-cn` | 4 + 4 | `anthropic-messages` | `MINIMAX_API_KEY`, `MINIMAX_CN_API_KEY` |
 | `xai` | 4 | `openai-responses` | `XAI_API_KEY` |

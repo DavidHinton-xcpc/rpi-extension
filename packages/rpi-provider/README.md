@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-One native extension registers ten inference providers and adds browser
+One native extension registers twelve inference providers and adds browser
 sign-in for the host's OpenAI Responses provider. Models and credentials retain
 their own provider IDs in `models.json` and `auth.json`.
 
@@ -11,6 +11,8 @@ their own provider IDs in `models.json` and `auth.json`.
 | `github-copilot` | `gpt-5-mini` | GitHub.com device authorization |
 | `deepseek` | `deepseek-v4-pro`, `deepseek-flash` | `DEEPSEEK_API_KEY` or host-supplied credential |
 | `google` | Six Gemini models and latest aliases | `GEMINI_API_KEY` or host-supplied credential |
+| `mimo` | `mimo-v2.6-pro`, `mimo-v2.6-flash` | Pay as you go, `MIMO_API_KEY` |
+| `xiaomi_plan` | `mimo-v2.6-pro`, `mimo-v2.6-flash` | Token Plan, `XIAOMI_TOKEN_PLAN_API_KEY` |
 | `openrouter` | `openrouter/auto` | Browser authorization or `OPENROUTER_API_KEY` |
 | `opencode-go` | 33 models, starting with `kimi-k3` | OpenCode Console authorization or `OPENCODE_API_KEY` |
 | `workbuddy` | `auto` and models discovered at login | WorkBuddy Code China via the official Agent SDK |
@@ -70,6 +72,33 @@ Use `/reload` or restart after changing a source link. Switch to another
 provider before removing the bundle from a live session. `rpi package unlink
 rpi-provider` removes the source link. `/provider remove <id>` removes the
 configuration for one provider.
+
+## Xiaomi MiMo
+
+Choose the provider that matches your key. Each provider has its own credential.
+
+```sh
+# Pay as you go
+rpi auth login --provider mimo
+rpi --provider mimo --model mimo-v2.6-pro --thinking high
+
+# Token Plan (China by default)
+rpi auth login --provider xiaomi_plan
+rpi --provider xiaomi_plan --model mimo-v2.6-flash --thinking high
+```
+
+Both use [Anthropic Messages](https://mimo.mi.com/docs/en-US/api/chat/anthropic-api-post).
+`mimo` uses `https://api.xiaomimimo.com/anthropic`. `xiaomi_plan` uses
+`https://token-plan-cn.xiaomimimo.com/anthropic`. For Singapore or Europe, set
+`providers.xiaomi_plan.baseUrl` in `models.json` to the Anthropic base URL from
+your [Token Plan](https://mimo.mi.com/docs/en-US/tokenplan/Token%20Plan/quick-access)
+with `sgp` or `ams` in place of `cn`. The client appends `/v1/messages`.
+
+Bundled models support reasoning and text and image inputs. MiMo defaults to
+`compat.allowEmptySignature: true` so tool continuations keep unsigned thinking
+blocks separate from visible text within the same provider and model. Explicit
+compat settings take precedence. For custom model definitions, enable `reasoning`
+to request thinking. These defaults apply only to the two MiMo IDs above.
 
 ## Browser sign-in
 

@@ -8,11 +8,13 @@ const PROVIDERS: &[(&str, &str, Api)] = &[
     ("github-copilot", "GitHub", Api::OpenaiCompletions),
     ("google", "Google", Api::GoogleGenerativeAi),
     ("llama-cpp", "ggml-org (community)", Api::OpenaiCompletions),
+    ("mimo", "Xiaomi", Api::AnthropicMessages),
     ("openai", "OpenAI", Api::OpenaiResponses),
     ("openai-codex", "OpenAI", Api::OpenaiCodexResponses),
     ("opencode-go", "Anomaly", Api::OpenaiCompletions),
     ("openrouter", "OpenRouter", Api::OpenaiCompletions),
     ("proxy", "Self-hosted", Api::OpenaiCompletions),
+    ("xiaomi_plan", "Xiaomi", Api::AnthropicMessages),
 ];
 
 pub(crate) fn register(api: &PluginApi) -> i32 {

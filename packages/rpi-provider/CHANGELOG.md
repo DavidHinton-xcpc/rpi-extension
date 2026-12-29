@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.20](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.19...rpi-provider-v0.1.20) - 2026-12-29
+
+### Added
+
+- Add Xiaomi MiMo pay-as-you-go (`mimo`) and Token Plan (`xiaomi_plan`) with separate credentials. Preserve thinking blocks with empty signatures across tool calls.
+- Sync the Codex chat catalog with pi-ai 1.12.0 ([#630](https://github.com/pi-rust/rpi-extension/pull/630)).
+
 ## [0.1.19](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.18...rpi-provider-v0.1.19) - 2026-12-26
 
 ### Added

@@ -6,6 +6,7 @@ mod github_copilot;
 pub mod google;
 mod inventory;
 pub mod llama_cpp;
+mod mimo;
 mod oauth;
 mod opencode_go;
 pub mod openrouter;
@@ -19,7 +20,7 @@ mod workbuddy;
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 mod entry {
     use crate::{
-        antigravity, codex, deepseek, github_copilot, google, inventory, llama_cpp, oauth,
+        antigravity, codex, deepseek, github_copilot, google, inventory, llama_cpp, mimo, oauth,
         opencode_go, openrouter, proxy, workbuddy,
     };
 
@@ -30,6 +31,8 @@ mod entry {
         for register in [
             deepseek::register,
             google::register,
+            mimo::metered::register,
+            mimo::plan::register,
             openrouter::register,
             llama_cpp::register,
             proxy::register,

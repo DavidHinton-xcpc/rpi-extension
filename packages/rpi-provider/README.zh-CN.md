@@ -4,7 +4,7 @@
 
 如果已有提供商配置，可直接查看 [安装和迁移](#安装升级与迁移)。排查凭据时先运行 `rpi auth check --provider <id> --json`，再选择对应提供商下的模型。英文版提供简明安装步骤，以下保留完整的提供商参考。
 
-一个可安装的原生扩展包，统一维护 DeepSeek、Google Gemini、OpenRouter、OpenCode Go、WorkBuddy、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。
+一个可安装的原生扩展包，统一维护 DeepSeek、小米 MiMo、Google Gemini、OpenRouter、OpenCode Go、WorkBuddy、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。
 只有一个 Cargo package、一个动态库和一个插件入口；供应商实现分别放在模块中。
 核心继续保留 OpenAI / Anthropic 通用协议，CLI 不依赖供应商包。
 
@@ -13,6 +13,8 @@
 | `github-copilot` | `gpt-5-mini` | GitHub.com 设备码授权 |
 | `deepseek` | `deepseek-v4-pro`、`deepseek-flash` | 必须认证，`DEEPSEEK_API_KEY` |
 | `google` | 6 个 Gemini 目录模型及 latest 别名 | 必须认证，`GEMINI_API_KEY` |
+| `mimo` | `mimo-v2.6-pro`、`mimo-v2.6-flash` | 按量付费，`MIMO_API_KEY` |
+| `xiaomi_plan` | `mimo-v2.6-pro`、`mimo-v2.6-flash` | Token Plan，`XIAOMI_TOKEN_PLAN_API_KEY` |
 | `openrouter` | `openrouter/auto` | 浏览器授权或 `OPENROUTER_API_KEY` |
 | `opencode-go` | `kimi-k3` 等 33 个目录模型 | OpenCode Console 浏览器授权或 `OPENCODE_API_KEY` |
 | `workbuddy` | `auto` 和登录时发现的模型 | 腾讯官方 Agent SDK，使用 WorkBuddy Code 中国区账号 |
@@ -21,7 +23,7 @@
 | `antigravity` | `antigravity-gemini-3.8-flash` 等 6 个目录模型 | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 | `openai-codex` | 11 个模型，包括 `gpt-6.3-astra` | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 
-包名 `rpi-provider` 与 provider ID 不同。一次安装注册十份目录，认证仍按 provider ID
+包名 `rpi-provider` 与 provider ID 不同。一次安装注册十二份目录，认证仍按 provider ID
 隔离，不能借用 `OPENAI_API_KEY` 或其他供应商的 key。已有 models.json、auth.json 的
 provider ID 不变，无需合并凭据。匿名目录就绪不代表本地服务已经启动，使用时指定 provider。
 
@@ -78,6 +80,30 @@ rpi --provider proxy --model default --base-url http://localhost:8080/v1
 也可以直接设置相应环境变量。`auth check` 只检查本地就绪状态，不发网络请求。
 默认凭据优先级仍由宿主管理：显式 `--api-key` → auth.json → models.json → 专属 env。
 扩展为 `github-copilot`、`openai`、`openrouter`、`opencode-go`、`workbuddy`、`antigravity` 和 `openai-codex` 注册 OAuth 登录。
+
+## 小米 MiMo
+
+按密钥类型选择对应的提供方。两个入口分别保存凭据，不能混用。
+
+```sh
+# 按量付费
+rpi auth login --provider mimo
+rpi --provider mimo --model mimo-v2.6-pro --thinking high
+
+# Token Plan，默认中国区
+rpi auth login --provider xiaomi_plan
+rpi --provider xiaomi_plan --model mimo-v2.6-flash --thinking high
+```
+
+两个入口均使用 [Anthropic Messages](https://mimo.mi.com/docs/zh-CN/api/chat/anthropic-api-post)。
+`mimo` 默认连接 `https://api.xiaomimimo.com/anthropic`，`xiaomi_plan` 默认连接
+`https://token-plan-cn.xiaomimimo.com/anthropic`。新加坡或欧洲订阅用户请将 `models.json`
+中的 `providers.xiaomi_plan.baseUrl` 设为 [Token Plan](https://mimo.mi.com/docs/zh-CN/tokenplan/Token%20Plan/quick-access)
+提供的 Anthropic 地址，域名中的 `cn` 分别换成 `sgp` 或 `ams`。客户端会自动追加 `/v1/messages`。
+
+内置模型支持思考、文本和图片输入。这两个入口默认启用 `compat.allowEmptySignature`，
+同一提供方和模型的工具续轮会保留空签名 `thinking` 块，避免思考内容混入正文。
+显式设置的兼容选项优先。使用自定义模型定义时，设置 `reasoning: true` 可请求思考。
 
 ## ChatGPT 订阅与 OpenRouter 登录
 
@@ -245,6 +271,7 @@ cargo test -p rpi-provider --lib antigravity
 src/lib.rs             # 唯一 export_plugin! 入口，登记所有模块
 src/registration.rs    # 各模块共用 ABI 适配，复用 rpi_plugin_sdk::provider
 src/deepseek.rs        # DeepSeek 目录、思考和工具续轮
+src/mimo.rs            # 小米 MiMo 按量和订阅目录、空签名思考回传
 src/openrouter.rs      # OpenRouter 目录及 HTTP-Referer / X-Title
 src/llama_cpp/         # 本地推理、模型查询、服务管理
 src/proxy/             # 通用代理推理

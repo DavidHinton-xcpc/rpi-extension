@@ -42,13 +42,11 @@ fn providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
         &session,
         tokio::runtime::Handle::current(),
     );
-    assert_eq!(providers.len(), 10);
+    assert_eq!(providers.len(), 12);
     (session, providers)
 }
 
-/// These chat-completions fixtures cannot serve Gemini or Codex Responses SSE.
-/// Their lifecycle, streaming and cancellation coverage lives in antigravity.rs,
-/// google.rs, and codex.rs respectively. Copilot uses a fixed GitHub endpoint for its OAuth token.
+/// Only Chat Completions providers with a configurable loopback endpoint.
 fn chat_providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
     let (session, providers) = providers();
     let chat = providers
@@ -59,6 +57,7 @@ fn chat_providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>
                 && provider.id() != rpi_provider::google::PROVIDER_ID
                 && provider.id() != "github-copilot"
                 && provider.id() != "workbuddy"
+                && !matches!(provider.id(), "mimo" | "xiaomi_plan")
         })
         .collect();
     (session, chat)
@@ -871,5 +870,117 @@ async fn every_loaded_provider_keeps_the_total_deadline_independent_of_idle_time
         assert!(error.contains("timed out"), "{error}");
         assert!(!error.contains("stream idle timeout"), "{error}");
         fixture.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mimo_replays_empty_signature_thinking_after_tool_use() {
+    let (_session, providers) = providers();
+    for id in ["mimo", "xiaomi_plan"] {
+        let provider = providers.iter().find(|p| p.id() == id).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut model = provider.models()[0].clone();
+        model.base_url = format!("http://{}/anthropic", listener.local_addr().unwrap());
+        let mut ctx = Context::new(vec![rpi_ai::UserMessage::new("test", 0).into()]);
+        let mut opts = options(Duration::from_secs(2));
+        opts.api_key = None;
+        let missing = provider
+            .stream_simple(&model, &ctx, &opts)
+            .await
+            .result()
+            .await
+            .unwrap();
+        assert_eq!(missing.stop_reason, StopReason::Error);
+        assert!(missing.error_message.unwrap().contains("No API key"));
+
+        opts.api_key = Some(format!("fixture-{id}"));
+        opts.reasoning = Some(ThinkingLevel::High);
+        opts.max_tokens = Some(8192);
+        model.headers = Some([("X-Api-Key".into(), "stale".into())].into());
+        opts.headers = Some([("authorization".into(), "stale".into())].into());
+        let server = tokio::spawn(async move {
+            for turn in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (body, headers) = read_request_with_headers(&mut socket).await;
+                let headers = headers.to_ascii_lowercase();
+                assert!(headers.starts_with("post /anthropic/v1/messages "));
+                assert!(headers.contains(&format!("authorization: bearer fixture-{id}")));
+                assert!(!headers.contains("stale") && !headers.contains("api-key:"));
+                assert_eq!(body["thinking"]["type"], "enabled");
+                let mut events = vec![json!({"type":"message_start", "message":{
+                    "id":"msg_test", "role":"assistant", "type":"message", "model":body["model"],
+                    "content":[], "usage":{"input_tokens":3,"output_tokens":0}}})];
+                if turn == 0 {
+                    events.extend([
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"fixture thought"}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":""}}),
+                        json!({"type":"content_block_stop","index":0}),
+                        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"lookup","input":{}}}),
+                        json!({"type":"content_block_stop","index":1}),
+                    ]);
+                } else {
+                    let blocks = body["messages"][1]["content"].as_array().unwrap();
+                    assert_eq!(blocks.len(), 2);
+                    assert_eq!(
+                        blocks[0],
+                        json!({"type":"thinking","thinking":"fixture thought","signature":""})
+                    );
+                    assert_eq!(blocks[1]["type"], "tool_use");
+                    assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "call_1");
+                    events.extend([
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}),
+                        json!({"type":"content_block_stop","index":0}),
+                    ]);
+                }
+                events.push(json!({"type":"message_delta","delta":{"stop_reason":if turn == 0 {"tool_use"} else {"end_turn"}},"usage":{"output_tokens":4}}));
+                events.push(json!({"type":"message_stop"}));
+                let reply: String = events
+                    .iter()
+                    .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                    .collect();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let first = provider
+            .stream_simple(&model, &ctx, &opts)
+            .await
+            .result()
+            .await
+            .unwrap();
+        assert_eq!(first.stop_reason, StopReason::ToolUse, "{first:?}");
+        assert_eq!(first.provider, id);
+        ctx.messages.push(first.into());
+        ctx.messages.push(
+            rpi_ai::ToolResultMessage {
+                role: Default::default(),
+                tool_call_id: "call_1".into(),
+                tool_name: "lookup".into(),
+                content: vec![Content::text("ok")],
+                details: None,
+                usage: None,
+                added_tool_names: vec![],
+                is_error: false,
+                timestamp: 1,
+            }
+            .into(),
+        );
+        // A user-supplied model definition can replace the manifest entry.
+        if id == "xiaomi_plan" {
+            model.compat = None;
+        }
+        let last = provider
+            .stream_simple(&model, &ctx, &opts)
+            .await
+            .result()
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(last.stop_reason, StopReason::Stop);
+        assert_eq!(Content::text_only(&last.content, ""), "done");
     }
 }

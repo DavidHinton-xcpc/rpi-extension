@@ -43,8 +43,8 @@ fn load() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
 async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
     let (session, providers) = load();
     let snapshot = session.snapshot().expect("bundle loaded");
-    assert_eq!(providers.len(), 10);
-    assert_eq!(snapshot.providers().len(), 10);
+    assert_eq!(providers.len(), 12);
+    assert_eq!(snapshot.providers().len(), 12);
     let oauth = rpi_extensions::list_oauth_providers(snapshot);
     let mut oauth_ids: Vec<_> = oauth.iter().map(|provider| provider.id.as_str()).collect();
     oauth_ids.sort_unstable();
@@ -64,6 +64,8 @@ async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
     assert!(snapshot.provider_manifest("openai").is_none());
     // Antigravity authenticates through its OAuth flow only; it declares no API-key variable.
     for (id, env, auth) in [
+        ("mimo", Some("MIMO_API_KEY"), true),
+        ("xiaomi_plan", Some("XIAOMI_TOKEN_PLAN_API_KEY"), true),
         ("deepseek", Some("DEEPSEEK_API_KEY"), true),
         ("google", Some("GEMINI_API_KEY"), true),
         ("openrouter", Some("OPENROUTER_API_KEY"), true),
@@ -90,6 +92,38 @@ async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
             .iter()
             .any(|provider| provider.provider_id == id && provider.stream_fn.is_some()));
         assert!(providers.iter().any(|provider| provider.id() == id));
+    }
+    for (id, base) in [
+        ("mimo", "https://api.xiaomimimo.com/anthropic"),
+        (
+            "xiaomi_plan",
+            "https://token-plan-cn.xiaomimimo.com/anthropic",
+        ),
+    ] {
+        let models = &snapshot.provider_manifest(id).unwrap().models;
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            ["mimo-v2.6-pro", "mimo-v2.6-flash"]
+        );
+        for model in models {
+            assert_eq!(model.api, rpi_ai::Api::AnthropicMessages);
+            assert_eq!(model.base_url, base);
+            assert!(model.reasoning);
+            assert_eq!(
+                (model.context_window, model.max_tokens),
+                (1_048_576, 131_072)
+            );
+            assert!(model
+                .compat
+                .as_ref()
+                .unwrap()
+                .as_anthropic()
+                .unwrap()
+                .empty_signature());
+        }
     }
     let go = snapshot.provider_manifest("opencode-go").unwrap();
     assert_eq!(go.models.len(), 33);
@@ -265,7 +299,7 @@ async fn exercise_requests(retention: rpi_ai::CacheRetention) {
         }
     });
     let mut requests = vec![];
-    // Antigravity, Google, and Codex have separate streaming fixtures. Copilot pins its OAuth endpoint.
+    // Only Chat Completions providers with a configurable loopback endpoint.
     for provider in providers.into_iter().filter(|provider| {
         !matches!(
             provider.id(),
@@ -274,6 +308,8 @@ async fn exercise_requests(retention: rpi_ai::CacheRetention) {
                 | rpi_provider::google::PROVIDER_ID
                 | "github-copilot"
                 | "workbuddy"
+                | "mimo"
+                | "xiaomi_plan"
         )
     }) {
         let mut model = provider.models()[0].clone();
