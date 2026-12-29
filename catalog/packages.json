@@ -214,14 +214,14 @@
     "descriptionZh": "为会话设定持续目标，在每轮结束后继续推进，直到完成、受阻、等待或达到限制。",
     "descriptionEn": "Keep pursuing a session objective across settled runs until completion, a blocker, a wait or a safety limit.",
     "description": "Keep pursuing a session objective across settled runs until completion, a blocker, a wait or a safety limit.",
-    "version": "0.2.9",
+    "version": "0.2.10",
     "type": "extension",
     "tool": "goal",
     "inspiredBy": "Codex goal mode",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-goal --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-goal-v0.2.9/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-goal-v0.2.10/rpi-extension.json"
   },
   {
     "name": "rpi-loop",
