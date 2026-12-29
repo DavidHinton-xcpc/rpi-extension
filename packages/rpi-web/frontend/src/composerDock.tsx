@@ -108,15 +108,15 @@ export function ExtensionSettingsSections({
         const own = sections.filter((section) => section.extension === name);
         if (!own.length) return null;
         return (
-          <section key={name} className="extension-settings-group">
-            <div className="extension-settings-group-head">
+          <details key={name} className="extension-settings-group">
+            <summary className="extension-settings-group-head">
               <strong>{ext.title || name}</strong>
               {ext.version && <span>v{ext.version}</span>}
-            </div>
+            </summary>
             {own.map((section) => (
               <ExtensionSettingsCard key={section.key} section={section} />
             ))}
-          </section>
+          </details>
         );
       })}
       {sections.length === 0 && (

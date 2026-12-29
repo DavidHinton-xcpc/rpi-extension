@@ -192,6 +192,26 @@ test("an extension registers slots without editing host CSS or .composer-options
   // form inside it (the redundant dock slot 6 button is gone).
   await page.locator(".slim-settings", { hasText: "扩展" }).click();
   await expect(page.locator(".workspace-dialog")).toBeVisible();
+  // Each extension group starts folded; its header keeps the title flush
+  // left and places the sole disclosure chevron on the right.
+  const group = page.locator(".extension-settings-group");
+  await expect(group).not.toHaveAttribute("open", "");
+  const groupSummary = group.locator(".extension-settings-group-head");
+  await expect(groupSummary).toContainText("Demo Slots");
+  await expect(groupSummary).toContainText("v1.2.3");
+  await expect
+    .poll(() =>
+      groupSummary.evaluate((node) => ({
+        before: getComputedStyle(node, "::before").content,
+        after: getComputedStyle(node, "::after").content,
+      })),
+    )
+    .toEqual({ before: "none", after: '"›"' });
+  await expect(
+    page.locator(".extension-settings-card [data-plugin-settings='endpoint']"),
+  ).toBeHidden();
+  await groupSummary.click();
+  await expect(group).toHaveAttribute("open", "");
   await expect(
     page.locator(".extension-settings-card [data-plugin-settings='endpoint']"),
   ).toBeVisible();
@@ -202,6 +222,11 @@ test("an extension registers slots without editing host CSS or .composer-options
   await expect(page.locator(".workspace-dialog")).toHaveCount(0);
   await page.locator(".slim-settings", { hasText: "扩展" }).click();
   await expect(page.locator(".workspace-dialog")).toBeVisible();
+  // Reopening the dialog resets every group to folded.
+  await expect(page.locator(".extension-settings-group")).not.toHaveAttribute(
+    "open",
+    "",
+  );
 });
 
 test("no extension keeps the composer free of a dock and starts at one line", async ({
