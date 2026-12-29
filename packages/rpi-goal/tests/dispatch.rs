@@ -132,6 +132,51 @@ fn a_goal_made_while_a_run_is_in_flight_waits_for_the_settled_boundary() {
         "the settled boundary must continue the goal"
     );
     support::release_sends();
+    let prompt = sends[0]["message"]["content"].as_str().unwrap();
+    assert!(prompt.contains("Started mid-run"));
+    assert_eq!(prompt.matches("Goal-mode rules:").count(), 1);
+}
+
+#[test]
+fn a_goal_can_start_and_complete_from_the_tool_text_before_settling() {
+    let _guard = support::serial();
+    support::install();
+    support::fire(EventTag::AgentStart);
+    let result = support::tool(
+        "goal",
+        json!({
+            "action": "start", "title": "Check <output>",
+            "notes": "Keep A & B", "maxTurns": 12
+        }),
+    )
+    .unwrap();
+    let goal = support::active_goal().unwrap();
+    assert_eq!(goal["iteration"], 0);
+    assert_eq!(goal["automaticTurns"], 0);
+    assert_eq!(result["details"]["goal"]["id"], goal["id"]);
+
+    // The model must be able to complete the goal using only the start result text.
+    let text = result["content"][0]["text"].as_str().unwrap();
+    let kickoff = rpi_goal::prompts::kickoff(&serde_json::from_value(goal.clone()).unwrap());
+    assert!(text.contains(&kickoff), "{text}");
+    assert_eq!(text.matches("Goal-mode rules:").count(), 1);
+    assert!(text.contains("Check &lt;output&gt;"));
+    assert!(text.contains("Keep A &amp; B"));
+    assert!(text.contains("12 turns"));
+    let (_, after_tag) = text.split_once("<goal_id>").unwrap();
+    let (id, _) = after_tag.split_once("</goal_id>").unwrap();
+    let id = id.trim();
+    assert_eq!(id, goal["id"]);
+    support::tool(
+        "goal_complete",
+        json!({"goal_id": id, "summary": "Output checked"}),
+    )
+    .unwrap();
+    support::fire(EventTag::AgentEnd);
+    support::fire_settled();
+    support::settle_pause();
+    assert!(support::active_goal().is_none());
+    assert!(support::calls_named("SendMessage").is_empty());
 }
 
 #[test]

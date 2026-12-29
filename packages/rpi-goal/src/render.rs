@@ -177,12 +177,13 @@ pub fn list_markdown(goals: &Goals) -> String {
     lines.join("\n")
 }
 
+/// Return the kickoff in the tool text so the current run can act on the
+/// goal before the worker has a chance to start a continuation.
 pub fn started_markdown(goal: &Goal) -> String {
     format!(
-        "## 🎯 Goal started\n\n**{}**\n\n{}\n\n{}\n\nGoal mode is now active; automatic continuation is enabled until the goal completes.",
-        goal.title,
-        notes_or_placeholder(goal, "_no notes_"),
-        goal.budget_summary(state::now_ms())
+        "## 🎯 Goal started\n\n{}\n\nGoal mode is now active. Automatic continuation is enabled.\n\n{}",
+        goal.budget_summary(state::now_ms()),
+        crate::prompts::kickoff(goal)
     )
 }
 

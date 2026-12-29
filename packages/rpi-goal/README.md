@@ -89,9 +89,12 @@ instructions.
 | `goal_blocked` | Requires the current `goal_id`, a reason, evidence, and `repeated_turns >= 3`. |
 | `goal_wait` | Requires the current `goal_id` and a reason; keeps the goal quiet. `resume_after_ms` is a safety wake, not a poll interval (values below 10000ms are clamped). |
 
-`goal` never spawns a nested run: a `start` made inside a live turn only arms the
-goal, and the continuation starts from that turn's settled boundary. Subagents must
-not manage the parent's goal, and their turns are not counted against it.
+The `goal` tool returns the full objective, current `goal_id`, and goal-mode
+rules in the `start` result. The model can use that ID immediately, even if it
+finishes the goal in the same run. Starting a goal never spawns a nested run.
+If the goal still needs work when the run settles, the worker sends the next
+work prompt. Subagents must not manage the parent's goal, and their turns are
+not counted against it.
 
 ## States
 
