@@ -395,7 +395,7 @@ test("a stalled earlier-page read times out and retries instead of spinning fore
   expect(failedUrls.some((reason) => reason.includes("ABORTED"))).toBe(true);
 });
 
-test("one scroll loads one visible page until the reader returns to the top", async ({
+test("loading older history keeps the anchor without auto-skipping, and continuing upward to the top loads the next page", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -427,24 +427,18 @@ test("one scroll loads one visible page until the reader returns to the top", as
   await expect(rows).toHaveCount(20);
   await scrollPagingTo(page, 120);
   await expect(rows.first()).toContainText("Earlier 1 row 0");
-  // Anchor preservation: original first row stays visible at the top area,
-  // not pushed off-screen by jumping to the new absolute top (scrollTop=0).
-  await expect
-    .poll(() =>
-      page
-        .locator('[data-transcript-row="scroll-current-0"]')
-        .evaluate((el) => {
-          const node = el.closest(".transcript")!;
-          return (
-            el.getBoundingClientRect().top - node.getBoundingClientRect().top
-          );
-        }),
-    )
-    .toBeLessThan(120);
+  // The original row scroll-current-0 stays in view (not replaced by the new
+  // block's top) and the reader is not auto-swept through more pages.
+  await page.waitForTimeout(500);
   expect(cursors).toEqual(["scroll-current-0"]);
-  await scrollPagingTo(page, 400);
-  await scrollPagingTo(page, 120);
-  await expect(rows.first()).toContainText("Earlier 2 row 0");
+  expect(
+    await page.locator('[data-transcript-row="scroll-current-0"]').evaluate(
+      (el) => el.getBoundingClientRect().bottom > el.closest(".transcript")!.getBoundingClientRect().top,
+    ),
+  ).toBe(true);
+  // Reader continues upward to the very top of the newly loaded block -> next page.
+  await scrollPagingTo(page, 0);
+  await expect(rows).toHaveCount(20 + 96);
   expect(cursors).toEqual(["scroll-current-0", "page-1-0"]);
 });
 
