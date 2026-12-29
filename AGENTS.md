@@ -1,38 +1,98 @@
-# rpi-package project guidance
+# rpi-extension 项目开发约定
 
-This repository contains the shared native runtime and protocol adapters for rpi. Before changing architecture, session loading, transcripts, streaming, or adapter boundaries, read:
+本文件适用于 `rpi-extension` 工作区，涵盖原生扩展、模型提供方、共享运行时、协议适配器和客户端。路径默认相对于仓库根目录。`pi-rust` 是维护原生宿主和插件 SDK 的独立仓库，跨仓库修改前先读目标仓库的 `AGENTS.md`。
 
-- `skills/rpi-architecture-boundaries/SKILL.md`
-- `docs/architecture/extension-core.md`
-- the relevant package README and tests
+## 项目宪章
 
-## Architecture rules
+只检查本次改动涉及的条款。**MUST** 表示必须，**MUST NOT** 表示禁止，**SHOULD** 表示优先遵循，偏离时说明理由。
 
-- Keep the dependency direction `rpi-web -> rpi-httpcore -> rpi-extcore -> native rpi --mode rpc` and `rpi-acp -> rpi-extcore`. The `rpi-http` extension crate only maps the plugin ABI (`rpi --http`) onto `rpi-httpcore`.
-- Put protocol-neutral runtime semantics, native child lifecycle, request correlation, runs, cancellation, event replay, bounded transcript snapshots, history validation, project/workspace services, registry metadata, and timings in `rpi-extcore`.
-- Keep HTTP extraction/serialization, status mapping, cookies/authentication, Host/Origin checks, SSE, and listener lifecycle in `rpi-httpcore`. Keep the plugin flag/lifecycle adaptation in `rpi-http`.
-- Keep ACP JSON-RPC, capabilities, content conversion, stop reasons, tool/diff/plan formatting, ACP transport tasks, and Zed integration in `rpi-acp`.
-- Keep React/Vite resources, UI row projection, Markdown/tool-card rendering, scrolling/virtualization, Web configuration, assets, and Web entrypoints in `rpi-web`.
-- Native transcripts remain owned by the native host; core reads and validates them. Registry/timing files are supplemental metadata, not replacement transcripts.
-- Do not put Axum, ACP, frontend, or plugin ABI types in extcore. Do not move `rowsFromMessages()` or presentation logic into extcore.
-- Preserve `--webserver`, `--web`, `.rpi/web.json`, environment compatibility, explicit assets, `/api/v1`, HTTP/SSE, and ACP v1 behavior unless a change explicitly includes compatibility tests.
+- **SIM-01 · SHOULD** 遵循 KISS、DRY、YAGNI。用最小改动解决当前问题，优先复用现有服务、标准库和工作区依赖，避免无关重构和预设扩展点。
 
-## Local Web frontend workflow
+### 架构与可维护性
 
-- Do day-to-day Web work in the sibling `rpi-extension-dev` git worktree (`/Users/bigfish/work/rpi-projects/rpi-extension-dev`, branch `dev/web-hmr`), not in this `main` checkout: `main` is the production build source and other sessions merge there. Topology, ports, worktree recreation and deploy commands are documented in [docs/web-hot-reload.md](docs/web-hot-reload.md).
-- `https://work-dev.bigfisharc.cn` is the Vite HMR server serving the worktree's `packages/rpi-web/frontend` (`launchd cn.bigfish.rpi-web-dev`, port 18087). `https://work.bigfisharc.cn` is this checkout's bundle in `packages/rpi-web/assets` served by `rpi --webserver` (`launchd cn.bigfish.rpi-web`, port 18088). Both arrive through the remote Caddy reverse proxy and the `cn.bigfish.rpi-tunnel` SSH tunnel.
-- Verify worktree changes through the dev page and HMR, plus `npm run typecheck` and the relevant Playwright specs, then commit and open the pull request from the worktree.
-- Publish a merged frontend change from this checkout with `python3 ~/.rpi/mac-web/deploy-web.py --frontend`; the service re-reads `index.html` per request, so a frontend-only change needs no restart.
-- Frontend HMR never updates the shared Rust backend or the installed extension. Rust changes need `python3 ~/.rpi/mac-web/deploy-web.py` from this checkout after the merge (build, install, idle check, restart, verify).
-- Keep the production service and installed binaries unchanged unless a deploy is explicitly requested.
+- **ARC-01 · SHOULD** 评估方案的长期维护成本和可扩展性，说明后续扩展会影响哪些包、公共接口和调用方。
+- **ARC-02 · MUST** 保持模块高内聚、低耦合，明确接口和职责边界。将核心业务逻辑与界面、存储和网络实现分离，保持下文约定的 crate 依赖方向。
 
-## Review and change discipline
+#### SOLID
 
-- Inspect actual source, call sites, diffs, and tests; commit titles are not evidence.
-- For shared behavior, define a neutral core API first, then add thin adapter mappings.
-- Keep message/history reads bounded and resumable, and preserve the event sequence boundary so snapshot plus live replay cannot lose events.
-- The resource creator owns cancellation, timeout, shutdown, and cleanup.
-- Do not claim a runtime upgrade or performance fix until the running binary/extension source has been identified and the service has been restarted and measured.
-- Architecture-only requests must not modify runtime implementation code. Documentation and tests are allowed when explicitly requested.
+项目开发 **MUST** 遵循以下五项原则。
 
-Run relevant checks after implementation, including package tests, frontend `npm run typecheck`, and native smoke/integration checks for snapshot, SSE, startup, authentication, ACP streaming, or lifecycle changes.
+- **SRP-01** 单一职责。分别维护运行时语义、协议映射、插件入口和界面展示。
+- **OCP-01** 开闭原则。优先通过已有 SDK 注册接口和扩展点增加能力，保持现有调用契约稳定。
+- **LSP-01** 里氏替换。同一接口的实现遵守一致的前置条件、结果保证、错误和取消语义。
+- **ISP-01** 接口隔离。按调用方需要提供最小接口，避免让无界面服务依赖前端或插件生命周期。
+- **DIP-01** 依赖反转。共享行为先定义协议无关的 Rust 接口，再由各适配器映射到具体协议。
+
+### 安全设计
+
+- **SEC-01 · MUST** 从设计阶段落实默认安全和最小权限。新增文件、进程、网络、设备或凭证访问能力时，明确用途、授权范围和安全边界。敏感操作前验证调用方身份及操作权限。
+- **SEC-02 · MUST** 在信任边界校验所有外部输入，包括项目配置、模型输出、工具参数、插件和 RPC 消息、外部服务响应。按用途检查格式、取值范围和业务约束，拒绝非法输入。
+- **SEC-03 · MUST NOT** 禁止引入与需求无关的高风险系统能力，禁止关闭或绕过项目信任、权限检查或用户确认。新增能力不得自动扩大旧授权。
+- **SEC-04 · MUST** 安全机制失效或无法确认授权时，拒绝受保护操作。例如，权限请求超时或确认通道关闭时不得继续执行。
+
+### 数据与隐私保护
+
+- **DAT-01 · MUST** 仅处理完成任务所需的最少数据。收集或传输含隐私信息的会话内容、工作区文件或工具结果前，取得用户授权并遵守授权用途和范围。
+- **DAT-02 · MUST NOT** 禁止硬编码真实密码、密钥或访问凭证，禁止在日志、错误、工具输出或测试样本中泄露敏感数据。
+- **DAT-03 · MUST** 使用成熟机制保护存储和传输中的敏感数据，例如系统凭证库、受限文件权限和加密传输。
+- **DAT-04 · MUST** 删除、覆盖或迁移数据前核对影响的项目、会话和文件，按风险采用确认、备份、原子写入或回滚等措施，操作后验证结果。
+
+### 依赖与供应链安全
+
+- **DEP-01 · MUST** 新增依赖前核实来源和维护状态，评估必要性、安全性、许可证兼容性及工具链版本要求。Rust 依赖核对最低 Rust 版本、`Cargo.toml` 和 `Cargo.lock`，Web 前端依赖核对 `package.json` 和 `package-lock.json`。
+- **DEP-02 · SHOULD** 优先选用来源可信、长期稳定维护的依赖。
+- **DEP-03 · MUST NOT** 禁止引入来源不明的脚本或二进制文件，包括构建、安装和发布流程下载的产物。
+
+### 测试与质量
+
+- **QA-01 · MUST** 核心业务逻辑必须可测试。新行为补充离线测试，覆盖成功、失败和关键边界情况。默认测试不依赖真实模型、外部网络或个人配置。
+- **QA-02 · MUST** 每项功能都要通过实际使用路径验证，确认结果符合预期后才能标记完成。按改动范围验证宿主加载和调用扩展、协议客户端交互或前端操作。
+- **QA-03 · MUST NOT** 禁止通过跳过测试、放宽断言或降低验收标准掩盖实现缺陷。仍有严重安全问题时不得通过验收。
+- **QA-04 · MUST** 敏感功能补充权限和安全测试，覆盖授权允许、越权拒绝以及安全机制失效时的行为。
+
+### 宪章检查
+
+- **GOV-01 · MUST** 行为或公共接口变化时同步更新相关文档，沿用所在文档的语言。新增或修改公共 API 时补充或更新文档注释。用户可见行为变化时同步相关的英文 `README.md` 和简体中文 `README.zh-CN.md`。
+- **GOV-02 · MUST** 在方案或任务记录中注明适用条款编号和落实方式，拆分任务时沿用编号，验收时记录验证方法、结果与未覆盖范围。违反强制条款时不得通过验收。可沿用 PR 描述，无需另建表格。
+- 审查时核对源码、调用方、实际差异和测试，不能仅凭提交标题判断。仅要求架构评审时不改运行时代码，按明确要求补充文档或测试。
+
+## 宿主、扩展与客户端
+
+- `pi-rust` 宿主管理执行、权限、原生 RPC 和会话记录。扩展按目标包实际依赖的 `rpi-plugin-sdk` 和宿主能力开发。缺少通用能力时在宿主侧扩展 RPC 或 SDK，验证新旧宿主的兼容路径。
+- [rpi-tui](packages/rpi-tui/README.md) 负责独立终端前端的输入、编辑、补全、主题、布局和渲染。区分本包与 `pi-rust` 的同名组件库及内置 TUI。验收时分别启动独立 `rpi-tui` 和安装扩展后的 `rpi`，确认后者没有回退到内置界面。
+- [rpi-provider](packages/rpi-provider/README.md) 负责具体供应商的协议适配、模型目录和登录流程。宿主保留通用协议、认证、注册与调用能力。变更时检查提供方 ID、模型配置和既有凭证的兼容性。
+- 工具描述和参数 schema 是公开契约。按[工具指引](docs/tool-guidance.md)说明适用场景、副作用、必填条件、默认值、单位和限制。保留宿主注入的 `__rpi` 上下文，不把它暴露为模型参数。测试使用实际注册的元数据。
+
+## 共享运行时与协议边界
+
+修改架构、会话加载、历史记录、流式事件或适配器职责前，先读[架构技能](skills/rpi-architecture-boundaries/SKILL.md)、[共享后端设计](docs/architecture/extension-core.md)及相关包的 README 和测试。
+
+保持 `rpi-web → rpi-httpcore → rpi-extcore → 原生 rpi --mode rpc`、`rpi-http → rpi-httpcore` 和 `rpi-acp → rpi-extcore` 的依赖方向。
+
+| 包 | 职责 |
+| --- | --- |
+| `rpi-extcore` | 原生子进程、RPC 请求关联、运行与取消、完成判定、事件回放、有界快照、历史校验、项目与工作区服务、注册表元数据和计时。禁止引入 Axum、ACP、前端或插件 ABI 类型。 |
+| `rpi-httpcore` | HTTP 请求提取、序列化、状态码映射、Cookie 认证、Host/Origin 检查、SSE 和监听器生命周期。 |
+| `rpi-http` | 仅将 `rpi --http` 参数和插件生命周期映射到 `rpi-httpcore`。 |
+| `rpi-acp` | ACP JSON-RPC、能力协商、内容转换、`stopReason`、工具/差异/计划格式、传输任务和 Zed 集成。 |
+| `rpi-web` | Web 配置、入口和静态资源。React/Vite 前端负责 `rowsFromMessages()`、Markdown、工具卡片、滚动和虚拟化。 |
+| `rpi-mcp-core`、`rpi-mcp-adapter`、`rpi-mcp-server` | 分别负责 MCP 客户端连接与资源、宿主工具注册与结果转换、服务端协议和传输。服务端复用 `rpi-extcore` 的原生会话与运行管理。 |
+
+- 原生宿主拥有会话记录，核心负责读取和校验。注册表和计时文件仅补充元数据。每个注册表只允许一个写入方，共享文件不会让独立进程共享活动会话。
+- 消息和历史读取必须有上限并支持分页续读。快照保留事件序号边界，衔接回放与实时订阅。发现事件被淘汰或快照不一致时，要求重试或重新同步，禁止静默丢事件。
+- 创建子进程、订阅、监听器或任务的组件负责超时、取消、关闭和清理。使用标准输入输出传输协议时，标准输出只写协议帧，诊断信息写入标准错误。
+- 保持 `--webserver`、`--web`、`--http`、`--acp`、独立入口、`.rpi/web.json`、环境变量、显式资源路径、`/api/v1`、HTTP/SSE 和 ACP v1 兼容。明确变更契约时补充兼容性测试。
+
+## 验证与交付
+
+从仓库根目录按改动范围选择检查。下列 `task` 命令需要安装 Task，并能通过 `python` 调用 Python 3。公共接口变更还要用实际调用方验证，报告已验证的平台、未覆盖路径和仍在运行的 CI。
+
+| 改动范围 | 检查方式 |
+| --- | --- |
+| 单包或工作区 | `cargo test --locked -p <包名>` 或 `cargo test --workspace --locked`。涉及 `rpi-provider` 集成测试时先运行 `cargo build --locked -p rpi-provider`，测试会加载实际动态库。 |
+| 共享运行时或协议 | 运行核心和受影响适配器的测试。快照、SSE、启动、认证、ACP 流式响应或生命周期变更还需原生宿主集成或冒烟验证。ACP 可用 `task test-acp`，Web 扩展可用 `task web:extension:test RPI_HOST=/path/to/rpi`。 |
+| Web 前端 | 在 `packages/rpi-web/frontend` 运行 `npm run typecheck` 和相关 Playwright 用例（`npm run e2e -- <spec>`），验证受影响的交互。 |
+| 发布脚本与目录 | `python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v`。变更发布流程前阅读[发布指南](docs/github-releases.md)。 |
+
+- 按[贡献指南](CONTRIBUTING.md)通过 PR 合入受保护的 `main`，使用 squash 合并。外部贡献者须在提交 PR 前已有对应的 issue，并在 PR 描述中关联它。具备 `admin`、`maintain` 或 `write` 权限的维护者豁免。
+- 发布标签不可变。发布已上架包的新版本时，提升对应的 Cargo 版本，运行 `python3 .github/scripts/sync-release-catalog.py` 并核对 [catalog/packages.json](catalog/packages.json) 的差异。
