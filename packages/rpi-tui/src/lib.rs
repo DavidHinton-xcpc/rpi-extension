@@ -1,5 +1,11 @@
 //! A terminal frontend over the existing native RPC session service.
 
+// Route extension-local Rust allocations through mimalloc.
+#[cfg(unix)]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+
 mod app;
 mod appearance;
 mod attachment;
@@ -310,8 +316,15 @@ fn fullscreen(value: &str) -> Result<bool, String> {
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    // Terminal input and rendering already run on dedicated threads
+    // (`rpi-tui-input`, `rpi-tui-render`); one async IO worker suffices for RPC
+    // framing and timers, avoiding extra thread stacks and context switches in
+    // multi-window deployments. Keep a small blocking-thread cap so short-lived
+    // workers exit promptly after startup bursts.
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(1)
+        .thread_stack_size(1024 * 1024)
+        .max_blocking_threads(16)
         .enable_all()
         .build()
         .map_err(|error| error.to_string())

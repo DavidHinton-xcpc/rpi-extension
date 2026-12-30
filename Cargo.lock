@@ -1876,6 +1876,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1984,6 +1993,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
+]
 
 [[package]]
 name = "mime"
@@ -3105,7 +3123,6 @@ dependencies = [
 [[package]]
 name = "rpi-durable"
 version = "1.5.0"
-source = "git+https://github.com/bigfish1913/pi-rust.git?rev=4056dc12219d1c6f1d818556395ab407725b3ca8#4056dc12219d1c6f1d818556395ab407725b3ca8"
 dependencies = [
  "fs2",
  "serde",
@@ -3612,6 +3629,7 @@ dependencies = [
  "fs2",
  "image",
  "libc",
+ "mimalloc",
  "png",
  "rpi-durable",
  "rpi-extcore",
@@ -3628,7 +3646,6 @@ dependencies = [
 [[package]]
 name = "rpi-tui"
 version = "1.5.0"
-source = "git+https://github.com/bigfish1913/pi-rust.git?rev=4056dc12219d1c6f1d818556395ab407725b3ca8#4056dc12219d1c6f1d818556395ab407725b3ca8"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
@@ -3683,6 +3700,7 @@ name = "rpi-web"
 version = "0.2.20-preview"
 dependencies = [
  "axum",
+ "mimalloc",
  "rpi-httpcore",
  "rpi-plugin-sdk",
  "serde",

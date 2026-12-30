@@ -37,10 +37,23 @@ pub(crate) async fn connect(path: &Path) -> Result<UnixStream, String> {
     Ok(stream)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) async fn open(
     path: &Path,
     options: &SessionOptions,
     fork_cut: Option<&str>,
+    resource_file: Option<&resources::StartupFile>,
+) -> Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Value), String> {
+    open_params(path, options, fork_cut, fork_cut.map(|_| true), false, false, resource_file).await
+}
+
+pub(super) async fn open_params(
+    path: &Path,
+    options: &SessionOptions,
+    fork_cut: Option<&str>,
+    fork_at: Option<bool>,
+    local_user_shell: bool,
+    no_session: bool,
     resource_file: Option<&resources::StartupFile>,
 ) -> Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Value), String> {
     let stream = connect(path).await?;
@@ -52,7 +65,7 @@ pub(super) async fn open(
             .map(|file| &file.path)
     };
     let forking = options.saved_session.is_none() && options.fork_source.is_some();
-    let mut request = serde_json::to_vec(&json!({
+    let mut envelope = json!({
         "version": 1,
         "workspace": options.project,
         "rpc": {
@@ -63,11 +76,11 @@ pub(super) async fn open(
             "session_dir": options.session_dir,
             "fork": options.fork_source.as_ref().filter(|_| forking),
             "fork_entry": fork_cut.filter(|_| forking),
-            "fork_at": fork_cut.filter(|_| forking).map(|_| true),
+            "fork_at": fork_at.filter(|_| forking),
             "resource_config": resource_path("--resource-config"),
             "resource_transition": resource_path("--resource-transition"),
             "trust_override": null,
-            "no_session": false,
+            "no_session": no_session,
             // The stdio child inherits the native CLI default, which enables
             // native durable execution. A socket open must request the same
             // mode explicitly: the daemon's `Request` field is a plain bool
@@ -77,9 +90,13 @@ pub(super) async fn open(
             "snapshots": false,
             "permission_gate": options.permission_gate && !options.bypass,
             "bypass": options.bypass,
+            "local_user_shell": local_user_shell,
         }
-    }))
-    .map_err(|error| error.to_string())?;
+    });
+    if !local_user_shell {
+        envelope["rpc"].as_object_mut().map(|m| m.remove("local_user_shell"));
+    }
+    let mut request = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
     request.push(b'\n');
     tokio::time::timeout(Duration::from_secs(5), write.write_all(&request))
         .await
@@ -110,7 +127,7 @@ pub(super) async fn open(
             .is_none()
         || !matches!(opened["host_pid"].as_u64(), Some(pid) if pid > 0 && pid <= u64::from(u32::MAX))
         || session_id.is_none()
-        || (!forking && session_id != uuid::Uuid::parse_str(&options.session_id).ok())
+        || (!forking && !no_session && session_id != uuid::Uuid::parse_str(&options.session_id).ok())
     {
         return Err("local Host opening reply did not identify the requested session".into());
     }

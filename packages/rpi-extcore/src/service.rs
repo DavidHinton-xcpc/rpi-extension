@@ -326,6 +326,30 @@ async fn persist_registry<T: Send + 'static>(
         .map_err(|error| format!("registry writer failed: {error}"))?
 }
 
+
+async fn spawn_stdio_session(
+    state: &Service,
+    options: crate::host::SessionOptions,
+    startup: crate::host::NativeStartupOptions,
+    fork_cut: Option<(&str, ForkPosition)>,
+    reopening: bool,
+) -> Result<Arc<HostSession>, String> {
+    if state.native_launch.is_none()
+        && startup == Default::default()
+        && fork_cut.is_none()
+    {
+        if reopening {
+            return HostSession::reopen_options(options).await;
+        }
+        return HostSession::spawn_options(options).await;
+    }
+    let launch = match &state.native_launch {
+        Some(extra) => extra.lock().await.for_child(options.fork_source.is_some()),
+        None => NativeLaunch::default(),
+    };
+    HostSession::spawn_positioned(options, &startup, &launch, fork_cut, reopening).await
+}
+
 impl Service {
     pub fn new(
         config: BackendConfig,
@@ -545,30 +569,50 @@ impl Service {
         let session = if let Some(socket) = &self.local_host_socket {
             #[cfg(unix)]
             {
-                if matches!(fork_cut, Some((_, ForkPosition::Before))) {
-                    return Err("The shared Host cannot fork before an entry".into());
-                }
-                HostSession::connect_local_socket(options, fork_cut.map(|(entry, _)| entry), socket)
-                    .await?
+                let fork_at = match fork_cut.map(|(_, position)| position) {
+                    Some(ForkPosition::At) => Some(true),
+                    Some(ForkPosition::Before) => Some(false),
+                    None => None,
+                };
+                HostSession::connect_local_socket_params(
+                    options,
+                    fork_cut.map(|(entry, _)| entry),
+                    fork_at,
+                    startup.local_user_shell,
+                    startup.no_session,
+                    socket,
+                )
+                .await?
             }
             #[cfg(not(unix))]
             {
                 let _ = socket;
                 return Err("local Host socket requires Unix-domain sockets".into());
             }
-        } else if self.native_launch.is_some()
-            || startup != Default::default()
-            || fork_cut.is_some()
-        {
-            let launch = match &self.native_launch {
-                Some(extra) => extra.lock().await.for_child(options.fork_source.is_some()),
-                None => NativeLaunch::default(),
+        } else if cfg!(unix) {
+            let pool_launch = match &self.native_launch {
+                None => Some(crate::host::NativeLaunch::default()),
+                Some(extra) => extra.try_lock().ok().map(|g| g.clone()),
             };
-            HostSession::spawn_positioned(options, &startup, &launch, fork_cut, reopening).await?
-        } else if reopening {
-            HostSession::reopen_options(options).await?
+            let mut pooled = None;
+            if let Some(launch) = pool_launch {
+                if let Some(result) = crate::host::shared_pool::try_open(
+                    &options,
+                    fork_cut,
+                    &startup,
+                    &launch,
+                )
+                .await
+                {
+                    pooled = Some(result?);
+                }
+            }
+            match pooled {
+                Some(session) => session,
+                None => spawn_stdio_session(self, options, startup, fork_cut, reopening).await?,
+            }
         } else {
-            HostSession::spawn_options(options).await?
+            spawn_stdio_session(self, options, startup, fork_cut, reopening).await?
         };
         if let Some(tools) = client_tools {
             if let Err(error) = session.configure_client_tools(tools, project).await {
@@ -838,14 +882,26 @@ impl Service {
     /// deliberately separate from `live_session`: internal probes and the
     /// reaper must not keep a session alive just by inspecting it.
     pub async fn touch_session(&self, id: &str) {
-        // Check ownership after waiting for the activity lock. Retirement
-        // removes the host before removing its timestamp.
+        // Hot path: HTTP polling touches the same session on every request.
+        // Skip the exclusive write lock when a recent (<2s) timestamp already
+        // exists, while still confirming the session is live so retirement
+        // ordering is preserved.
+        let recent = {
+            let activity = self.session_activity.read().await;
+            activity
+                .get(id)
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(2))
+        };
+        if recent && self.sessions.read().await.contains_key(id) {
+            return;
+        }
         let mut activity = self.session_activity.write().await;
         let sessions = self.sessions.read().await;
         if sessions.contains_key(id) {
             activity.insert(id.to_owned(), Instant::now());
         }
     }
+
 
     /// Start an optional service-owned reaper for idle native hosts. Closing a
     /// host preserves its registry entry and native transcript; the next Web
@@ -1917,11 +1973,18 @@ async fn open_session_owned(
                 // The lost transport can't attest to writer retirement. Open
                 // the existing file through native's exclusive writer lease;
                 // leave the old host registered until replacement succeeds.
-                let Some(root) = state.config.session_dir.clone() else {
-                    return (
-                        ReplyKind::HostUnavailable,
-                        json!({"error":"local Host session directory unavailable"}),
-                    );
+                let root = match state.config.session_dir.clone() {
+                    Some(root) => root,
+                    None => {
+                        let project_root = session_project(state, &id)
+                            .await
+                            .map(|p| p.root)
+                            .unwrap_or_else(|_| state.config.project.clone());
+                        match crate::run_timing::session_root(&project_root, None) {
+                            Ok(root) => root,
+                            Err(reply) => return reply,
+                        }
+                    }
                 };
                 let saved_id = id.clone();
                 match tokio::task::spawn_blocking(move || {

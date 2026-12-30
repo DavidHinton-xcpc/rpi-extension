@@ -3,6 +3,8 @@ mod admission;
 mod child;
 #[cfg(unix)]
 pub(crate) mod local_socket;
+#[cfg(unix)]
+pub(crate) mod shared_pool;
 mod replay;
 mod resources;
 mod startup;
@@ -1287,15 +1289,37 @@ impl HostSession {
     }
 
     #[cfg(unix)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn connect_local_socket(
         options: SessionOptions,
         fork_cut: Option<&str>,
         path: &std::path::Path,
     ) -> Result<Arc<Self>, String> {
+        Self::connect_local_socket_params(options, fork_cut, fork_cut.map(|_| true), false, false, path)
+            .await
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn connect_local_socket_params(
+        options: SessionOptions,
+        fork_cut: Option<&str>,
+        fork_at: Option<bool>,
+        local_user_shell: bool,
+        no_session: bool,
+        path: &std::path::Path,
+    ) -> Result<Arc<Self>, String> {
         let guard = startup::LaunchGuard::acquire(&options)?;
         let resource_file = resources::StartupFile::prepare(&options).await?;
-        let (reader, writer, ready) =
-            local_socket::open(path, &options, fork_cut, resource_file.as_ref()).await?;
+        let (reader, writer, ready) = local_socket::open_params(
+            path,
+            &options,
+            fork_cut,
+            fork_at,
+            local_user_shell,
+            no_session,
+            resource_file.as_ref(),
+        )
+        .await?;
         Self::start_rpc(options, ready, reader, writer, None, Some(guard)).await
     }
 

@@ -74,7 +74,7 @@ impl Default for AppConfig {
             session_dir: None,
             registry: default_registry_path(),
             session_timeout_seconds: None,
-            admission_limit: 64,
+            admission_limit: 256,
             auto_name: false,
         }
     }
