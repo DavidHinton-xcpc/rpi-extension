@@ -21391,7 +21391,7 @@ test("settings hide a footer readout without touching the values or the details 
   await expect
     .poll(() =>
       page.evaluate(() =>
-        JSON.parse(localStorage.getItem("rpi-web-footer-metrics") ?? "null"),
+        JSON.parse(localStorage.getItem("rpi-web-footer-metrics:v2:%2F") ?? "null"),
       ),
     )
     .toEqual(["context", "work"]);
@@ -21414,8 +21414,8 @@ test("footer readout settings are switches only, with TTFT and tokens/s opt-in",
   // reset is just toggling the three defaults back on. The timing readouts
   // are not in the default row because they read "—" until a model streams.
   await page.addInitScript(() => {
-    if (localStorage.getItem("rpi-web-footer-metrics") === null) {
-      localStorage.setItem("rpi-web-footer-metrics", "[]");
+    if (localStorage.getItem("rpi-web-footer-metrics:v2:%2F") === null) {
+      localStorage.setItem("rpi-web-footer-metrics:v2:%2F", "[]");
     }
   });
   await mockHost(page);
@@ -21468,7 +21468,7 @@ test("footer readout settings are switches only, with TTFT and tokens/s opt-in",
   await expect
     .poll(() =>
       page.evaluate(() =>
-        JSON.parse(localStorage.getItem("rpi-web-footer-metrics") ?? "null"),
+        JSON.parse(localStorage.getItem("rpi-web-footer-metrics:v2:%2F") ?? "null"),
       ),
     )
     .toEqual(["ttft", "tbt"]);
@@ -21479,7 +21479,7 @@ test("footer readout settings are switches only, with TTFT and tokens/s opt-in",
   await settings.locator("#settings-footer-work").check();
   await expect
     .poll(() =>
-      page.evaluate(() => localStorage.getItem("rpi-web-footer-metrics")),
+      page.evaluate(() => localStorage.getItem("rpi-web-footer-metrics:v2:%2F")),
     )
     .toBe('["work","ttft","tbt"]');
   await page.keyboard.press("Escape");
@@ -21497,7 +21497,7 @@ test("footer TTFT and tokens/s measure the live stream from agent_start to the l
   // rate is usage output / (message_end − message_start). The frames below
   // are spaced in real time so the arithmetic is observable end to end.
   await page.addInitScript(() => {
-    localStorage.setItem("rpi-web-footer-metrics", '["ttft","tbt"]');
+    localStorage.setItem("rpi-web-footer-metrics:v2:%2F", '["ttft","tbt"]');
     localStorage.setItem("rpi-web-language", "en");
     class TimedEventSource extends EventSource {
       constructor(url: string | URL, init?: EventSourceInit) {
@@ -21709,6 +21709,123 @@ test("settings describe the default service with smart names off", async ({
   await expect(
     settings.getByText(/The model names a chat after its first prompt/),
   ).toHaveCount(0);
+});
+
+test("footer readout choice survives a legacy node writing the shared key", async ({
+  page,
+}) => {
+  // Two nodes share one browser origin: the root node at `/` and a
+  // reverse-proxied node at `/local/`. Older builds (0.2.13) share the
+  // `rpi-web-footer-metrics` key and normalize away TTFT and tokens/s on
+  // mount. Open the root node, opt into both timing readouts, let the older
+  // node clobber the shared key, then return: the selection must still be
+  // there.
+  await mockHost(page);
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog");
+  await settings.locator(".footer-metric-summary").click();
+  await settings.locator("#settings-footer-ttft").check();
+  await settings.locator("#settings-footer-tbt").check();
+  await page.keyboard.press("Escape");
+  const metrics = page.locator(".slim-metrics .composer-metric");
+  await expect(metrics).toHaveCount(5);
+  await expect(metrics.nth(3)).toHaveAttribute(
+    "aria-label",
+    "Time to first token (TTFT): —",
+  );
+  await expect(metrics.nth(4)).toHaveAttribute(
+    "aria-label",
+    "Generation speed (tokens/s): —",
+  );
+  // Simulate the older node mounting on the legacy key: it drops the timing
+  // readouts it does not know and writes its normalized row back.
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "rpi-web-footer-metrics",
+      '["cache","context","work"]',
+    );
+  });
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await expect(metrics).toHaveCount(5);
+  await expect(metrics.nth(3)).toHaveAttribute(
+    "aria-label",
+    "Time to first token (TTFT): —",
+  );
+  await expect(metrics.nth(4)).toHaveAttribute(
+    "aria-label",
+    "Generation speed (tokens/s): —",
+  );
+  // The timing choice lives under the root node's scoped key, not the shared
+  // legacy key an older node still uses.
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        JSON.parse(
+          localStorage.getItem("rpi-web-footer-metrics:v2:%2F") ?? "null",
+        ),
+      ),
+    )
+    .toEqual(["cache", "context", "work", "ttft", "tbt"]);
+});
+
+test("a subpath node starts from the legacy preference and then keeps its own record", async ({
+  page,
+}) => {
+  // Existing users had one shared record before per-mount keys. The first
+  // visit to a subpath node copies that selection, and later root-node writes
+  // must not change the subpath node's own choice.
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-language", "en");
+    localStorage.setItem(
+      "rpi-web-footer-metrics",
+      '["cache","ttft","tbt"]',
+    );
+  });
+  await mockHost(page);
+  await page.goto("/local/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  const metrics = page.locator(".slim-metrics .composer-metric");
+  await expect(metrics).toHaveCount(3);
+  await expect(metrics.nth(1)).toHaveAttribute(
+    "aria-label",
+    "Time to first token (TTFT): —",
+  );
+  // The subpath node stored its own copy under the /local mount key.
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        JSON.parse(
+          localStorage.getItem("rpi-web-footer-metrics:v2:%2Flocal") ??
+            "null",
+        ),
+      ),
+    )
+    .toEqual(["cache", "ttft", "tbt"]);
+  // A root-node preference change is isolated from the /local node.
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "rpi-web-footer-metrics:v2:%2F",
+      '["context","work"]',
+    ),
+  );
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await expect(metrics).toHaveCount(3);
+  await expect(metrics.nth(1)).toHaveAttribute(
+    "aria-label",
+    "Time to first token (TTFT): —",
+  );
 });
 
 test("native tool presentation retains the tool name, failure and original output", async ({ page }) => {

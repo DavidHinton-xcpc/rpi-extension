@@ -202,7 +202,7 @@ test("mobile output uses the TUI branch total and rounding", async ({
   await page.addInitScript(() => {
     localStorage.setItem("rpi-web-language", "zh");
     localStorage.setItem(
-      "rpi-web-footer-metrics",
+      "rpi-web-footer-metrics:v2:%2F",
       JSON.stringify(["input", "output", "cached", "cache", "context"]),
     );
   });
@@ -245,7 +245,7 @@ for (const [name, stats, expected] of [
     await page.addInitScript(() => {
       localStorage.setItem("rpi-web-language", "en");
       localStorage.setItem(
-        "rpi-web-footer-metrics",
+        "rpi-web-footer-metrics:v2:%2F",
         JSON.stringify(["output"]),
       );
     });

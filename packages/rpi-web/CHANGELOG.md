@@ -2,6 +2,7 @@
 
 ## 0.2.20-preview
 
+- Footer readout preferences are stored per mount path so nodes sharing one origin (for example `/` and a reverse-proxied `/local/`) no longer overwrite each other; an older node cannot drop newer TTFT and tokens/s choices, and legacy shared preferences migrate once.
 - Composer dock renders inside the composer card border; hover paint is gated on fine pointers so touch WebViews keep no residue.
 - Footer readout options show their matching grayscale icon in Settings.
 - History strips stay collapsed instead of flickering; history paging preserves the reading anchor, expands collapsed timeline targets in place and keeps anchored messages in historical windows. Reproduced and verified against #672.

@@ -4,6 +4,8 @@ import {
   FOOTER_METRICS,
   FOOTER_METRIC_LABELS,
   FOOTER_METRICS_STORAGE_KEY,
+  LEGACY_FOOTER_METRICS_STORAGE_KEY,
+  footerMetricsStorageKey,
   normalizeFooterMetrics,
 } from "../src/footerMetrics";
 
@@ -40,7 +42,27 @@ test("a stored record cannot add an unknown readout or lose the canonical order"
 
 test("the storage key is the one the composer reads", () => {
   // The UI test asserts the persisted record by key; keep them one constant.
-  expect(FOOTER_METRICS_STORAGE_KEY).toBe("rpi-web-footer-metrics");
+  expect(FOOTER_METRICS_STORAGE_KEY).toBe("rpi-web-footer-metrics:v2:%2F");
+});
+
+test("each mount path gets its own record, never the legacy shared key", () => {
+  // New builds always write a path-scoped key. The legacy shared key is only
+  // read once for migration, so an older node still running on the same origin
+  // cannot clobber the new preference.
+  expect(FOOTER_METRICS_STORAGE_KEY).not.toBe(
+    LEGACY_FOOTER_METRICS_STORAGE_KEY,
+  );
+  expect(footerMetricsStorageKey("/")).toBe(FOOTER_METRICS_STORAGE_KEY);
+  expect(footerMetricsStorageKey("")).toBe(FOOTER_METRICS_STORAGE_KEY);
+  const local = footerMetricsStorageKey("/local/");
+  expect(local).not.toBe(FOOTER_METRICS_STORAGE_KEY);
+  expect(local).not.toBe(LEGACY_FOOTER_METRICS_STORAGE_KEY);
+  expect(local).toBe(footerMetricsStorageKey("/local"));
+  expect(local).not.toBe(footerMetricsStorageKey("/local2/"));
+  // The mount path, not only the last segment, is part of the identity.
+  expect(footerMetricsStorageKey("/team/a/")).not.toBe(
+    footerMetricsStorageKey("/team/b/"),
+  );
 });
 
 test("TTFT and tokens/s are known readouts that stay out of the default row", () => {

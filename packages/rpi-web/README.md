@@ -580,8 +580,12 @@ appear under the composer. Each option shows the same grayscale Lucide icon as
 the corresponding footer readout ahead of its name. Cache hit, context and
 session work are visible by default. Input, output, total and cached tokens,
 tool calls and agent runs are optional. Tool calls count the messages currently
-loaded in the chat. The browser remembers the selection and keeps the
-**details / 明细** button available.
+loaded in the chat. The browser remembers the selection per mount path and keeps the
+**details / 明细** button available. Each node behind a shared origin (for
+example a root workspace and a reverse-proxied subpath) keeps its own record,
+so an older node cannot drop newer readouts such as TTFT and tokens/s when it
+writes back its smaller list. Existing preferences stored under the legacy
+shared key are migrated once on first read.
 
 Session work sums every recorded native run in the session, including rounds
 that scrolled out of the loaded transcript window, and adds the current run's
