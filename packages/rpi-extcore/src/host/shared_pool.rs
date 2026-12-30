@@ -229,6 +229,13 @@ fn eligible(
     if !looks_like_native_rpi(&options.executable) {
         return false;
     }
+    // Fork candidates manage their own destination identity and lifecycle;
+    // keep their launch on the ordinary stdio child so cut validation,
+    // readback and cleanup stay exactly as before.
+    if options.fork_source.is_some() {
+        debug_log(|| "fork candidate opted out to preserve lifecycle semantics".to_owned());
+        return false;
+    }
     if std::env::var_os("RPI_SHARED_HOST").as_deref() == Some(std::ffi::OsStr::new("0"))
         || std::env::var_os("RPI_DISABLE_SHARED_HOST").is_some()
     {
@@ -368,24 +375,36 @@ async fn daemon_socket(area: &str, executable: &Path, workspace: &Path) -> Optio
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        cmd.spawn().map(|mut child| {
-            // Reap daemon or losing contender so it never becomes a zombie.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        })
+        cmd.spawn()
     })
     .await;
-    if spawned.ok()?.is_err() {
-        return None;
-    }
+    let mut child = match spawned {
+        Ok(Ok(child)) => child,
+        _ => return None,
+    };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
     loop {
         if let Ok(stream) = UnixStream::connect(&socket).await {
             drop(stream);
+            // The daemon keeps running after the connect probe; reap it in the
+            // background so a losing contender never becomes a zombie.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
             return Some(socket);
         }
+        // A binary that is not the native rpi host (test mocks, wrappers) exits
+        // without binding a socket. Fall back immediately instead of stalling
+        // the session on the full probe deadline.
+        if child.try_wait().ok().flatten().is_some() {
+            debug_log(|| "daemon process exited before binding its socket".to_owned());
+            record_failure_for(&area, 5);
+            return None;
+        }
         if tokio::time::Instant::now() >= deadline {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
             return None;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
