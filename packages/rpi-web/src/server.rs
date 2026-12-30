@@ -118,7 +118,7 @@ pub(crate) async fn run_until(
         session_dir: config.session_dir.clone(),
         registry: config.registry.clone(),
         session_timeout_seconds: config.session_timeout_seconds,
-        admission_limit: 64,
+        admission_limit: 256,
         auto_name: config.auto_name,
     };
     let on_listen = move |info: rpi_httpcore::Listening| {

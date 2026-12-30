@@ -39,6 +39,8 @@ serde_json = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-util", "net", "fs", "signal"] }
 tower-http = { version = "0.6.11", features = ["fs"] }
 uuid = { version = "1", features = ["v4"] }
+[target.'cfg(all(unix, not(target_env = "musl")))'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false, features = ["no_thp"] }
 
 [lints]
 workspace = true

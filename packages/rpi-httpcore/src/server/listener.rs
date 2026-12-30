@@ -47,6 +47,9 @@ pub(super) async fn serve_http(
 }
 
 async fn serve_connection(io: TcpStream, router: Router, mut shutdown: watch::Receiver<bool>) {
+    // Disable Nagle's algorithm: interactive SSE deltas and small JSON RPC
+    // replies must not stall 40 ms waiting for more outbound data.
+    let _ = io.set_nodelay(true);
     let request_started = AtomicBool::new(false);
     let service = service_fn(|request: Request<_>| {
         request_started.store(true, Ordering::Relaxed);

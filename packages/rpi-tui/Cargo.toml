@@ -55,7 +55,8 @@ tempfile = "3"
 uuid = "1"
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "signal"] }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(all(unix, not(target_env = "musl")))'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false, features = ["no_thp"] }
 # Use level-triggered input so a resize and a paste cannot lose tty readiness.
 crossterm = { version = "=0.27.0", features = ["use-dev-tty"] }
 libc = "0.2"

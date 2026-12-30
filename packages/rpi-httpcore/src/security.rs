@@ -166,22 +166,32 @@ pub async fn guard(
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
-    let headers = request.headers().clone();
-    let method = request.method().as_str();
-    let path = request.uri().path().to_owned();
-    let is_auth = path == "/api/v1/auth";
-    let is_health = path == "/api/v1/health";
-    let host_allowed = security.host_allowed(&headers);
-    let origin_allowed = security.origin_allowed(&headers);
+    // Borrow headers and path instead of cloning the whole HeaderMap and a
+    // String per request; only owned flags outlive the borrow across awaits.
+    let is_auth = request.uri().path() == "/api/v1/auth";
+    let is_health = request.uri().path() == "/api/v1/health";
+    let auth_prefix = is_auth || request.uri().path().starts_with("/api/v1/auth/");
+    let protected_api = {
+        let path = request.uri().path();
+        !is_auth && !is_health && path.starts_with("/api/")
+    };
     let lease = if security.enabled() {
-        security.lease_for(&headers).await
+        security.lease_for(request.headers()).await
     } else {
         None
     };
-    let protected_api = !is_auth && !is_health && path.starts_with("/api/");
+    let (host_allowed, origin_allowed, marker) = {
+        let headers = request.headers();
+        let method = request.method().as_str();
+        (
+            security.host_allowed(headers),
+            security.origin_allowed(headers),
+            request_marker_present(headers, method),
+        )
+    };
     let allowed = host_allowed
         && origin_allowed
-        && request_marker_present(&headers, method)
+        && marker
         && (!protected_api || !security.enabled() || lease.is_some());
     let mut response = if allowed {
         request.extensions_mut().insert(RequestAuthorization {
@@ -209,7 +219,7 @@ pub async fn guard(
             response
         }
     } else {
-        let status = if host_allowed && origin_allowed && request_marker_present(&headers, method) {
+        let status = if host_allowed && origin_allowed && marker {
             StatusCode::UNAUTHORIZED
         } else {
             StatusCode::FORBIDDEN
@@ -226,7 +236,7 @@ pub async fn guard(
     response
         .headers_mut()
         .insert("x-frame-options", HeaderValue::from_static("DENY"));
-    if is_auth || path.starts_with("/api/v1/auth/") {
+    if auth_prefix {
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
