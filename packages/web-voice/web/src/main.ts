@@ -1617,6 +1617,8 @@ class VoiceInputPlugin {
    * HTMLTextAreaElement value setter + input event so React's onChange picks it
    * up immediately (works even when the host bridge's sessionId is stale), and
    * only relies on host.setDraft when it actually updates the live value.
+   * Never calls focus(): on mobile, focusing the textarea would pop up the soft
+   * keyboard even when the user only tapped the voice or polish button.
    */
   private insertAtCaret(
     text: string,
@@ -1658,7 +1660,8 @@ class VoiceInputPlugin {
       requestAnimationFrame(() => {
         const live = this.currentTextarea() ?? el;
         try {
-          live.focus();
+          // setSelectionRange positions the caret without focusing, so the
+          // mobile soft keyboard stays closed until the user taps the composer.
           live.setSelectionRange(nextCaret, nextCaret);
         } catch {
           /* ignore */
@@ -1838,7 +1841,8 @@ class VoiceInputPlugin {
         if (setter) setter.call(target, polished);
         else target.value = polished;
         target.dispatchEvent(new Event("input", { bubbles: true }));
-        target.focus();
+        // Position the caret without focus(): applying a polished prompt must
+        // not raise the mobile soft keyboard.
         target.setSelectionRange(polished.length, polished.length);
       }
       this.resetToIdle();

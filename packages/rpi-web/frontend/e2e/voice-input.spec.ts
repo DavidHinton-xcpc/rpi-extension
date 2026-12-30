@@ -1327,4 +1327,99 @@ test.describe("mobile touch tap residue", () => {
     await expect(page.locator(".vi-mic")).toHaveCSS("opacity", "1");
     await cdp.detach();
   });
+
+  test("transcription and polish apply text without focusing the composer or opening the soft keyboard", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "chromium-only");
+    await page.addInitScript(() => {
+      localStorage.setItem("rpi-web-language", "zh");
+      class MockMediaStreamTrack {
+        stop() {}
+      }
+      class MockMediaStream {
+        getTracks() {
+          return [new MockMediaStreamTrack()];
+        }
+      }
+      class MockMediaRecorder {
+        static isTypeSupported() {
+          return true;
+        }
+        state = "inactive";
+        mimeType = "audio/webm";
+        ondataavailable: ((ev: { data: Blob }) => void) | null = null;
+        onerror: ((ev: unknown) => void) | null = null;
+        onstop: (() => void) | null = null;
+        constructor(_stream: unknown, _opts?: unknown) {}
+        start() {
+          this.state = "recording";
+        }
+        requestData() {
+          this.ondataavailable?.({ data: new Blob([new Uint8Array(8192)]) });
+        }
+        stop() {
+          this.state = "inactive";
+          this.requestData();
+          queueMicrotask(() => this.onstop?.());
+        }
+      }
+      Object.defineProperty(navigator, "mediaDevices", {
+        value: { getUserMedia: async () => new MockMediaStream() },
+        configurable: true,
+      });
+      (window as unknown as { MediaRecorder: unknown }).MediaRecorder =
+        MockMediaRecorder;
+    });
+    await mockHost(page);
+    await page.goto(`/?session=${sessionId}`);
+    const composer = page.locator(".composer textarea").first();
+    const mic = page.locator(".vi-mic");
+    await mic.waitFor({ state: "visible" });
+    await composer.evaluate((el: HTMLTextAreaElement) => {
+      el.value = "原始草稿";
+      el.setSelectionRange(el.value.length, el.value.length);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const composerFocused = () =>
+      composer.evaluate((el) => document.activeElement === el);
+    expect(await composerFocused()).toBe(false);
+
+    // Tap to start recording, tap again to stop and transcribe.
+    const rect = await mic.boundingBox();
+    if (!rect) throw new Error("mic button has no bounding box");
+    const tap = async (pointerId: number, buttons: number, type: string) => {
+      await mic.dispatchEvent(type, {
+        bubbles: true,
+        pointerType: "touch",
+        pointerId,
+        clientX: rect.x + rect.width / 2,
+        clientY: rect.y + rect.height / 2,
+        buttons,
+      });
+    };
+    await tap(91, 1, "pointerdown");
+    await expect(mic).toHaveClass(/is-recording/);
+    await page.waitForTimeout(520);
+    await tap(91, 0, "pointerup");
+    await tap(92, 1, "pointerdown");
+    await tap(92, 0, "pointerup");
+    await expect(composer).toHaveValue("原始草稿 识别的文字");
+    await page.waitForTimeout(120); // let requestAnimationFrame caret update settle
+    expect(await composerFocused()).toBe(false);
+    expect(
+      await composer.evaluate((el: HTMLTextAreaElement) => el.selectionStart),
+    ).toBe("原始草稿 识别的文字".length);
+
+    // Polish applies the result without focusing either.
+    await page.locator(".vi-polish").tap();
+    await expect(composer).toHaveValue("润色后的文字");
+    await page.waitForTimeout(120);
+    expect(await composerFocused()).toBe(false);
+
+    // The user can still open the soft keyboard by tapping the composer.
+    await composer.tap();
+    expect(await composerFocused()).toBe(true);
+  });
 });

@@ -1,6 +1,6 @@
 {
   "name": "web-voice",
-  "version": "0.1.0-voice.6",
+  "version": "0.1.0-voice.7",
   "title": "Web Voice",
   "ui": "/extensions/web-voice/voice-input.js",
   "assetsPrefix": "/extensions/web-voice",

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-voice.7] (voice-preview)(https://github.com/pi-rust/rpi-extension/compare/web-voice-v0.1.0-voice.6...web-voice-v0.1.0-voice.7) - 2026-12-30
+
+### Fixed
+
+- 转录结果填入输入框、润色结果应用后不再主动调用 `focus()`，避免移动端自动弹出软键盘打断用户；仍保留光标定位，用户需要输入时点按输入框即可弹出键盘。
+
+
 ## [Unreleased]
 
 ### Changed

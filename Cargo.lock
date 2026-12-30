@@ -5007,7 +5007,7 @@ dependencies = [
 
 [[package]]
 name = "web-voice"
-version = "0.1.0-voice.6"
+version = "0.1.0-voice.7"
 dependencies = [
  "rpi-plugin-sdk",
  "serde_json",
