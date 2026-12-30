@@ -32,13 +32,14 @@ fn in_backoff(area: &str) -> bool {
     if map.len() > 256 {
         map.clear();
     }
-    map.get(area)
-        .is_some_and(|until| *until > Instant::now())
+    map.get(area).is_some_and(|until| *until > Instant::now())
 }
 
 fn record_failure_for(area: &str, secs: u64) {
     let mut map = failure_backoff().lock().unwrap_or_else(|e| e.into_inner());
-    if map.len() > 256 { map.clear(); }
+    if map.len() > 256 {
+        map.clear();
+    }
     map.insert(area.to_owned(), Instant::now() + Duration::from_secs(secs));
 }
 
@@ -159,7 +160,6 @@ fn resolve_session_root(workspace: &Path, configured: Option<&PathBuf>) -> PathB
     }
 }
 
-
 fn is_transport_incompatibility(error: &str) -> bool {
     let lower = error.to_lowercase();
     [
@@ -182,7 +182,8 @@ fn is_transport_incompatibility(error: &str) -> bool {
 
 fn is_session_specific_error(error: &str) -> bool {
     let lower = error.to_lowercase();
-    lower.contains("session") && (lower.contains("not found") || lower.contains("not found") || lower.contains("invalid"))
+    lower.contains("session")
+        && (lower.contains("not found") || lower.contains("not found") || lower.contains("invalid"))
         || lower.contains("writer lease")
         || lower.contains("fork")
 }
@@ -203,11 +204,18 @@ fn looks_like_native_rpi(executable: &Path) -> bool {
         Some(executable.to_path_buf())
     };
     let Some(path) = resolved else { return false };
-    let Ok(meta) = std::fs::metadata(&path) else { return false };
-    if !meta.is_file() { return false; }
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
     let mut magic = [0u8; 4];
     use std::io::Read;
-    if std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut magic)).is_err() {
+    if std::fs::File::open(&path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_err()
+    {
         return false;
     }
     magic == [0x7f, b'E', b'L', b'F']
@@ -237,7 +245,11 @@ fn eligible(
         return false;
     }
     probe.no_session = false;
-    probe.native_durable = if probe.native_durable == Some(true) { None } else { probe.native_durable };
+    probe.native_durable = if probe.native_durable == Some(true) {
+        None
+    } else {
+        probe.native_durable
+    };
     // stderr on a shared daemon is service-owned, not child-pipe-owned.
     probe.suppress_child_stderr = false;
     let default = NativeStartupOptions {
@@ -315,11 +327,7 @@ fn socket_path_for(directory: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(format!("/tmp/rpi-host-{uid}/{hex}.sock")))
 }
 
-async fn daemon_socket(
-    area: &str,
-    executable: &Path,
-    workspace: &Path,
-) -> Option<PathBuf> {
+async fn daemon_socket(area: &str, executable: &Path, workspace: &Path) -> Option<PathBuf> {
     let directory = area_directory(area)?;
     let socket = socket_path_for(&directory)?;
     match UnixStream::connect(&socket).await {
@@ -411,4 +419,3 @@ fn ensure_private_dir(path: &Path) -> Option<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).ok()?;
     Some(())
 }
-

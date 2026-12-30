@@ -44,7 +44,16 @@ pub(super) async fn open(
     fork_cut: Option<&str>,
     resource_file: Option<&resources::StartupFile>,
 ) -> Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Value), String> {
-    open_params(path, options, fork_cut, fork_cut.map(|_| true), false, false, resource_file).await
+    open_params(
+        path,
+        options,
+        fork_cut,
+        fork_cut.map(|_| true),
+        false,
+        false,
+        resource_file,
+    )
+    .await
 }
 
 pub(super) async fn open_params(
@@ -94,7 +103,9 @@ pub(super) async fn open_params(
         }
     });
     if !local_user_shell {
-        envelope["rpc"].as_object_mut().map(|m| m.remove("local_user_shell"));
+        envelope["rpc"]
+            .as_object_mut()
+            .map(|m| m.remove("local_user_shell"));
     }
     let mut request = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
     request.push(b'\n');
@@ -127,7 +138,9 @@ pub(super) async fn open_params(
             .is_none()
         || !matches!(opened["host_pid"].as_u64(), Some(pid) if pid > 0 && pid <= u64::from(u32::MAX))
         || session_id.is_none()
-        || (!forking && !no_session && session_id != uuid::Uuid::parse_str(&options.session_id).ok())
+        || (!forking
+            && !no_session
+            && session_id != uuid::Uuid::parse_str(&options.session_id).ok())
     {
         return Err("local Host opening reply did not identify the requested session".into());
     }

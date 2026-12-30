@@ -326,7 +326,6 @@ async fn persist_registry<T: Send + 'static>(
         .map_err(|error| format!("registry writer failed: {error}"))?
 }
 
-
 async fn spawn_stdio_session(
     state: &Service,
     options: crate::host::SessionOptions,
@@ -334,10 +333,7 @@ async fn spawn_stdio_session(
     fork_cut: Option<(&str, ForkPosition)>,
     reopening: bool,
 ) -> Result<Arc<HostSession>, String> {
-    if state.native_launch.is_none()
-        && startup == Default::default()
-        && fork_cut.is_none()
-    {
+    if state.native_launch.is_none() && startup == Default::default() && fork_cut.is_none() {
         if reopening {
             return HostSession::reopen_options(options).await;
         }
@@ -596,13 +592,8 @@ impl Service {
             };
             let mut pooled = None;
             if let Some(launch) = pool_launch {
-                if let Some(result) = crate::host::shared_pool::try_open(
-                    &options,
-                    fork_cut,
-                    &startup,
-                    &launch,
-                )
-                .await
+                if let Some(result) =
+                    crate::host::shared_pool::try_open(&options, fork_cut, &startup, &launch).await
                 {
                     pooled = Some(result?);
                 }
@@ -901,7 +892,6 @@ impl Service {
             activity.insert(id.to_owned(), Instant::now());
         }
     }
-
 
     /// Start an optional service-owned reaper for idle native hosts. Closing a
     /// host preserves its registry entry and native transcript; the next Web

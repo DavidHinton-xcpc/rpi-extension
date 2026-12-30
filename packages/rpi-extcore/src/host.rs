@@ -3,10 +3,10 @@ mod admission;
 mod child;
 #[cfg(unix)]
 pub(crate) mod local_socket;
-#[cfg(unix)]
-pub(crate) mod shared_pool;
 mod replay;
 mod resources;
+#[cfg(unix)]
+pub(crate) mod shared_pool;
 mod startup;
 use admission::{ExecutionAdmission, ExecutionProjection, ExecutionTicket};
 use replay::ReplayHistory;
@@ -1295,8 +1295,15 @@ impl HostSession {
         fork_cut: Option<&str>,
         path: &std::path::Path,
     ) -> Result<Arc<Self>, String> {
-        Self::connect_local_socket_params(options, fork_cut, fork_cut.map(|_| true), false, false, path)
-            .await
+        Self::connect_local_socket_params(
+            options,
+            fork_cut,
+            fork_cut.map(|_| true),
+            false,
+            false,
+            path,
+        )
+        .await
     }
 
     #[cfg(unix)]
