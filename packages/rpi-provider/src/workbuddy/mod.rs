@@ -1,28 +1,22 @@
-//! WorkBuddy China via Tencent's CodeBuddy Agent SDK, loaded only on use.
-mod events;
-mod worker;
-
-use events::Events;
+//! WorkBuddy China. Keep sign-in and requests on Tencent's fixed origin.
+mod account;
+pub(crate) use account::{valid_token, Account, ORIGIN};
 use rpi_ai::{
-    event_stream::create_assistant_message_event_stream_with_cancellation, Api,
-    AssistantMessageEventStream, Context, InputModality, Message, Model, Provider,
-    SimpleStreamOptions,
+    model::{MaxTokensField, OpenaiCompletionsCompat, StreamingProtocolCompat},
+    providers::anthropic::AnthropicProvider,
+    Api, AssistantMessageEventStream, Context, InputModality, Model, Provider, SimpleStreamOptions,
 };
-use rpi_plugin_sdk::provider::ProviderContext;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
     io::{Read, Write},
     path::PathBuf,
-    sync::{Arc, Mutex, Weak},
-    time::Duration,
+    sync::Arc,
 };
-pub(crate) use worker::Worker;
 
 pub(crate) const ID: &str = "workbuddy";
-pub(crate) const API: &str = "codebuddy-agent-sdk";
-const BASE: &str = "https://www.codebuddy.cn";
+pub(crate) const API: &str = "openai-completions";
+const BASE: &str = "https://copilot.tencent.com/v2";
 const CATALOG: &str = "models.json";
 const MAX_CATALOG: u64 = 256 * 1024;
 
@@ -30,15 +24,14 @@ pub(crate) fn directory() -> Result<PathBuf, String> {
     Ok(crate::oauth::agent_dir()?.join(ID))
 }
 
-pub(crate) fn save_catalog(models: &Value) -> Result<(), String> {
-    let path = directory()?;
+pub(crate) fn save_catalog(path: &std::path::Path, models: &Value) -> Result<(), String> {
     let bytes = serde_json::to_vec(models).map_err(|_| "Invalid WorkBuddy catalog")?;
     if bytes.len() as u64 > MAX_CATALOG || !models.is_array() {
         return Err("Invalid WorkBuddy catalog".into());
     }
-    std::fs::create_dir_all(&path).map_err(|_| "Cannot create WorkBuddy directory")?;
+    std::fs::create_dir_all(path).map_err(|_| "Cannot create WorkBuddy directory")?;
     let mut file =
-        tempfile::NamedTempFile::new_in(&path).map_err(|_| "Cannot create WorkBuddy catalog")?;
+        tempfile::NamedTempFile::new_in(path).map_err(|_| "Cannot create WorkBuddy catalog")?;
     file.write_all(&bytes)
         .map_err(|_| "Cannot write WorkBuddy catalog")?;
     file.persist(path.join(CATALOG))
@@ -66,7 +59,7 @@ fn models() -> Vec<Model> {
             .as_str()
             .filter(|s| !s.is_empty() && s.len() < 256 && !s.contains(char::is_control))
             .unwrap_or(id);
-        let mut model = Model::new(id, name, Api::Other(API.into()), ID, BASE);
+        let mut model = Model::new(id, name, Api::OpenaiCompletions, ID, BASE);
         model.context_window = entry["input"]
             .as_u64()
             .filter(|n| (1024..=10_000_000).contains(n))
@@ -80,9 +73,10 @@ fn models() -> Vec<Model> {
         if entry["images"] == true {
             model.input.push(InputModality::Image);
         }
+        configure(&mut model);
         models.push(model);
     };
-    add(&json!({"id":"auto", "name":"WorkBuddy (SDK default)"}));
+    add(&json!({"id":"auto", "name":"WorkBuddy Auto"}));
     if let Some(file) = directory()
         .ok()
         .and_then(|dir| std::fs::File::open(dir.join(CATALOG)).ok())
@@ -96,78 +90,32 @@ fn models() -> Vec<Model> {
     models
 }
 
-// Each pending MCP callback owns one worker. No long-lived transcript or global SDK session.
-struct Pending {
-    scope: [u8; 32],
-    worker: Worker,
-    expiry: tokio::task::JoinHandle<()>,
-}
-
-#[derive(Default)]
-struct State(Mutex<HashMap<String, Pending>>);
-
-async fn expire(weak: Weak<State>, id: String) {
-    tokio::time::sleep(Duration::from_secs(300)).await;
-    let Some(state) = weak.upgrade() else {
-        return;
-    };
-    let entry = state
-        .0
-        .lock()
-        .ok()
-        .and_then(|mut pending| pending.remove(&id));
-    drop(state);
-    if let Some(mut entry) = entry {
-        entry.worker.shutdown().await;
-    }
-}
-
-impl State {
-    fn park(
-        self: &Arc<Self>,
-        id: String,
-        scope: [u8; 32],
-        worker: Worker,
-    ) -> Result<(), Box<(String, Worker)>> {
-        let mut pending = match self.0.lock() {
-            Ok(pending) => pending,
-            Err(_) => return Err(Box::new(("WorkBuddy state unavailable".into(), worker))),
-        };
-        if pending.len() >= 16 {
-            return Err(Box::new((
-                "Too many pending WorkBuddy tool calls".into(),
-                worker,
-            )));
-        }
-        let weak = Arc::downgrade(self);
-        let expiry_id = id.clone();
-        let expiry = tokio::spawn(expire(weak, expiry_id));
-        pending.insert(
-            id,
-            Pending {
-                scope,
-                worker,
-                expiry,
+fn configure(model: &mut Model) {
+    model.provider = ID.into();
+    model.headers = None;
+    if model.id.starts_with("claude-") {
+        model.api = Api::AnthropicMessages;
+        model.base_url = ORIGIN.into();
+        model.compat = None;
+    } else {
+        model.api = Api::OpenaiCompletions;
+        model.base_url = BASE.into();
+        model.compat = Some(StreamingProtocolCompat::OpenaiCompletions(
+            OpenaiCompletionsCompat {
+                supports_store: Some(false),
+                supports_developer_role: Some(false),
+                max_tokens_field: Some(MaxTokensField::MaxTokens),
+                requires_reasoning_content: model.reasoning.then_some(true),
+                ..Default::default()
             },
-        );
-        Ok(())
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        let pending = self.0.get_mut().unwrap_or_else(|error| error.into_inner());
-        for entry in pending.values_mut() {
-            entry.expiry.abort();
-            entry.worker.begin_shutdown();
-        }
-        pending.clear();
+        ));
     }
 }
 
 struct WorkBuddy {
     model: Model,
-    state: Arc<State>,
+    client: reqwest::Client,
+    account: Account,
 }
 
 #[async_trait::async_trait]
@@ -178,190 +126,98 @@ impl Provider for WorkBuddy {
     fn models(&self) -> &[Model] {
         std::slice::from_ref(&self.model)
     }
+
     async fn stream_simple(
         &self,
-        model: &Model,
+        _: &Model,
         context: &Context,
         options: &SimpleStreamOptions,
     ) -> AssistantMessageEventStream {
-        let (producer, stream) =
-            create_assistant_message_event_stream_with_cancellation(&options.signal);
-        let cancelled = producer.cancellation_token();
-        let mut events = Events::new(producer, model);
-        let (model, context, options, state) = (
-            model.clone(),
-            context.clone(),
-            options.clone(),
-            self.state.clone(),
-        );
+        // Only the adapter chooses the destination and auth headers. The host
+        // owns the tool loop and replays tool results through the native API.
+        let context = crate::transport::replay_context(&self.model, context);
+        let mut opts = options.clone();
+        let request = uuid::Uuid::new_v4().simple().to_string();
+        let conversation = opts
+            .session_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|id| format!("{:x}", Sha256::digest(id.as_bytes()))[..32].to_owned())
+            .unwrap_or_else(|| request.clone());
+        let mut headers = self.account.headers();
+        headers.insert("X-Agent-Intent".into(), "craft".into());
+        headers.insert("X-Agent-Purpose".into(), "conversation".into());
+        headers.insert("X-Agent-Type".into(), "main".into());
+        headers.insert("X-Conversation-ID".into(), conversation);
+        headers.insert("X-Conversation-Message-ID".into(), request.clone());
+        headers.insert("X-Conversation-Request-ID".into(), request.clone());
+        headers.insert("X-Request-ID".into(), request);
+        opts.headers = Some(headers);
+        opts.api_key = None;
+        // Closing the consumer must also cancel an idle upstream stream.
+        let (mut sink, stream) =
+            rpi_ai::event_stream::create_assistant_message_event_stream_with_cancellation(
+                &options.signal,
+            );
+        opts.signal = sink.cancellation_token();
+        let mut source = if self.model.api == Api::AnthropicMessages {
+            AnthropicProvider::with_models_without_env_api_key(
+                None,
+                self.client.clone(),
+                vec![self.model.clone()],
+            )
+            .stream_simple(&self.model, &context, &opts)
+            .await
+        } else {
+            crate::transport::stream(Some(&self.client), &self.model, &context, &opts, false).await
+        };
         tokio::spawn(async move {
-            let result = run(&state, &model, &context, &options, &cancelled, &mut events).await;
-            events.finish(result, cancelled.is_cancelled()).await;
+            while let Some(mut event) = source.next().await {
+                // An HTTP error body may echo request headers. Forward only
+                // the terminal status and a local diagnostic.
+                if let rpi_ai::AssistantMessageEvent::Error { error, .. } = &mut event {
+                    let message = if error.stop_reason == rpi_ai::StopReason::Aborted {
+                        "WorkBuddy request cancelled"
+                    } else {
+                        "WorkBuddy request failed or reached its idle timeout. Check your account, model and connection."
+                    };
+                    error.error_message = Some(message.into());
+                }
+                if !sink.push(event).await && !sink.cancellation_token().is_cancelled() {
+                    break;
+                }
+            }
         });
         stream
     }
 }
 
-async fn run(
-    state: &Arc<State>,
-    model: &Model,
-    context: &Context,
-    options: &SimpleStreamOptions,
-    cancelled: &tokio_util::sync::CancellationToken,
-    events: &mut Events,
-) -> Result<rpi_ai::types::DoneReason, String> {
-    use rpi_ai::types::DoneReason;
-    let binding = options
-        .api_key
-        .as_deref()
-        .filter(|s| s.starts_with("workbuddy-cn-"))
-        .ok_or("Sign in with rpi auth login --provider workbuddy")?;
-    if context.messages.is_empty() {
-        return Err("WorkBuddy needs an input message".into());
-    }
-    let deadline = tokio::time::Instant::now() + options.request_timeout();
-    let scope: [u8; 32] = Sha256::digest(
-        serde_json::to_vec(&(
-            binding,
-            &model.id,
-            &options.session_id,
-            &context.system_prompt,
-            &context.tools,
-            options.reasoning,
-        ))
-        .map_err(|_| "Invalid WorkBuddy context")?,
-    )
-    .into();
-    let mut resumed = None;
-    if let Some(Message::ToolResult(result)) = context.messages.last() {
-        let entry = {
-            let mut pending = state.0.lock().map_err(|_| "WorkBuddy state unavailable")?;
-            if pending
-                .get(&result.tool_call_id)
-                .is_some_and(|entry| entry.scope == scope)
-            {
-                pending.remove(&result.tool_call_id)
-            } else {
-                None
-            }
-        };
-        if let Some(entry) = entry {
-            entry.expiry.abort();
-            resumed = Some((
-                entry.worker,
-                json!({"type":"result", "toolName":result.tool_name, "content":result.content, "isError":result.is_error}),
-            ));
-        }
-    }
-    let (mut worker, request) = match resumed {
-        Some(pair) => pair,
-        None => (
-            Worker::start()?,
-            json!({"type":"query", "binding":binding, "model":model.id, "context":context, "effort":options.reasoning}),
-        ),
-    };
-    events.start().await;
-    let sent = tokio::select! {
-        biased;
-        _ = cancelled.cancelled() => Err("WorkBuddy request cancelled".into()),
-        _ = tokio::time::sleep_until(deadline) => Err("WorkBuddy request timed out".into()),
-        result = worker.send(&request) => result,
-    };
-    if let Err(error) = sent {
-        worker.shutdown().await;
-        return Err(error);
-    }
-    let mut outcome = None;
-    while outcome.is_none() {
-        let read = async {
-            match options.stream_idle_timeout() {
-                Some(limit) => match tokio::time::timeout(limit, worker.read()).await {
-                    Ok(frame) => frame,
-                    Err(_) => Err("WorkBuddy stream idle timeout".into()),
-                },
-                None => worker.read().await,
-            }
-        };
-        let frame = tokio::select! {
-            biased;
-            _ = cancelled.cancelled() => Err("WorkBuddy request cancelled".into()),
-            _ = tokio::time::sleep_until(deadline) => Err("WorkBuddy request timed out".into()),
-            frame = read => frame,
-        };
-        let frame = match frame {
-            Ok(frame) => frame,
-            Err(error) => {
-                outcome = Some(Err(error));
-                break;
-            }
-        };
-        match frame["type"].as_str() {
-            Some("tool") => {
-                let name = frame["name"]
-                    .as_str()
-                    .filter(|s| context.tools.iter().any(|t| t.name == *s));
-                if !frame["arguments"].is_object() {
-                    outcome = Some(Err("Invalid WorkBuddy tool arguments".into()));
-                    break;
-                } else {
-                    let Some(name) = name else {
-                        outcome = Some(Err("Unknown WorkBuddy tool".into()));
-                        break;
-                    };
-                    let id = format!("wb_{}", uuid::Uuid::new_v4().simple());
-                    events
-                        .tool(id.clone(), name, frame["arguments"].clone())
-                        .await;
-                    return match state.park(id, scope, worker) {
-                        Ok(()) => Ok(DoneReason::ToolUse),
-                        Err(error) => {
-                            let (error, mut worker) = *error;
-                            worker.shutdown().await;
-                            Err(error)
-                        }
-                    };
-                }
-            }
-            Some("done") => {
-                outcome = Some(Ok(if frame["length"] == true {
-                    DoneReason::Length
-                } else {
-                    DoneReason::Stop
-                }));
-            }
-            _ => {
-                if let Err(error) = events.frame(frame).await {
-                    outcome = Some(Err(error));
-                }
-            }
-        }
-    }
-    worker.shutdown().await;
-    outcome.expect("loop only exits with a terminal outcome")
-}
-
 fn create(
-    _: &ProviderContext,
+    _: &rpi_plugin_sdk::provider::ProviderContext,
     model: &Model,
-    state: Arc<State>,
+    options: &SimpleStreamOptions,
 ) -> Result<Arc<dyn Provider>, String> {
+    let account = Account::decode(options.api_key.as_deref().unwrap_or_default())?;
+    let mut model = model.clone();
+    configure(&mut model);
+    let client = rpi_ai::http::client_builder_for(ORIGIN, None, None)?
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Cannot create WorkBuddy client")?;
     Ok(Arc::new(WorkBuddy {
-        model: model.clone(),
-        state,
+        model,
+        client,
+        account,
     }))
 }
 
-mod streaming {
-    crate::registration::register_scoped_provider!(
-        super::ID,
-        super::BASE,
-        super::API,
-        serde_json::json!({"id":super::ID, "models":super::models(), "requiresAuth":true}),
-        super::State,
-        super::create
-    );
-}
+crate::registration::register_provider!(
+    ID,
+    BASE,
+    API,
+    serde_json::json!({"id":ID, "models":models(),"requiresAuth":true}),
+    create
+);
 
-pub(crate) fn register(api: &rpi_plugin_sdk::PluginApi) -> i32 {
-    streaming::register(api).map_or_else(|rc| rc, |_| 0)
-}
+#[cfg(test)]
+pub(crate) mod tests;

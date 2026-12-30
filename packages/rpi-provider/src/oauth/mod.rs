@@ -236,6 +236,15 @@ fn oauth_json(
     url: &str,
     request: impl FnOnce(reqwest::Client, String) -> reqwest::RequestBuilder + Send + 'static,
 ) -> Result<(reqwest::StatusCode, Value), String> {
+    bounded_json(url, MAX_TOKEN_RESPONSE_BYTES, TOKEN_TIMEOUT, request)
+}
+
+fn bounded_json(
+    url: &str,
+    max_bytes: usize,
+    timeout: Duration,
+    request: impl FnOnce(reqwest::Client, String) -> reqwest::RequestBuilder + Send + 'static,
+) -> Result<(reqwest::StatusCode, Value), String> {
     let url = url.to_owned();
     std::thread::Builder::new()
         .name("rpi-provider-oauth".into())
@@ -252,7 +261,7 @@ fn oauth_json(
                     .map_err(|_| "Could not initialize the OAuth HTTP client")?;
                 let mut response = request(client, url)
                     .header(reqwest::header::ACCEPT, "application/json")
-                    .timeout(TOKEN_TIMEOUT)
+                    .timeout(timeout)
                     .send()
                     .await
                     .map_err(|_| "OAuth token request failed")?;
@@ -267,7 +276,7 @@ fn oauth_json(
                     .await
                     .map_err(|_| "Could not read OAuth token response")?
                 {
-                    if chunk.len() > MAX_TOKEN_RESPONSE_BYTES - bytes.len() {
+                    if chunk.len() > max_bytes - bytes.len() {
                         return Err("OAuth token response is too large".into());
                     }
                     bytes.extend_from_slice(&chunk);

@@ -5,7 +5,33 @@ use rpi_ai::{
     AssistantMessageEvent, AssistantMessageEventStream, Context, Model, Provider,
     SimpleStreamOptions, StopReason,
 };
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
+
+// The pinned 0.31 SDK still sends another model's thinking as text or reasoning.
+// Only copy mixed histories, leaving the transcript and same-model requests intact.
+pub(crate) fn replay_context<'a>(model: &Model, context: &'a Context) -> Cow<'a, Context> {
+    use rpi_ai::{Content, Message};
+    let foreign = |msg: &rpi_ai::AssistantMessage| {
+        msg.provider != model.provider || msg.api != model.api || msg.model != model.id
+    };
+    let mut result = Cow::Borrowed(context);
+    for (i, message) in context.messages.iter().enumerate() {
+        let Message::Assistant(msg) = message else {
+            continue;
+        };
+        if foreign(msg)
+            && msg
+                .content
+                .iter()
+                .any(|c| matches!(c, Content::Thinking(_)))
+        {
+            if let Message::Assistant(copy) = &mut result.to_mut().messages[i] {
+                copy.content.retain(|c| !matches!(c, Content::Thinking(_)));
+            }
+        }
+    }
+    result
+}
 
 pub(crate) async fn stream(
     client: Option<&reqwest::Client>,

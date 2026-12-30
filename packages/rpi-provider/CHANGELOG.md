@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.22](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.21...rpi-provider-v0.1.22) - 2026-12-30
+
+### Changed
+
+- WorkBuddy China now uses native Rust browser authorization, model discovery and streaming. Node.js and the Agent SDK are no longer required. Sign in once after upgrading from the SDK bridge.
+
 ## [0.1.21](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.20...rpi-provider-v0.1.21) - 2026-12-30
 
 ### Added

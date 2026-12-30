@@ -19,7 +19,7 @@ their own provider IDs in `models.json` and `auth.json`.
 | `xiaomi_plan` | `mimo-v2.6-pro`, `mimo-v2.6-flash` | Token Plan, `XIAOMI_TOKEN_PLAN_API_KEY` |
 | `openrouter` | `openrouter/auto` | Browser authorization or `OPENROUTER_API_KEY` |
 | `opencode-go` | 33 models, starting with `kimi-k3` | OpenCode Console authorization or `OPENCODE_API_KEY` |
-| `workbuddy` | `auto` and models discovered at login | WorkBuddy Code China via the official Agent SDK |
+| `workbuddy` | `auto` and models discovered at login | WorkBuddy China browser sign-in and native streaming |
 | `llama-cpp` | `local` | Anonymous or `LLAMA_CPP_API_KEY` |
 | `proxy` | `default` | Anonymous or `PROXY_API_KEY` |
 | `antigravity` | Six models, including `antigravity-gemini-3.8-flash` | OAuth only |
@@ -183,39 +183,35 @@ share a credential directory. [OpenCode Go](https://opencode.ai/docs/console/go/
 ### WorkBuddy (China)
 
 WorkBuddy and WorkBuddy Code [share credits for the same account](https://www.workbuddy.cn/docs/workbuddy/Pricing).
-Install Node.js 22 and the [official Agent SDK](https://www.codebuddy.cn/docs/cli/sdk)
-on the machine running rpi. The SDK includes the CLI. Only `workbuddy` uses Node.
+The `workbuddy` provider talks to Tencent over HTTPS from Rust. It does not use
+Node.js, npm, the Tencent Agent SDK or a separately installed WorkBuddy app.
+Listing providers uses only the local model catalog. No dependency is downloaded
+at sign-in or on the first request.
 
 ```sh
-prefix="${RPI_CODING_AGENT_DIR:-$HOME/.rpi/agent}/workbuddy"
-npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund @tencent-ai/agent-sdk@0.3.322
 rpi auth login --provider workbuddy
 rpi --list-models workbuddy
 rpi --provider workbuddy --model auto
 ```
 
-If prompted, open the Tencent URL and complete sign-in. Enter the code printed by
-rpi back in the terminal to check completion. An existing SDK login can finish
-immediately. The SDK manages its own login. rpi stores an account binding in
-`auth.json` and a model catalog in `workbuddy/models.json` under the agent
-directory. `rpi auth logout --provider workbuddy` removes the rpi binding and
-leaves the shared CLI login intact. Run login again after switching accounts or
-to refresh the catalog. Restart or reload existing sessions to see new models.
-`auto` delegates model selection to the SDK, including when discovery fails.
+Open the Tencent HTTPS page, approve access, then enter the code shown by rpi
+in the terminal or click **Check Sign-In** in WorkrPi. Approval is checked on
+request for up to five minutes. Only the current login can exchange its code.
+The host stores the OAuth credential and handles refresh when supported. The
+provider keeps only model metadata in `workbuddy/models.json` in the agent
+directory. Run login again to refresh the catalog, then reload the session.
+`auto` remains available if catalog discovery fails.
 
-The SDK runs with its built-in tools disabled. Only rpi tools are exposed via
-MCP, with permissions and execution handled by rpi. Each registration can keep
-up to 16 tool requests pending for five minutes each. New queries and expired
-continuations replay earlier text and tool history as structured user input.
-Earlier images and thinking blocks are omitted from this replay. Usage reports
-tokens where available. Check WorkBuddy for actual credit charges.
+**Upgrading from the SDK bridge** requires a new browser sign-in. Older entries
+are account identifiers and cannot authorize a direct request. Signing in
+replaces the rpi binding. It leaves other applications' login stores untouched.
+Use `rpi auth logout --provider workbuddy` to remove the local credential.
 
-To run the offline SDK test after building the extension, use the same npm prefix.
-It substitutes a local CLI fixture and requires no account.
-
-```sh
-RPI_TEST_WORKBUDDY_SDK="$prefix" cargo test --locked -p rpi-provider --test workbuddy -- --ignored
-```
+This integration targets the China service at `copilot.tencent.com`. Claude
+models use Messages and the other models use streaming Chat Completions. The
+host manages tools, approval, history and cancellation. Custom API origins,
+private enterprise deployments and the international service are outside this
+integration. Check WorkBuddy for actual credit charges.
 
 ### Antigravity
 

@@ -96,7 +96,7 @@ impl Provider for Xiaomi {
     ) -> AssistantMessageEventStream {
         let mut model = model.clone();
         apply_defaults(&mut model);
-        let context = super::replay_context(&model, context);
+        let context = crate::transport::replay_context(&model, context);
         crate::transport::stream(Some(&self.client), &model, &context, options, false).await
     }
 }

@@ -21,7 +21,7 @@
 | `xiaomi_plan` | `mimo-v2.6-pro`、`mimo-v2.6-flash` | Token Plan，`XIAOMI_TOKEN_PLAN_API_KEY` |
 | `openrouter` | `openrouter/auto` | 浏览器授权或 `OPENROUTER_API_KEY` |
 | `opencode-go` | `kimi-k3` 等 33 个目录模型 | OpenCode Console 浏览器授权或 `OPENCODE_API_KEY` |
-| `workbuddy` | `auto` 和登录时发现的模型 | 腾讯官方 Agent SDK，使用 WorkBuddy Code 中国区账号 |
+| `workbuddy` | `auto` 和登录时发现的模型 | WorkBuddy 中国区浏览器授权，Rust 原生流式请求 |
 | `llama-cpp` | `local` | 可匿名，可选 `LLAMA_CPP_API_KEY` |
 | `proxy` | `default` | 可匿名，可选 `PROXY_API_KEY` |
 | `antigravity` | `antigravity-gemini-3.8-flash` 等 6 个目录模型 | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
@@ -168,29 +168,19 @@ rpi --provider opencode-go --model kimi-k3
 ## WorkBuddy 中国区订阅
 
 [腾讯定价说明](https://www.workbuddy.cn/docs/workbuddy/Pricing)确认 WorkBuddy 和 WorkBuddy Code 同账号共享积分。
-在运行 rpi 的机器上安装 Node.js 22 和[官方 Agent SDK](https://www.codebuddy.cn/docs/cli/sdk)。SDK 自带 CLI，其他 provider 无需安装这项依赖。
+`workbuddy` 由 Rust 直接通过 HTTPS 访问腾讯服务，无需安装 Node.js、npm、腾讯 Agent SDK 或 WorkBuddy 桌面应用。供应商列表只读取本机模型目录，登录和首次调用都不会下载运行依赖。
 
 ```sh
-prefix="${RPI_CODING_AGENT_DIR:-$HOME/.rpi/agent}/workbuddy"
-npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund @tencent-ai/agent-sdk@0.3.322
 rpi auth login --provider workbuddy
 rpi --list-models workbuddy
 rpi --provider workbuddy --model auto
 ```
 
-如终端显示授权链接，请打开腾讯登录页，完成登录后在终端输入 rpi 显示的确认码。SDK 已登录时可直接完成绑定。
-SDK 管理登录凭据，rpi 在 `auth.json` 保存账号绑定标识，并在 agent 目录的 `workbuddy/models.json` 缓存模型清单。
-`rpi auth logout --provider workbuddy` 仅解除 rpi 绑定，保留 CLI 登录状态。切换账号或刷新模型清单时重新运行登录命令。
-已运行的会话需要重载或重启才能看到新模型。`auto` 使用 SDK 默认模型，获取清单失败时仍可选择。
+打开腾讯 HTTPS 登录页，在浏览器完成授权后，将 rpi 显示的确认码输入终端，或在 WorkrPi 中点击「已完成授权，检查登录」。确认码只适用于本次登录，五分钟内可再次检查。宿主保存 OAuth 凭据，支持自动续期的宿主可请求刷新。扩展只在 Agent 目录下的 `workbuddy/models.json` 缓存模型元数据。再次登录可更新模型目录，重载会话后生效。目录读取失败时仍可选 `auto`。
 
-SDK 禁用内置工具，通过 MCP 仅暴露 rpi 工具，权限检查和执行由 rpi 负责。每个注册实例最多保留 16 个等待工具结果的请求，每个最多等待 5 分钟。
-新请求和等待超时后的续接会把先前的文本和工具记录作为 JSON 放进用户消息重放，省略历史图片和思考块。用量显示 SDK 返回的 token 统计，实际积分消耗以 WorkBuddy 账单为准。
+**从 SDK 桥接版升级时需要重新登录一次。** 旧版保存的是账号绑定标识，不能用于直接请求。重新登录会替换 rpi 的绑定，保留其他应用的登录状态。运行 `rpi auth logout --provider workbuddy` 可清除本地凭据。
 
-构建扩展后，可用同一 npm 目录运行离线测试。测试使用真实 SDK 和模拟 CLI，无需登录账号。
-
-```sh
-RPI_TEST_WORKBUDDY_SDK="$prefix" cargo test --locked -p rpi-provider --test workbuddy -- --ignored
-```
+当前面向 `copilot.tencent.com` 中国区服务。Claude 模型走 Messages，其余模型走流式 Chat Completions。宿主管理工具、审批、历史和取消。暂不支持自定义接口地址、私有化企业部署和国际版。实际积分消耗以 WorkBuddy 账单为准。
 
 ## Antigravity 行为与登录
 
