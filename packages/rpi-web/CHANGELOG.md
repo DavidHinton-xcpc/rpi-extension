@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.2.20-preview
+## 0.2.21-preview
+
+- Auto-archive window and project-tree collapse state are stored per mount path like the footer readouts, so nodes sharing one browser origin no longer overwrite each other's settings; legacy shared values migrate once.
+- Footer readout preferences are stored per mount path so nodes sharing one origin (for example `/` and a reverse-proxied `/local/`) no longer overwrite each other; an older node cannot drop newer TTFT and tokens/s choices, and legacy shared preferences migrate once.
+
 
 - Footer readout preferences are stored per mount path so nodes sharing one origin (for example `/` and a reverse-proxied `/local/`) no longer overwrite each other; an older node cannot drop newer TTFT and tokens/s choices, and legacy shared preferences migrate once.
 - Composer dock renders inside the composer card border; hover paint is gated on fine pointers so touch WebViews keep no residue.
