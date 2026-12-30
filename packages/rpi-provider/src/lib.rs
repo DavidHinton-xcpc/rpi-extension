@@ -31,6 +31,10 @@ mod entry {
         for register in [
             deepseek::register,
             google::register,
+            mimo::completions::metered::register,
+            mimo::completions::cn::register,
+            mimo::completions::sgp::register,
+            mimo::completions::ams::register,
             mimo::metered::register,
             mimo::plan::register,
             openrouter::register,

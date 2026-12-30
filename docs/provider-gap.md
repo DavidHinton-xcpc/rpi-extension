@@ -23,13 +23,15 @@ PY
 
 ## What the extension ships today
 
-One dynamic library (`rpi-provider`, SDK pinned to `=0.31.0`), twelve provider
-IDs, 66 fixed catalog entries, and WorkBuddy's `auto` plus models discovered at
+One dynamic library (`rpi-provider`, SDK pinned to `=0.31.0`), sixteen provider
+IDs, 78 fixed catalog entries, and WorkBuddy's `auto` plus models discovered at
 login.
 
 | provider | models | wire API | auth | implementation |
 | --- | --- | --- | --- | --- |
 | `github-copilot` | 1 | `openai-completions` | GitHub device authorization | Copilot Chat transport |
+| `xiaomi` | 3 | `openai-completions` | `XIAOMI_API_KEY` | MiMo pay as you go, pi-ai 1.12.0 |
+| `xiaomi-token-plan-cn`, `-sgp`, `-ams` | 3 each | `openai-completions` | `XIAOMI_TOKEN_PLAN_*_API_KEY` | MiMo subscription regions, pi-ai 1.12.0 |
 | `mimo` | 2 | `anthropic-messages` | `MIMO_API_KEY` | Xiaomi pay as you go, empty signature replay |
 | `xiaomi_plan` | 2 | `anthropic-messages` | `XIAOMI_TOKEN_PLAN_API_KEY` | Xiaomi Token Plan, China endpoint by default |
 | `deepseek` | 2 | `openai-completions` | `DEEPSEEK_API_KEY` | SDK protocol + DeepSeek compat defaults |
@@ -96,14 +98,13 @@ public `rpi_ai::providers` types.
 | `cerebras` | 2 | `openai-completions` | `CEREBRAS_API_KEY` |
 | `moonshotai` / `moonshotai-cn` | 6 + 6 | `openai-completions` | `MOONSHOT_API_KEY` |
 | `zai` / `zai-coding-cn` | 7 + 4 | `openai-completions` | `ZAI_API_KEY`, `ZAI_CODING_CN_API_KEY` |
-| `xiaomi` + `-token-plan-ams/-cn/-sgp` (MiMo uses Anthropic Messages here) | 3 + 2 + 2 + 2 | `openai-completions` | `XIAOMI_API_KEY`, `XIAOMI_TOKEN_PLAN_*_API_KEY` |
 | `qwen-token-plan` + `-cn` + `-individual` + `-individual-cn` | 20 + 20 + 13 + 13 | `openai-completions` | `QWEN_TOKEN_PLAN_*_API_KEY` |
 | `minimax` / `minimax-cn` | 4 + 4 | `anthropic-messages` | `MINIMAX_API_KEY`, `MINIMAX_CN_API_KEY` |
 | `xai` | 4 | `openai-responses` | `XAI_API_KEY` |
 | `meta` | 7 | `openai-responses` | `META_API_KEY` |
 | `kimi-coding` | 6 | `openai-completions` | `KIMI_API_KEY` |
 
-That is 27 provider ids and about 635 catalog entries reachable without a single
+That is 23 provider ids and about 626 catalog entries reachable without a single
 new protocol implementation. `openai` excludes its one `openai-decisions`
 classifier model and `vercel-ai-gateway` its 27 `typesafe-system-one` models:
 both are new-protocol entries in the same provider id (see Gap D-1).

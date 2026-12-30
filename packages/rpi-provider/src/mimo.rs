@@ -1,11 +1,38 @@
-//! Xiaomi MiMo uses Anthropic Messages with separate billing and Token Plan credentials.
+//! Xiaomi MiMo Chat Completions and the original Anthropic Messages IDs.
+pub(crate) mod completions;
 use rpi_ai::{
     model::{AnthropicMessagesCompat, StreamingProtocolCompat},
     providers::anthropic::AnthropicProvider,
     Api, AssistantMessageEventStream, Context, InputModality, Model, Provider, SimpleStreamOptions,
 };
 use rpi_plugin_sdk::provider::ProviderContext;
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
+
+// The pinned 0.31 SDK still sends another model's thinking as text or reasoning.
+// Only copy mixed histories, leaving the transcript and same-model requests intact.
+fn replay_context<'a>(model: &Model, context: &'a Context) -> Cow<'a, Context> {
+    use rpi_ai::{Content, Message};
+    let foreign = |msg: &rpi_ai::AssistantMessage| {
+        msg.provider != model.provider || msg.api != model.api || msg.model != model.id
+    };
+    let mut result = Cow::Borrowed(context);
+    for (i, message) in context.messages.iter().enumerate() {
+        let Message::Assistant(msg) = message else {
+            continue;
+        };
+        if foreign(msg)
+            && msg
+                .content
+                .iter()
+                .any(|c| matches!(c, Content::Thinking(_)))
+        {
+            if let Message::Assistant(copy) = &mut result.to_mut().messages[i] {
+                copy.content.retain(|c| !matches!(c, Content::Thinking(_)));
+            }
+        }
+    }
+    result
+}
 
 fn apply_defaults(model: &mut Model) {
     let compat = model.compat.get_or_insert_with(|| {
@@ -78,7 +105,10 @@ impl Provider for MiMoProvider {
                 .get_or_insert_with(Default::default)
                 .insert("Authorization".into(), format!("Bearer {key}"));
         }
-        self.protocol.stream_simple(&model, context, &options).await
+        let context = replay_context(&model, context);
+        self.protocol
+            .stream_simple(&model, &context, &options)
+            .await
     }
 }
 

@@ -43,8 +43,8 @@ fn load() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
 async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
     let (session, providers) = load();
     let snapshot = session.snapshot().expect("bundle loaded");
-    assert_eq!(providers.len(), 12);
-    assert_eq!(snapshot.providers().len(), 12);
+    assert_eq!(providers.len(), 16);
+    assert_eq!(snapshot.providers().len(), 16);
     let oauth = rpi_extensions::list_oauth_providers(snapshot);
     let mut oauth_ids: Vec<_> = oauth.iter().map(|provider| provider.id.as_str()).collect();
     oauth_ids.sort_unstable();
@@ -64,6 +64,22 @@ async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
     assert!(snapshot.provider_manifest("openai").is_none());
     // Antigravity authenticates through its OAuth flow only; it declares no API-key variable.
     for (id, env, auth) in [
+        ("xiaomi", Some("XIAOMI_API_KEY"), true),
+        (
+            "xiaomi-token-plan-cn",
+            Some("XIAOMI_TOKEN_PLAN_CN_API_KEY"),
+            true,
+        ),
+        (
+            "xiaomi-token-plan-sgp",
+            Some("XIAOMI_TOKEN_PLAN_SGP_API_KEY"),
+            true,
+        ),
+        (
+            "xiaomi-token-plan-ams",
+            Some("XIAOMI_TOKEN_PLAN_AMS_API_KEY"),
+            true,
+        ),
         ("mimo", Some("MIMO_API_KEY"), true),
         ("xiaomi_plan", Some("XIAOMI_TOKEN_PLAN_API_KEY"), true),
         ("deepseek", Some("DEEPSEEK_API_KEY"), true),
@@ -123,6 +139,41 @@ async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
                 .as_anthropic()
                 .unwrap()
                 .empty_signature());
+        }
+    }
+    for (id, host) in [
+        ("xiaomi", "api"),
+        ("xiaomi-token-plan-cn", "token-plan-cn"),
+        ("xiaomi-token-plan-sgp", "token-plan-sgp"),
+        ("xiaomi-token-plan-ams", "token-plan-ams"),
+    ] {
+        use rpi_ai::{Api, InputModality, ThinkingLevel};
+        let models = &snapshot.provider_manifest(id).unwrap().models;
+        assert_eq!(models.len(), 3);
+        for (model, (name, rates)) in models.iter().zip([
+            ("mimo-v2.6-flash", [0.14, 0.28, 0.0028]),
+            ("mimo-v2.6-pro", [0.435, 0.87, 0.0036]),
+            ("mimo-v2.6-pro-ultraspeed", [4.35, 8.7, 0.036]),
+        ]) {
+            assert_eq!(model.id, name);
+            assert_eq!(model.api, Api::OpenaiCompletions);
+            assert_eq!(model.base_url, format!("https://{host}.xiaomimimo.com/v1"));
+            assert_eq!(model.input, [InputModality::Text, InputModality::Image]);
+            assert_eq!(
+                (model.context_window, model.max_tokens),
+                (1_048_576, 131_072)
+            );
+            assert!(model.reasoning && rpi_ai::model::prior_reasoning_is_replayed(model));
+            assert_eq!(
+                model.supported_thinking_levels(),
+                [ThinkingLevel::Off, ThinkingLevel::High]
+            );
+            let r = model.cost.rates;
+            assert_eq!(
+                [r.input, r.output, r.cache_read],
+                if id == "xiaomi" { rates } else { [0.0; 3] }
+            );
+            assert_eq!(r.cache_write, 0.0);
         }
     }
     let go = snapshot.provider_manifest("opencode-go").unwrap();
@@ -219,7 +270,7 @@ async fn exercise_requests(retention: rpi_ai::CacheRetention) {
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let mut seen = vec![];
-        for _ in 0..5 {
+        for _ in 0..9 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = vec![];
             let end = loop {
@@ -247,6 +298,22 @@ async fn exercise_requests(retention: rpi_ai::CacheRetention) {
                 "deepseek-v4-pro" => "deepseek",
                 "openrouter/auto" => "openrouter",
                 "kimi-k3" => "opencode-go",
+                "mimo-v2.6-flash" => {
+                    let route = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("x-provider-fixture: "))
+                        .unwrap();
+                    assert!(matches!(
+                        route,
+                        "xiaomi"
+                            | "xiaomi-token-plan-cn"
+                            | "xiaomi-token-plan-ams"
+                            | "xiaomi-token-plan-sgp"
+                    ));
+                    assert_eq!(body["thinking"]["type"], "disabled");
+                    assert!(body.get("reasoning_effort").is_none());
+                    route
+                }
                 "local" => "llama-cpp",
                 "default" => "proxy",
                 other => panic!("unexpected model {other}"),
@@ -291,8 +358,8 @@ async fn exercise_requests(retention: rpi_ai::CacheRetention) {
             } else {
                 assert!(!headers.contains("x-opencode-session:"));
             }
-            assert!(!seen.contains(&id));
-            seen.push(id);
+            assert!(!seen.iter().any(|other: &String| other == id));
+            seen.push(id.to_owned());
             let chunk = serde_json::json!({"choices":[{"index":0,"delta":{"content":id},"finish_reason":"stop"}]});
             let reply = format!("data: {chunk}\n\ndata: [DONE]\n\n");
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).as_bytes()).await.unwrap();

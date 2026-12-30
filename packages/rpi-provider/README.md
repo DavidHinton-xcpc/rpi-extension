@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-One native extension registers twelve inference providers and adds browser
+One native extension registers sixteen inference providers and adds browser
 sign-in for the host's OpenAI Responses provider. Models and credentials retain
 their own provider IDs in `models.json` and `auth.json`.
 
@@ -11,6 +11,10 @@ their own provider IDs in `models.json` and `auth.json`.
 | `github-copilot` | `gpt-5-mini` | GitHub.com device authorization |
 | `deepseek` | `deepseek-v4-pro`, `deepseek-flash` | `DEEPSEEK_API_KEY` or host-supplied credential |
 | `google` | Six Gemini models and latest aliases | `GEMINI_API_KEY` or host-supplied credential |
+| `xiaomi` | MiMo V2.6 Flash, Pro, Pro UltraSpeed | Pay as you go, `XIAOMI_API_KEY` |
+| `xiaomi-token-plan-cn` | Same three models | China, `XIAOMI_TOKEN_PLAN_CN_API_KEY` |
+| `xiaomi-token-plan-sgp` | Same three models | Singapore, `XIAOMI_TOKEN_PLAN_SGP_API_KEY` |
+| `xiaomi-token-plan-ams` | Same three models | Europe, `XIAOMI_TOKEN_PLAN_AMS_API_KEY` |
 | `mimo` | `mimo-v2.6-pro`, `mimo-v2.6-flash` | Pay as you go, `MIMO_API_KEY` |
 | `xiaomi_plan` | `mimo-v2.6-pro`, `mimo-v2.6-flash` | Token Plan, `XIAOMI_TOKEN_PLAN_API_KEY` |
 | `openrouter` | `openrouter/auto` | Browser authorization or `OPENROUTER_API_KEY` |
@@ -75,6 +79,27 @@ configuration for one provider.
 
 ## Xiaomi MiMo
 
+### Pi-compatible Chat Completions
+
+For new configurations, choose `xiaomi`, `xiaomi-token-plan-cn`, `xiaomi-token-plan-sgp`
+or `xiaomi-token-plan-ams` according to your billing account and region. Configure the key
+for each ID separately, including when switching from an Anthropic endpoint.
+
+```sh
+rpi auth login --provider xiaomi
+rpi --provider xiaomi --model mimo-v2.6-pro --thinking high
+rpi auth login --provider xiaomi-token-plan-cn
+rpi --provider xiaomi-token-plan-cn --model mimo-v2.6-flash --thinking off
+```
+
+All four use `openai-completions` and offer `mimo-v2.6-flash`, `mimo-v2.6-pro` and
+`mimo-v2.6-pro-ultraspeed` with text and image input. The bundled models expose `off` and
+`high`, send `thinking.type` and omit `reasoning_effort`. Same-model assistant history
+uses `reasoning_content`, with an empty string for messages without reasoning. Pay-as-you-go
+estimates use Pi 1.12.0 rates. Token Plan estimates are zero USD and usage consumes plan credits.
+
+### Existing Anthropic Messages endpoints
+
 Choose the provider that matches your key. Each provider has its own credential.
 
 ```sh
@@ -98,7 +123,7 @@ Bundled models support reasoning and text and image inputs. MiMo defaults to
 `compat.allowEmptySignature: true` so tool continuations keep unsigned thinking
 blocks separate from visible text within the same provider and model. Explicit
 compat settings take precedence. For custom model definitions, enable `reasoning`
-to request thinking. These defaults apply only to the two MiMo IDs above.
+to request thinking. These defaults apply only to `mimo` and `xiaomi_plan`.
 
 ## Browser sign-in
 

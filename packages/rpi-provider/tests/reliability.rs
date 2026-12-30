@@ -42,7 +42,7 @@ fn providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
         &session,
         tokio::runtime::Handle::current(),
     );
-    assert_eq!(providers.len(), 12);
+    assert_eq!(providers.len(), 16);
     (session, providers)
 }
 
@@ -982,5 +982,65 @@ async fn mimo_replays_empty_signature_thinking_after_tool_use() {
             .unwrap();
         assert_eq!(last.stop_reason, StopReason::Stop);
         assert_eq!(Content::text_only(&last.content, ""), "done");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn xiaomi_chat_preserves_only_same_model_reasoning_on_tool_continuation() {
+    let (_session, providers) = providers();
+    for provider in providers
+        .iter()
+        .filter(|p| p.id() == "xiaomi" || p.id().starts_with("xiaomi-token-plan-"))
+    {
+        let mut fixture = Fixture::new(vec![(Duration::ZERO, frame("done", true))], true).await;
+        let mut model = model(provider.as_ref(), &fixture);
+        if provider.id() == "xiaomi-token-plan-cn" {
+            // Simulate a custom models.json replacement without catalog compat.
+            model.compat = None;
+        }
+        let mut prior = AssistantMessage::empty(model.api.clone(), &model.provider, &model.id, 0);
+        prior.content = vec![
+            Content::thinking("foreign thought"),
+            Content::text("prior answer"),
+        ];
+        let mut own = prior.clone();
+        prior.provider = "different".into();
+        own.content = vec![
+            Content::thinking("current thought"),
+            Content::tool_call("call_1", "lookup", json!({})),
+        ];
+        own.stop_reason = StopReason::ToolUse;
+        let tool = rpi_ai::ToolResultMessage {
+            role: Default::default(),
+            tool_call_id: "call_1".into(),
+            tool_name: "lookup".into(),
+            content: vec![Content::text("result")],
+            details: None,
+            usage: None,
+            added_tool_names: vec![],
+            is_error: false,
+            timestamp: 1,
+        };
+        let ctx = Context::new(vec![prior.into(), own.into(), tool.into()]);
+        let mut opts = options(Duration::from_secs(2));
+        opts.reasoning = Some(ThinkingLevel::High);
+        let stream = provider.stream_simple(&model, &ctx, &opts).await;
+        let message = tokio::time::timeout(Duration::from_secs(4), stream.result())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.stop_reason, StopReason::Stop, "{message:?}");
+        let request = (&mut fixture.request).await.unwrap();
+        assert_eq!(request["thinking"], json!({"type":"enabled"}));
+        assert!(request.get("reasoning_effort").is_none());
+        assert!(!request.to_string().contains("foreign thought"));
+        let messages = &request["messages"];
+        assert_eq!(messages[0]["content"], "prior answer");
+        assert_eq!(messages[0]["reasoning_content"], "");
+        assert_eq!(messages[1]["reasoning_content"], "current thought");
+        assert_eq!(messages[1]["content"], Value::Null);
+        assert_eq!(messages[1]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(messages[2]["tool_call_id"], "call_1");
+        fixture.finish().await;
     }
 }

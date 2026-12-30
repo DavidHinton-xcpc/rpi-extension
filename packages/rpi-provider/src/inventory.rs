@@ -14,6 +14,10 @@ const PROVIDERS: &[(&str, &str, Api)] = &[
     ("opencode-go", "Anomaly", Api::OpenaiCompletions),
     ("openrouter", "OpenRouter", Api::OpenaiCompletions),
     ("proxy", "Self-hosted", Api::OpenaiCompletions),
+    ("xiaomi", "Xiaomi", Api::OpenaiCompletions),
+    ("xiaomi-token-plan-ams", "Xiaomi", Api::OpenaiCompletions),
+    ("xiaomi-token-plan-cn", "Xiaomi", Api::OpenaiCompletions),
+    ("xiaomi-token-plan-sgp", "Xiaomi", Api::OpenaiCompletions),
     ("xiaomi_plan", "Xiaomi", Api::AnthropicMessages),
 ];
 

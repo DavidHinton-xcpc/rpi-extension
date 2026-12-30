@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.1.21](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.20...rpi-provider-v0.1.21) - 2026-12-30
+
+### Added
+
+- Add Pi-compatible Xiaomi MiMo Chat Completions for pay-as-you-go and Token Plan accounts in China, Singapore and Europe. Each endpoint has its own credentials and offers Flash, Pro and Pro UltraSpeed.
+
+### Fixed
+
+- Keep other models’ thinking out of MiMo requests when switching providers, protocols or models. Preserve visible replies and tool results, including on the original Anthropic Messages endpoints.
+
 ## [0.1.20](https://github.com/pi-rust/rpi-extension/compare/rpi-provider-v0.1.19...rpi-provider-v0.1.20) - 2026-12-29
 
 ### Added

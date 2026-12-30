@@ -13,6 +13,10 @@
 | `github-copilot` | `gpt-5-mini` | GitHub.com 设备码授权 |
 | `deepseek` | `deepseek-v4-pro`、`deepseek-flash` | 必须认证，`DEEPSEEK_API_KEY` |
 | `google` | 6 个 Gemini 目录模型及 latest 别名 | 必须认证，`GEMINI_API_KEY` |
+| `xiaomi` | MiMo V2.6 Flash、Pro、Pro UltraSpeed | 按量付费，`XIAOMI_API_KEY` |
+| `xiaomi-token-plan-cn` | 同上 | 中国区，`XIAOMI_TOKEN_PLAN_CN_API_KEY` |
+| `xiaomi-token-plan-sgp` | 同上 | 新加坡，`XIAOMI_TOKEN_PLAN_SGP_API_KEY` |
+| `xiaomi-token-plan-ams` | 同上 | 欧洲，`XIAOMI_TOKEN_PLAN_AMS_API_KEY` |
 | `mimo` | `mimo-v2.6-pro`、`mimo-v2.6-flash` | 按量付费，`MIMO_API_KEY` |
 | `xiaomi_plan` | `mimo-v2.6-pro`、`mimo-v2.6-flash` | Token Plan，`XIAOMI_TOKEN_PLAN_API_KEY` |
 | `openrouter` | `openrouter/auto` | 浏览器授权或 `OPENROUTER_API_KEY` |
@@ -23,7 +27,7 @@
 | `antigravity` | `antigravity-gemini-3.8-flash` 等 6 个目录模型 | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 | `openai-codex` | 11 个模型，包括 `gpt-6.3-astra` | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 
-包名 `rpi-provider` 与 provider ID 不同。一次安装注册十二份目录，认证仍按 provider ID
+包名 `rpi-provider` 与 provider ID 不同。一次安装注册十六份目录，认证仍按 provider ID
 隔离，不能借用 `OPENAI_API_KEY` 或其他供应商的 key。已有 models.json、auth.json 的
 provider ID 不变，无需合并凭据。匿名目录就绪不代表本地服务已经启动，使用时指定 provider。
 
@@ -82,6 +86,21 @@ rpi --provider proxy --model default --base-url http://localhost:8080/v1
 扩展为 `github-copilot`、`openai`、`openrouter`、`opencode-go`、`workbuddy`、`antigravity` 和 `openai-codex` 注册 OAuth 登录。
 
 ## 小米 MiMo
+
+### 与原版 Pi 对齐的 Chat Completions 入口
+
+新配置可按计费方式和区域选择 `xiaomi`、`xiaomi-token-plan-cn`、`xiaomi-token-plan-sgp` 或 `xiaomi-token-plan-ams`。四个入口分别读取自己的密钥。切换 ID 时请为新入口单独配置凭据。
+
+```sh
+rpi auth login --provider xiaomi
+rpi --provider xiaomi --model mimo-v2.6-pro --thinking high
+rpi auth login --provider xiaomi-token-plan-cn
+rpi --provider xiaomi-token-plan-cn --model mimo-v2.6-flash --thinking off
+```
+
+四个入口使用 `openai-completions`，均提供 `mimo-v2.6-flash`、`mimo-v2.6-pro` 和 `mimo-v2.6-pro-ultraspeed`。内置模型支持文本和图片输入，思考档位为 `off` 和 `high`。请求通过 `thinking.type` 控制思考，省略 `reasoning_effort`。同模型的历史推理通过 `reasoning_content` 回传，没有推理时使用空字符串。按量付费价格采用 Pi 1.12.0 的估算值，订阅入口的美元估算为零，实际消耗以套餐为准。
+
+### 保留的 Anthropic Messages 入口
 
 按密钥类型选择对应的提供方。两个入口分别保存凭据，不能混用。
 
@@ -271,7 +290,8 @@ cargo test -p rpi-provider --lib antigravity
 src/lib.rs             # 唯一 export_plugin! 入口，登记所有模块
 src/registration.rs    # 各模块共用 ABI 适配，复用 rpi_plugin_sdk::provider
 src/deepseek.rs        # DeepSeek 目录、思考和工具续轮
-src/mimo.rs            # 小米 MiMo 按量和订阅目录、空签名思考回传
+src/mimo.rs            # 小米 MiMo Anthropic 兼容入口和历史回传
+src/mimo/completions.rs # 小米 MiMo 按量与分区订阅 Chat Completions 目录
 src/openrouter.rs      # OpenRouter 目录及 HTTP-Referer / X-Title
 src/llama_cpp/         # 本地推理、模型查询、服务管理
 src/proxy/             # 通用代理推理
