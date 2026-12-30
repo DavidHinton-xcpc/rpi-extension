@@ -27,6 +27,10 @@ import {
   X,
 } from "lucide-react";
 import { api, type Project, type SessionSummary } from "./api";
+import {
+  readCollapsedProjects,
+  writeCollapsedProjects,
+} from "./projectCollapse";
 import { translate, type Language } from "./i18n";
 import { SessionAnswerBadge, SessionIssueBadge } from "./SessionIssueBadge";
 import { SessionSearch } from "./SessionSearch";
@@ -1002,17 +1006,9 @@ export function ProjectSidebar({
 }: SidebarProps) {
   const zh = language === "zh";
   const [archived, setArchivedView] = useState(false);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
-    try {
-      return new Set(
-        JSON.parse(
-          localStorage.getItem("rpi-collapsed-projects") ?? "[]",
-        ) as string[],
-      );
-    } catch {
-      return new Set();
-    }
-  });
+  const [collapsed, setCollapsed] = useState<Set<string>>(() =>
+    readCollapsedProjects(),
+  );
   const [openMenu, setMenu] = useState<string>("");
   const [pending, setPending] = useState("");
   const [selectMode, setSelectMode] = useState(false);
@@ -1028,14 +1024,7 @@ export function ProjectSidebar({
   const menuPopup = useMenu(Boolean(openMenu), menuPosition);
   const recentScroll = useAutoHideScrollbar();
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        "rpi-collapsed-projects",
-        JSON.stringify([...collapsed]),
-      );
-    } catch {
-      /* optional preference */
-    }
+    writeCollapsedProjects(collapsed);
   }, [collapsed]);
   useEffect(() => {
     if (!openMenu) return;
