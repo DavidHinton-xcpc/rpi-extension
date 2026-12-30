@@ -585,25 +585,33 @@ impl Service {
                 let _ = socket;
                 return Err("local Host socket requires Unix-domain sockets".into());
             }
-        } else if cfg!(unix) {
-            let pool_launch = match &self.native_launch {
-                None => Some(crate::host::NativeLaunch::default()),
-                Some(extra) => extra.try_lock().ok().map(|g| g.clone()),
-            };
-            let mut pooled = None;
-            if let Some(launch) = pool_launch {
-                if let Some(result) =
-                    crate::host::shared_pool::try_open(&options, fork_cut, &startup, &launch).await
-                {
-                    pooled = Some(result?);
+        } else {
+            #[cfg(unix)]
+            {
+                let pool_launch = match &self.native_launch {
+                    None => Some(crate::host::NativeLaunch::default()),
+                    Some(extra) => extra.try_lock().ok().map(|g| g.clone()),
+                };
+                let mut pooled = None;
+                if let Some(launch) = pool_launch {
+                    if let Some(result) =
+                        crate::host::shared_pool::try_open(&options, fork_cut, &startup, &launch)
+                            .await
+                    {
+                        pooled = Some(result?);
+                    }
+                }
+                match pooled {
+                    Some(session) => session,
+                    None => {
+                        spawn_stdio_session(self, options, startup, fork_cut, reopening).await?
+                    }
                 }
             }
-            match pooled {
-                Some(session) => session,
-                None => spawn_stdio_session(self, options, startup, fork_cut, reopening).await?,
+            #[cfg(not(unix))]
+            {
+                spawn_stdio_session(self, options, startup, fork_cut, reopening).await?
             }
-        } else {
-            spawn_stdio_session(self, options, startup, fork_cut, reopening).await?
         };
         if let Some(tools) = client_tools {
             if let Err(error) = session.configure_client_tools(tools, project).await {

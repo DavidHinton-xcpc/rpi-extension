@@ -37,25 +37,6 @@ pub(crate) async fn connect(path: &Path) -> Result<UnixStream, String> {
     Ok(stream)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) async fn open(
-    path: &Path,
-    options: &SessionOptions,
-    fork_cut: Option<&str>,
-    resource_file: Option<&resources::StartupFile>,
-) -> Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Value), String> {
-    open_params(
-        path,
-        options,
-        fork_cut,
-        fork_cut.map(|_| true),
-        false,
-        false,
-        resource_file,
-    )
-    .await
-}
-
 pub(super) async fn open_params(
     path: &Path,
     options: &SessionOptions,
