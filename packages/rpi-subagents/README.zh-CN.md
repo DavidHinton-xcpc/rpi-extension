@@ -4,6 +4,8 @@
 
 `delegate_task` 通过宿主的 `IndependentRun` 创建内存子会话。子会话沿用当前模型绑定、工作目录和工具，调用者需要在 `task` 里提供完整任务上下文。
 
+子会话排除 `delegate_task`、`subagent`、`plan`、`dispatch`、四个父目标工具和 `intercom_*`。主会话已启用的 `ask_user`、`zoom` 和 `search` 仍可使用。提问和审批通过父会话的交互界面处理。
+
 ## 委派一个任务
 
 ```json

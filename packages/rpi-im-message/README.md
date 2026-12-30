@@ -17,6 +17,8 @@ a `card` alias.
 
 ## `im_message_server` tool contract
 
+The tool is off by default. Start the host with `RPI_IM_MESSAGE_TOOLS=1` to register it. The `--im-message-server` entry point, configured acknowledgements and automatic replies work independently. Enabling the tool exposes external sends, which still require authorization for the content and destination.
+
 Arguments are a JSON object. Top-level fields are optional in the registered
 schema; requirements below depend on the action. Top-level unknown fields are
 not rejected; inline card fields are also supported inside content.

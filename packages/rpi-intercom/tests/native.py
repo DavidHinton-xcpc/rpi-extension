@@ -98,7 +98,15 @@ class Rpc:
             assert self.process.returncode == 0, "".join(self.errors)
 
 
-def worktree_smoke(command, env, root, received, release, writer_results):
+def assert_check_tools(request, enabled):
+    # Check the actual provider payload across native RPC versions.
+    tools = {t["function"]["name"]: t["function"] for t in request["tools"]}
+    assert ("intercom_check" in tools) == enabled, sorted(tools)
+    fields = tools["intercom_integrate"]["parameters"]["properties"]
+    assert ("check" in fields) == enabled, sorted(fields)
+
+
+def worktree_smoke(command, env, root, received, release, writer_results, requests):
     repo = root / "fixture repo"
     repo.mkdir()
     def git(*args, cwd=repo):
@@ -166,6 +174,7 @@ time.sleep(60)
     try:
         parent = rpc.call("get_state")["sessionId"]
         rpc.tool("spawn", role="writer", writePaths=["../escape"], expect_error=True)
+        assert_check_tools(requests[-1], True)
         rpc.tool("spawn", role="writer", writePaths=[".git/config"], expect_error=True)
         created = rpc.tool("spawn", role="writer", writePaths=paths, persist=True)
         worker = created["workerId"]
@@ -714,7 +723,10 @@ def smoke(rpi, extension, mess, rounds=0, herdr=None):
                        "--no-context-files", "--no-prompt-templates", "--approve"]
             rpc = Rpc(command, env, root)
             try:
-                assert rpc.tool("list")["workers"] == []
+                listing = rpc.tool("list")
+                assert_check_tools(requests[-1], False)
+                assert listing["workers"] == []
+                assert listing["checks"]["available"] == [] and listing["checks"]["reason"]
                 panel = rpc.call("execute_command", command="/intercom", args="panel on")
                 assert "enabled" in panel["text"], panel
                 rpc.tool("spawn", role="forbidden", read=True, expect_error=True)
@@ -802,7 +814,7 @@ def smoke(rpi, extension, mess, rounds=0, herdr=None):
             coordination.exercise(Rpc, command, env, root, workers)
             live_tools.exercise(Rpc, command, env, root, live, received, extension)
             if os.name == "posix":
-                worktree_smoke(command, env, root, received, release, writer_results)
+                worktree_smoke(command, env, root, received, release, writer_results, requests)
                 shared.exercise(Rpc, command, env, root, received, release, writer_results)
             if herdr:
                 herdr_live.exercise(Rpc, command, env, root, herdr)

@@ -69,7 +69,7 @@ rpi
 | [rpi-workflow](packages/rpi-workflow/README.md) | 创建、修改、检查和运行带版本的项目流程，复用当前会话中的 rpi 工具 |
 | [rpi-orchestrator](packages/rpi-orchestrator/README.md) | 通过 `subagent`、`plan`、`dispatch` 实现有边界的子代理与任务图 |
 | [rpi-lens](packages/rpi-lens/README.md) | 用 `code_lens` 检查代码 |
-| [rpi-codegraph](packages/rpi-codegraph/README.md) | 用 `codegraph_*` 查询索引化的符号、源码与关系（自动初始化并同步索引） |
+| [rpi-codegraph](packages/rpi-codegraph/README.md) | 加载时在 `PATH` 找到 CLI 才注册 `codegraph_*`，查询时自动初始化并同步索引 |
 | [rpi-todo](packages/rpi-todo/README.md) | 用 `todo` 跟踪任务 |
 | [rpi-background-tasks](packages/rpi-background-tasks/README.md) | 用 `background` 运行长命令，用 `jobs` 查看状态 |
 | [rpi-goal](packages/rpi-goal/README.md) | 用 `goal` 维护持久化的项目目标 |
@@ -86,7 +86,7 @@ rpi
 | [rpi-office](packages/rpi-office/README.zh-CN.md) | 通过 Office 加载项桥接操作 Excel、Word 和 PowerPoint 文档 |
 | [rpi-voice](packages/rpi-voice/README.md) | 用 `/voice` 做语音听写与朗读回复；默认启用离线语音识别 |
 | [rpi-run-stats](packages/rpi-run-stats/README.md) | 在 TUI 中实时显示用量、耗时与成本 |
-| [rpi-langfuse](packages/rpi-langfuse/README.md) | 用 Langfuse 导出 trace 并管理 score 与 prompt |
+| [rpi-langfuse](packages/rpi-langfuse/README.md) | 自动将代理运行追踪上报到 Langfuse |
 | [rpi-provider](packages/rpi-provider/README.md) | 集成云端与本地模型提供方，支持浏览器登录 |
 | [rpi-server](packages/rpi-server/README.md) | 用 `--server`（`--server-ws`）提供 TCP JSONL 或 WebSocket 请求与流式订阅服务 |
 | [rpi-a2a](packages/rpi-a2a/README.md) | 通过原生 rpi 或 Mess 房间处理 A2A 1.0 客户端发来的文本任务 |
@@ -352,6 +352,8 @@ rpi --im-message-server --im-profile feishu-main
 
 若 `.rpi/im.json`（或 `~/.rpi/agent/im.json`）中已设置 `defaultProfile`，profile 参数可省略。
 启动进程前请通过该 profile 对应的环境变量提供应用密钥。
+
+`--server` 和 Langfuse 自动追踪均不注册模型工具。需要模型管理 IM 连接或收发消息时，在原生宿主启动前设置 `RPI_IM_MESSAGE_TOOLS=1`。无头 IM 服务可独立运行。
 
 ## 发布与预编译扩展
 

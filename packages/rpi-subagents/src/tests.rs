@@ -362,7 +362,23 @@ fn forwards_deltas_and_returns_delegation_metadata_then_disposes() {
     let (tx, rx) = mpsc::channel();
     run_request(
         request(),
-        &[json!("read"), json!("delegate_task")],
+        &[
+            json!("read"),
+            json!("delegate_task"),
+            json!("subagent"),
+            json!("plan"),
+            json!("dispatch"),
+            json!("goal"),
+            json!("goal_complete"),
+            json!("goal_blocked"),
+            json!("goal_wait"),
+            json!("intercom_spawn"),
+            json!("intercom_list"),
+            json!("intercom_integrate"),
+            json!("ask_user"),
+            json!("zoom"),
+            json!("search"),
+        ],
         &*action,
         tx,
         Arc::new(AtomicBool::new(false)),
@@ -382,7 +398,7 @@ fn forwards_deltas_and_returns_delegation_metadata_then_disposes() {
     assert_eq!(
         calls[0]["args"],
         json!({
-            "op":"start", "tools":["read"], "maxTurns":8, "timeoutSeconds":300,
+            "op":"start", "tools":["read","ask_user","zoom","search"], "maxTurns":8, "timeoutSeconds":300,
             "input":"You are a delegated worker subagent. Complete the task in at most 8 turns. Do not delegate, spawn, or ask another agent to do work. Work only in the current project and return a concise final report.\n\nTask:\ninspect"
         })
     );

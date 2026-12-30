@@ -6,7 +6,7 @@ static WORKER_TEST: Mutex<()> = Mutex::new(());
 
 #[test]
 fn registered_schema_has_all_supported_commands_and_no_endpoint_override() {
-    let schema = schema();
+    let schema = schema(true);
     assert_eq!(rpi_plugin_sdk::stb_text!(schema.name), "host");
     let parameters: Value =
         serde_json::from_str(&rpi_plugin_sdk::stb_text!(schema.parameters)).unwrap();
@@ -56,6 +56,17 @@ fn registered_schema_has_all_supported_commands_and_no_endpoint_override() {
 
 #[test]
 fn missing_configuration_is_not_sent_and_starts_no_worker() {
+    let diagnostic = schema(false);
+    assert_eq!(rpi_plugin_sdk::stb_text!(diagnostic.name), "host");
+    let parameters = rpi_plugin_sdk::stb_text!(diagnostic.parameters);
+    assert!(parameters.len() < 512);
+    assert!(!parameters.contains("__rpi"));
+    let params: Value = serde_json::from_str(&parameters).unwrap();
+    assert_eq!(params["x-rpi-result-envelope"], 1);
+    assert_eq!(params["required"], json!(["command"]));
+    assert_eq!(params["properties"]["command"]["required"], json!(["op"]));
+    assert!(params["properties"]["command"].get("oneOf").is_none());
+    assert!(rpi_plugin_sdk::stb_text!(diagnostic.description).contains("not_sent"));
     let mut drive = Drive::start(
         r#"{"command":{"op":"status"}}"#,
         &Err("operator configuration required"),

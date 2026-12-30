@@ -219,7 +219,26 @@ extern "C" fn destroy(handle: StepHandle) {
     }
 }
 
-fn schema() -> StableToolSchema {
+fn schema(configured: bool) -> StableToolSchema {
+    // Invalid/missing configuration is frozen for this image. Keep the same
+    // dispatcher and result envelope so existing callers still get not_sent.
+    if !configured {
+        return StableToolSchema {
+            name: StbString::from_string("host".into()),
+            description: StbString::from_string(
+                "Shared Host unavailable. Set RPI_SHARED_HOST_CONFIG to a valid private file before startup. Only use {\"command\":{\"op\":\"status\"}} to diagnose configuration. Returns not_sent without connecting. Never pass credentials or endpoints.".into(),
+            ),
+            parameters: StbString::from_string(json!({
+                "type":"object", "x-rpi-result-envelope":1, "additionalProperties":true,
+                "required":["command"],
+                "properties":{
+                    "command":{"type":"object", "required":["op"],
+                        "properties":{"op":{"type":"string","description":"Use status for local diagnostics."}}}
+                }
+            }).to_string()),
+        };
+    }
+
     StableToolSchema {
         name: StbString::from_string("host".into()),
         description: StbString::from_string(
@@ -249,8 +268,8 @@ rpi_plugin_sdk::export_plugin!(|api| {
     let Some(register) = api.register_tool else {
         return 1;
     };
-    CONFIG.get_or_init(config::from_environment);
-    let schema = schema();
+    let config = CONFIG.get_or_init(config::from_environment);
+    let schema = schema(config.is_ok());
     register(
         &schema,
         execute,

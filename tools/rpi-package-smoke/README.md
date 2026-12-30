@@ -21,8 +21,12 @@ ignored Rust tests serially because several plugins use process-global state.
 For an isolated loader check after staging the release libraries, point Cargo
 at this crate's manifest from the workspace root. Use the staged directory to
 keep libraries from earlier builds out of the exact tool-set assertion.
+The test-only `PATH` includes a CodeGraph stub for registration. It fails if
+invoked and does not create an index.
 
 ```sh
+PATH="$PWD/tools/rpi-package-smoke/fixtures:$PATH" \
+RPI_IM_MESSAGE_TOOLS=1 \
 RPI_SMOKE_PLUGIN_DIR="$PWD/target/smoke-plugins" \
   cargo test --manifest-path tools/rpi-package-smoke/Cargo.toml \
   release_plugins_load_and_execute -- --ignored --test-threads=1
@@ -39,3 +43,17 @@ voice command/event test uses `RPI_VOICE_DLL` and runs in the regular test set
 outside the task's `--ignored` selection. These checks exercise built libraries
 against the checkout's loader. Package-level native CLI tests provide separate
 coverage of the executable and its startup behavior. [Loader and voice tests](src/lib.rs) · [Fixture lookup](src/fixtures.rs) · [MCP tests](src/mcp_smoke.rs)
+
+Use loopback model and trace endpoints to check the optional IM tool, absence of RPC and Langfuse tools and continued automatic tracing.
+
+```sh
+cargo build --locked -p rpi-server -p rpi-im-message -p rpi-langfuse
+python3 tools/rpi-package-smoke/verify-management-tools.py --rpi /absolute/path/to/rpi --libraries target/debug
+```
+
+Verify print and RPC tool selection, dialog answers and cancellation, and both delegation paths with an isolated local model. The script loads the specified build in a temporary profile.
+
+```sh
+cargo build --locked -p rpi-ask-user -p rpi-goal -p rpi-intercom -p rpi-optchat -p rpi-orchestrator -p rpi-subagents
+python3 tools/rpi-package-smoke/verify-child-tools.py --rpi /absolute/path/to/rpi --libraries target/debug
+```

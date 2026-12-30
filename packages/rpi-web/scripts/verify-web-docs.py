@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -229,7 +230,8 @@ def web_case(rpi, web_command, env, project, root, expect_platform, endpoint=Non
                     break
             else:
                 raise AssertionError("session event stream closed before settlement")
-        assert_requests(start, enabled, calls, question, platform=enabled and expect_platform)
+        platform = enabled and expect_platform
+        assert_requests(start, enabled, calls, question, file_links=platform, platform=platform)
 
     with process(command, project, env, root / "web.log") as server:
         wait_for(lambda: api("/health")["ok"], server)
@@ -319,6 +321,10 @@ def smoke(rpi, web, extension, expect_platform):
                    and not key.startswith(("RPI_", "XDG_"))}
             env.update(HOME=str(root), RPI_CODING_AGENT_DIR=str(agent), NO_PROXY="127.0.0.1,localhost")
 
+            # Load the extension in the native children, including the shared host.
+            extensions = agent / "extensions"
+            extensions.mkdir()
+            shutil.copy2(extension, extensions / extension.name)
             standalone = root / "standalone"
             standalone.mkdir()
             web_case(rpi, [web, "--config"], env, project, standalone, expect_platform)
@@ -339,11 +345,11 @@ def smoke(rpi, web, extension, expect_platform):
                        "--no-session"], env, project)
             try:
                 rpc.prompt()
-                assert_requests(start, False, 1, file_links=True)
+                assert_requests(start, False, 1)
             finally:
                 rpc.close()
             assert rpc.process.returncode == 0, "".join(rpc.errors)
-            print("PASS independent native RPC retains the existing file-link hook and does not receive Web tools or the platform prompt")
+            print("PASS independent native RPC receives no Web tools, platform prompt or file-link guide")
     finally:
         server.shutdown()
         server.server_close()

@@ -83,7 +83,7 @@ rpi
 | [rpi-workflow](packages/rpi-workflow/README.md) | Create, revise, check, and run versioned project workflows over rpi tools |
 | [rpi-orchestrator](packages/rpi-orchestrator/README.md) | Bounded child agents and task graphs with `subagent`, `plan` and `dispatch` |
 | [rpi-lens](packages/rpi-lens/README.md) | Inspect code with `code_lens` |
-| [rpi-codegraph](packages/rpi-codegraph/README.md) | Query indexed symbols, source, and relationships with `codegraph_*` (automatically initializes/syncs the index) |
+| [rpi-codegraph](packages/rpi-codegraph/README.md) | Expose `codegraph_*` when the CLI is on `PATH` at load time. Queries initialize and sync the index. |
 | [rpi-todo](packages/rpi-todo/README.md) | Track tasks with `todo` |
 | [rpi-background-tasks](packages/rpi-background-tasks/README.md) | Run long commands with `background` and inspect them with `jobs` |
 | [rpi-goal](packages/rpi-goal/README.md) | Maintain a persistent project objective with `goal` |
@@ -100,7 +100,7 @@ rpi
 | [rpi-office](packages/rpi-office/README.md) | Operate Excel, Word, and PowerPoint documents through the Office add-in bridge |
 | [rpi-voice](packages/rpi-voice/README.md) | Dictation and spoken replies with `/voice`; offline STT enabled by default |
 | [rpi-run-stats](packages/rpi-run-stats/README.md) | Display live usage, timing and cost in the TUI |
-| [rpi-langfuse](packages/rpi-langfuse/README.md) | Export traces and manage scores and prompts with Langfuse |
+| [rpi-langfuse](packages/rpi-langfuse/README.md) | Automatically export agent traces to Langfuse |
 | [rpi-provider](packages/rpi-provider/README.md) | Add hosted and local model providers with browser sign-in |
 | [rpi-server](packages/rpi-server/README.md) | Serve TCP JSONL or WebSocket requests and streaming subscriptions with `--server` (`--server-ws`) |
 | [rpi-a2a](packages/rpi-a2a/README.md) | Serve text tasks to A2A 1.0 clients using native rpi or a Mess room |
@@ -387,6 +387,10 @@ rpi --im-message-server --im-profile feishu-main
 The profile is optional when `defaultProfile` is set in `.rpi/im.json` (or
 `~/.rpi/agent/im.json`). Set the app secret through the profile's environment
 variable before starting the process.
+
+`--server` and Langfuse tracing register no model tools. To let the model
+manage IM connections and messages, set `RPI_IM_MESSAGE_TOOLS=1` before
+starting the native host. The headless IM service works independently.
 
 ## Releases and prebuilt extensions
 

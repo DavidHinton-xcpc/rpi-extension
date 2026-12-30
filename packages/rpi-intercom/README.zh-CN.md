@@ -4,7 +4,7 @@
 
 让主会话创建常驻的本机 Worker。每个 Worker 都有独立的 rpi 进程，追问时保留自己的上下文。每轮结束后，扩展把最终答复发回主会话。本地协作无需启动 Mess 服务。独立会话可以按需接入同一 Mess 房间。
 
-> v0.2.0 提供 21 个主会话工具，支持项目协调、团队模板、回合内协作和交接。参见[原版 21 项工具对照与双端验收](tests/PARITY.md)。
+> v0.2.0 最多提供 21 个主会话工具，支持项目协调、团队模板、回合内协作和交接。参见[原版 21 项工具对照与双端验收](tests/PARITY.md)。
 
 ## 从 GitHub 安装
 
@@ -165,6 +165,8 @@ Unix 上可在 `intercom_spawn` 中使用 `sharedPaths`，例如 `{"role":"编�
 
 ## 运行受控检查
 
+主会话默认提供 20 个工具。Unix 下加载扩展时若 `RPI_INTERCOM_CHECKS` 配置有效，还会提供 `intercom_check` 和 `intercom_integrate` 的 `check` 参数。项目范围和父会话权限仍在每次调用时检查。编排器子进程不加载协调工具，专用 Worker 的 `intercom_worker` 保持可用。
+
 检查默认关闭，只有主会话能发起。启动前由操作者设置 `RPI_INTERCOM_CHECKS`，扩展加载时读取一次。下面的例子使用 Python，并假设仓库根目录中有 `tests`。请替换为可信项目和本机可执行文件的绝对路径。
 
 ```sh
@@ -262,6 +264,6 @@ python3 -Bu packages/rpi-intercom/tests/installed.py \
   --mess "$PWD/target/release/rpi-mess" --rounds 20
 ```
 
-脚本复用发布归档工具，在临时项目中解包并核对 SHA-256，再用 `rpi import extension` 安装，检查已登记的库、实际加载路径、21 个模型工具和 `/intercom`。macOS 安装器可能重新签名，脚本会单独验证安装后的签名与登记摘要。测试使用独立的本机模拟模型和临时房间，结束后移除项目快照。`--rounds 20` 会额外启动 6 名 Worker，各执行 20 轮。设为 `0` 可跳过并发测试。
+脚本复用发布归档工具，在临时项目中解包并核对 SHA-256，再用 `rpi import extension` 安装，检查已登记的库、实际加载路径、20 个默认工具和 `/intercom`。macOS 安装器可能重新签名，脚本会单独验证安装后的签名与登记摘要。测试使用独立的本机模拟模型和临时房间，结束后移除项目快照。`--rounds 20` 会额外启动 6 名 Worker，各执行 20 轮。设为 `0` 可跳过并发测试。
 
 在 Linux 或 macOS 上可附加 `--herdr /Herdr/可执行文件的绝对路径`，运行隔离的 Herdr v0.9.5 窗格验收。

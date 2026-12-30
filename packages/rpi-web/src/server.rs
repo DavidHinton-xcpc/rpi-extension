@@ -304,8 +304,10 @@ mod tests {
     #[test]
     fn explicit_assets_override_the_embedded_bundle() {
         let dir = std::env::temp_dir().join(format!("rpi-web-assets-{}", std::process::id()));
-        let mut config = AppConfig::default();
-        config.assets = Some(dir.clone());
+        let config = AppConfig {
+            assets: Some(dir.clone()),
+            ..AppConfig::default()
+        };
         assert_eq!(asset_root(&config), Some(dir));
     }
 }

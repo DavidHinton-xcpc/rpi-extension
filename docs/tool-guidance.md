@@ -47,25 +47,24 @@ uses the existing `StableToolSchema` registration contract, not a new ABI slot.
 
 ## Tool coverage
 
-The guidance review covers 35 tools in these 17 extensions plus the native host:
+The guidance review covers the following extensions and native host tools.
+The RPC listener and Langfuse exporter register no model tools.
 
 | Extension | Tools | Important contract |
 | --- | --- | --- |
-| rpi-ask-user | ask_user | Interactive UI, canonical inline option/question shapes, confirmation versus selection |
-| rpi-codegraph | search, callers, callees, impact, explore, node, status, files (all codegraph_ prefixed) | CLI requirement, automatic index initialization/sync writes, bounded best-effort results |
+| rpi-ask-user | ask_user | Omitted by default for explicit print/JSON runs. Interactive UI, canonical inline option/question shapes, confirmation versus selection |
+| rpi-codegraph | search, callers, callees, impact, explore, node, status, files (all codegraph_ prefixed) | CLI on `PATH` at registration, automatic index initialization/sync writes, bounded best-effort results |
 | rpi host | durable | Host-owned branch checkpoints/recovery/manual queue; no automatic replay or scheduling |
 | rpi-edit-diagnostics | edit | Read first, snapshot-based replacements, exact/normalized matching and failure limits |
 | rpi-goal | goal | Branch-scoped objective, replacement/update and budget semantics |
-| rpi-im-message | im_message_server | External sends, destructive FIFO receive, connection cleanup and uncertain delivery |
-| rpi-langfuse | langfuse_score, langfuse_prompt, langfuse_trace | Action requirements, remote writes, named prompt lookup and one-page trace limits |
+| rpi-im-message | im_message_server | Requires `RPI_IM_MESSAGE_TOOLS=1`. External sends, destructive FIFO receive, connection cleanup and uncertain delivery |
 | rpi-lens | code_lens | Allowlisted diagnostics, working directory, build side effects and exit-code interpretation |
 | rpi-mcp-adapter | mcp_request, mcp_call, mcp_list, mcp_resource | Raw versus managed sessions, target selection, untrusted remote data and subscription cleanup |
 | rpi-optchat | zoom, search | Session-branch memory log, extractive summary view, power-of-two block navigation and paged character offsets |
 | rpi-orchestrator | subagent, plan, dispatch | Self-contained tasks, shared workspace, typed DAG nodes and explicit acceptance |
 | rpi-permissions | permissions | User-authorized policy mutation, grant-deny versus rule removal, effective-policy checks |
 | rpi-plan-mode | plan_mode_start, plan_mode_complete | Read-only design/review, not execution or automatic approval |
-| rpi-server | rpc_server, rpc_client | TCP listener/child lifecycle, secret tokens, approval and nested protocol errors |
-| rpi-subagents | delegate_task | Host-managed bounded child, inherited binding, shared files/state and report verification |
+| rpi-subagents | delegate_task | Host-managed bounded child, inherited UI and project tools, no nested delegation or parent goal and Intercom management, report verification |
 | rpi-todo | todo | Native-session list, returned stable IDs, explicit clearing |
 | rpi-webfetch | webfetch | Public-page retrieval, truncation/error envelopes and untrusted content |
 | rpi-websearch | websearch | Public reference lookup, result-count limits and source verification |
@@ -84,9 +83,9 @@ without contacting external services. Avoid exact full-prose comparisons.
 
 ```sh
 cargo test --locked -p rpi-ask-user -p rpi-codegraph \
-  -p rpi-edit-diagnostics -p rpi-goal -p rpi-im-message -p rpi-langfuse \
+  -p rpi-edit-diagnostics -p rpi-goal -p rpi-im-message \
   -p rpi-lens -p rpi-mcp-adapter -p rpi-optchat -p rpi-orchestrator \
-  -p rpi-permissions -p rpi-plan-mode -p rpi-server -p rpi-subagents \
+  -p rpi-permissions -p rpi-plan-mode -p rpi-subagents \
   -p rpi-todo -p rpi-webfetch -p rpi-websearch
 ```
 

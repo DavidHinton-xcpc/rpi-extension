@@ -1,0 +1,3 @@
+#!/bin/sh
+# Registration must never execute the CLI.
+exit 1

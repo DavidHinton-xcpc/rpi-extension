@@ -125,7 +125,8 @@ impl GraphState {
 /// prompt. Guidance is **on by default whenever a goal is active** — `/goal`
 /// implies orchestration, so no variable is needed. This only forces the decision:
 /// `0/false/no/off` disables it even with a goal, `1/true/yes/on` enables it even
-/// without one.
+/// without one. When the host reports a tool inventory, the guide also
+/// requires both `plan` and `dispatch` regardless of this override.
 pub const GUIDE_ENV: &str = "RPI_ORCHESTRATOR_GUIDE";
 
 /// Project-relative path of `rpi-goal`'s state. An active goal there is what turns
@@ -179,23 +180,39 @@ fn active_goal_in_project(cwd: &std::path::Path) -> bool {
     }
 }
 
+// The guide describes a complete workflow. If the host can report its
+// effective tools, both steps must be available in this session.
+fn guide_tools_available(context: &Value) -> bool {
+    context["tools"].as_array().is_none_or(|tools| {
+        ["plan", "dispatch"]
+            .iter()
+            .all(|name| tools.iter().any(|tool| tool == *name))
+    })
+}
+
 fn guide_enabled(registration: &Registration) -> bool {
     // Never inject into a subagent: it has no `plan`/`dispatch`, and telling it to
     // use them would just waste a turn.
     if std::env::var(crate::spawn::SUBAGENT_ENV).is_ok() {
         return false;
     }
-    // `/goal` implies orchestration: an active goal turns the guidance on unless
-    // the variable explicitly overrides the decision.
-    guide_override(std::env::var(GUIDE_ENV).ok().as_deref()).unwrap_or_else(|| {
-        let cwd = registration
-            .host
-            .as_ref()
-            .and_then(host::Runtime::event_context)
-            .and_then(|ctx| ctx["cwd"].as_str().map(std::path::PathBuf::from))
-            .or_else(|| std::env::current_dir().ok());
-        cwd.as_deref().is_some_and(active_goal_in_project)
-    })
+    let preference = guide_override(std::env::var(GUIDE_ENV).ok().as_deref());
+    if preference == Some(false) {
+        return false;
+    }
+    let context = registration
+        .host
+        .as_ref()
+        .and_then(host::Runtime::event_context)
+        .unwrap_or(Value::Null);
+    guide_tools_available(&context)
+        && preference.unwrap_or_else(|| {
+            let cwd = context["cwd"]
+                .as_str()
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::current_dir().ok());
+            cwd.as_deref().is_some_and(active_goal_in_project)
+        })
 }
 
 fn write_out(out: &mut rpi_plugin_sdk::callbacks::Output<'_>, value: Value) {
@@ -290,6 +307,20 @@ mod tests {
     fn registration() -> &'static Registration {
         static REGISTRATION: OnceLock<Registration> = OnceLock::new();
         REGISTRATION.get_or_init(Registration::default)
+    }
+
+    #[test]
+    fn guide_requires_both_workflow_tools_when_known() {
+        for tools in [vec![], vec!["plan"], vec!["dispatch"], vec!["subagent"]] {
+            assert!(!guide_tools_available(&serde_json::json!({"tools":tools})));
+        }
+        assert!(guide_tools_available(
+            &serde_json::json!({"tools":["dispatch","plan"]})
+        ));
+        assert!(guide_tools_available(&Value::Null));
+        assert!(guide_tools_available(
+            &serde_json::json!({"cwd":"/project"})
+        ));
     }
 
     #[test]

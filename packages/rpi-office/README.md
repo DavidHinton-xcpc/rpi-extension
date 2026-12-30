@@ -54,6 +54,13 @@ bridge enables operation tools according to the capabilities of connected panes.
 Older panes using the legacy capability path are limited to the v1 op set.
 [Office tool catalog](catalog/office-catalog.json)
 
+On hosts with `before_agent_start`, the extension adds catalog summaries and
+usage rules only for connected panes and their active operations. Disconnecting
+the last pane removes this guidance on the next run. Hosts without that callback
+keep static tool metadata when supported. All 33 tools retain their original
+schemas and handlers. A host may still send tool definitions before activation
+is reconciled, for example on the first `rpi -p` request.
+
 | App | Operations |
 | --- | --- |
 | Excel | `get_overview`, `read_range`, `write_cells`, `fill_formula`, `search_workbook`, `modify_structure`, `format_cells`, `conditional_format`, `charts`, `trace_dependencies`, `explain_formula`, `view_settings`, `comments`, `workbook_history`, `get_capabilities` |

@@ -168,8 +168,7 @@ builds use private images.
 - **Turn budget** — `maxTurns` is passed as `RPI_MAX_TURNS_PER_RUN`, which the
   harness enforces regardless of what the child model wants.
 - **Wall-clock budget** — the host kills the child after `timeoutSeconds`.
-- **Recursion guard** — the child is launched with `--exclude-tools subagent,plan,dispatch`,
-  so these orchestration tools cannot be called recursively.
+- **Recursion guard** — the child excludes delegation and task graph tools.
 - **Output bound** — child output is truncated before it re-enters the
   orchestrator's context.
 
@@ -191,6 +190,11 @@ orchestration, so no variable is needed.
 `RPI_ORCHESTRATOR_GUIDE` only *overrides* that decision: `=0/false/no/off` forces
 it off even with a goal, `=1/true/yes/on` forces it on even without one.
 
+When the host reports its effective tools, the workflow guide requires both
+`plan` and `dispatch`, even with `RPI_ORCHESTRATOR_GUIDE=1`. This check only
+controls the guide. The tools remain independently callable when enabled.
+Older hosts without a tool inventory keep the goal and environment rules.
+
 The guidance is never injected into a subagent (children carry
 `RPI_ORCHESTRATOR_SUBAGENT=1` and get no `plan`/`dispatch` anyway).
 
@@ -200,8 +204,11 @@ parallel wave, then the index node after them, and finished — no human relayin
 
 ## Recursion guard
 
-The child is launched with `--exclude-tools subagent,plan,dispatch`, so a
-subagent cannot orchestrate again.
+Each `-p --no-session` child excludes `subagent`, `plan`, `dispatch`,
+`delegate_task`, `ask_user`, `goal`, `goal_complete`, `goal_blocked` and
+`goal_wait`. The child has no interactive dialog bridge or persistent branch.
+Intercom and OptChat skip registration in these workers. Parent tools and
+approval policy are unchanged.
 
 ## Developer schema compatibility
 

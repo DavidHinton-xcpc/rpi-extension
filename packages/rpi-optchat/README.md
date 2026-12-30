@@ -26,7 +26,9 @@ port keeps OptChat's memory and exposes it to the host instead:
   internal entries use the entry-renderer response `{"display":false}` so a
   supporting TUI does not duplicate the ordinary transcript;
 - `register_before_agent_start` appends one short pointer line to the system
-  prompt so the model knows the memory exists.
+  prompt for the available memory tools. If the host reports that both tools
+  are disabled, the hint is omitted. Memory capture and `/optchat` commands
+  continue to work. Older hosts without a tool inventory retain the hint.
 
 Storage is the session branch itself: memory follows a fork, disappears with a
 discarded branch, and reloads with a resumed session. The summary lines and the
@@ -113,6 +115,9 @@ search echo of memory inside memory is noise. One message delivered twice within
 
 Subagent processes (`RPI_ORCHESTRATOR_SUBAGENT`,
 `LANGFUSE_PI_PARENT_TRACE_ID`) never write into the parent's memory.
+OptChat skips registration in orchestrator workers launched with `--no-session`.
+Other extensions can still provide a tool named `search`. Host-managed children
+can use the parent's active memory tools.
 
 ## Summary lines: extractive by default, model-written on request
 

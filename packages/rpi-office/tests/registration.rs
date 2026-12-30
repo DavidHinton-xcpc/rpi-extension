@@ -33,29 +33,9 @@ fn registration_and_office_command_flow() {
         .unwrap_or_default();
     assert!(!required.iter().any(|value| value == "document"));
 
-    // ── tool prompt metadata (promptSnippet / promptGuidelines) ─────────
-    let prompts = support::prompts();
-    assert_eq!(
-        prompts.len(),
-        tools.len(),
-        "every registered tool should get prompt metadata"
-    );
-    for (name, _, _, _) in &tools {
-        let (_, metadata) = prompts
-            .iter()
-            .find(|(tool, _)| tool == name)
-            .unwrap_or_else(|| panic!("{name} has no prompt metadata"));
-        assert!(
-            metadata["promptSnippet"].as_str().unwrap_or_default().len() > 3,
-            "{name} has no promptSnippet: {metadata}"
-        );
-    }
-    // At least one Excel op carries model-facing guidelines from the catalog.
-    let (_, read_range_meta) = prompts
-        .iter()
-        .find(|(tool, _)| tool == "office_excel_get_overview")
-        .expect("overview metadata");
-    assert!(read_range_meta["promptSnippet"].is_string());
+    // The normal host builds its base prompt before SessionStart. No Office
+    // metadata should be pinned there when the bridge is off.
+    assert!(support::prompts().is_empty());
 
     // ── completion slots (SDK 0.26) ────────────────────────────────────
     assert!(
@@ -194,4 +174,40 @@ fn registration_and_office_command_flow() {
         "the listener is released on session shutdown"
     );
     assert!(support::status().is_none());
+    support::run_begin_shutdown();
+    assert_eq!(support::run_finish_shutdown(), 0);
+
+    // Hosts without a per-turn callback retain the static catalog metadata.
+    support::select_host(42);
+    let mut api = support::api();
+    api.user_data = 42usize as *mut std::ffi::c_void;
+    api.register_before_agent_start = None;
+    assert_eq!(rpi_office::rpi_plugin_register(&api), 0);
+    assert_eq!(support::tools().len(), tools.len());
+    // ── tool prompt metadata (promptSnippet / promptGuidelines) ─────────
+    let prompts = support::prompts();
+    assert_eq!(
+        prompts.len(),
+        tools.len(),
+        "every registered tool should get prompt metadata"
+    );
+    for (name, _, _, _) in &tools {
+        let (_, metadata) = prompts
+            .iter()
+            .find(|(tool, _)| tool == name)
+            .unwrap_or_else(|| panic!("{name} has no prompt metadata"));
+        assert!(
+            metadata["promptSnippet"].as_str().unwrap_or_default().len() > 3,
+            "{name} has no promptSnippet: {metadata}"
+        );
+    }
+    // At least one Excel op carries model-facing guidelines from the catalog.
+    let (_, read_range_meta) = prompts
+        .iter()
+        .find(|(tool, _)| tool == "office_excel_get_overview")
+        .expect("overview metadata");
+    assert!(read_range_meta["promptSnippet"].is_string());
+
+    support::run_begin_shutdown();
+    assert_eq!(support::run_finish_shutdown(), 0);
 }

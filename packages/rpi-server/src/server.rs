@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
@@ -68,7 +68,6 @@ pub struct AppState {
     pub token: String,
     pub server_id: String,
     pub bound_address: TokioMutex<String>,
-    pub running: AtomicBool,
 }
 
 impl AppState {
@@ -87,7 +86,6 @@ impl AppState {
             token,
             server_id,
             bound_address: TokioMutex::new(String::new()),
-            running: AtomicBool::new(true),
         }
     }
 
@@ -145,6 +143,7 @@ pub fn spawn_child(
     events_tx: broadcast::Sender<Value>,
 ) -> Result<(Child, ChildStdin), String> {
     let mut child = Command::new(executable)
+        .kill_on_drop(true)
         .env_remove("RPI_RPC_LOCAL_USER_SHELL")
         .args(args)
         .stdin(std::process::Stdio::piped())
@@ -188,170 +187,6 @@ pub fn spawn_child(
     }
 
     Ok((child, stdin))
-}
-
-// ── Param parsing ─────────────────────────────────────────────────────────────
-
-fn optional_string(params: &Value, key: &str) -> Result<Option<String>, String> {
-    match params.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
-        Some(Value::String(_)) => Err(format!("{key} must not be empty")),
-        Some(_) => Err(format!("{key} must be a string")),
-    }
-}
-
-fn string_array(params: &Value, key: &str) -> Result<Vec<String>, String> {
-    let Some(v) = params.get(key) else {
-        return Ok(Vec::new());
-    };
-    let arr = v
-        .as_array()
-        .ok_or_else(|| format!("{key} must be an array of strings"))?;
-    if arr.len() > 128 {
-        return Err(format!("{key} contains too many values"));
-    }
-    arr.iter()
-        .map(|v| {
-            v.as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .ok_or_else(|| format!("{key} must contain non-empty strings"))
-        })
-        .collect()
-}
-
-fn bool_param(params: &Value, key: &str) -> Result<bool, String> {
-    match params.get(key) {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(format!("{key} must be a boolean")),
-    }
-}
-
-fn push_option(
-    args: &mut Vec<String>,
-    params: &Value,
-    key: &str,
-    flag: &str,
-) -> Result<(), String> {
-    if let Some(v) = optional_string(params, key)? {
-        args.push(flag.into());
-        args.push(v);
-    }
-    Ok(())
-}
-
-fn push_switch(
-    args: &mut Vec<String>,
-    params: &Value,
-    key: &str,
-    flag: &str,
-) -> Result<(), String> {
-    if bool_param(params, key)? {
-        args.push(flag.into());
-    }
-    Ok(())
-}
-
-fn push_repeated(
-    args: &mut Vec<String>,
-    params: &Value,
-    key: &str,
-    flag: &str,
-) -> Result<(), String> {
-    for v in string_array(params, key)? {
-        args.push(flag.into());
-        args.push(v);
-    }
-    Ok(())
-}
-
-pub fn launch_args(params: &Value) -> Result<(PathBuf, Vec<String>), String> {
-    let executable =
-        std::env::current_exe().map_err(|e| format!("failed to locate rpi executable: {e}"))?;
-    let mut args = vec!["--mode".into(), "rpc".into()];
-
-    // Omission must keep working with hosts that predate this flag. Explicit
-    // values, including null and non-strings, must never silently fall back.
-    if let Some(mode) = params.get("rpcMessageUpdates") {
-        match mode.as_str() {
-            Some(mode @ ("snapshot" | "compact-deltas")) => {
-                args.push(format!("--rpc-message-updates={mode}"));
-            }
-            _ => return Err("rpcMessageUpdates must be snapshot or compact-deltas".into()),
-        }
-    }
-
-    push_option(&mut args, params, "provider", "--provider")?;
-    push_option(&mut args, params, "model", "--model")?;
-    push_option(&mut args, params, "baseUrl", "--base-url")?;
-    push_option(&mut args, params, "systemPrompt", "--system-prompt")?;
-    push_option(&mut args, params, "thinking", "--thinking")?;
-    push_option(&mut args, params, "name", "--name")?;
-    push_option(&mut args, params, "session", "--session")?;
-    push_option(&mut args, params, "sessionId", "--session-id")?;
-    push_option(&mut args, params, "sessionDir", "--session-dir")?;
-
-    for v in string_array(params, "appendSystemPrompt")? {
-        args.push("--append-system-prompt".into());
-        args.push(v);
-    }
-
-    let tools = string_array(params, "tools")?;
-    if !tools.is_empty() {
-        args.push("--tools".into());
-        args.push(tools.join(","));
-    }
-    let excluded = string_array(params, "excludeTools")?;
-    if !excluded.is_empty() {
-        args.push("--exclude-tools".into());
-        args.push(excluded.join(","));
-    }
-
-    push_switch(&mut args, params, "noSession", "--no-session")?;
-    push_switch(&mut args, params, "noTools", "--no-tools")?;
-    push_switch(&mut args, params, "noBuiltinTools", "--no-builtin-tools")?;
-    push_switch(&mut args, params, "noSkills", "--no-skills")?;
-    push_switch(
-        &mut args,
-        params,
-        "noPromptTemplates",
-        "--no-prompt-templates",
-    )?;
-    push_switch(&mut args, params, "noContextFiles", "--no-context-files")?;
-    push_switch(&mut args, params, "noExtensions", "--no-extensions")?;
-    push_switch(
-        &mut args,
-        params,
-        "enablePiPackages",
-        "--enable-pi-packages",
-    )?;
-    push_switch(&mut args, params, "offline", "--offline")?;
-    push_switch(&mut args, params, "headless", "--headless")?;
-    push_repeated(&mut args, params, "extensionsDir", "--extensions-dir")?;
-    push_repeated(&mut args, params, "extension", "--extension")?;
-    push_repeated(&mut args, params, "skill", "--skill")?;
-    push_repeated(&mut args, params, "promptTemplate", "--prompt-template")?;
-
-    if let Some(approve) = params.get("approve") {
-        match approve.as_bool() {
-            Some(true) => args.push("--approve".into()),
-            Some(false) => args.push("--no-approve".into()),
-            None => return Err("approve must be a boolean".into()),
-        }
-    }
-
-    if bool_param(params, "noSession")?
-        && (params.get("session").is_some() || params.get("sessionId").is_some())
-    {
-        return Err("noSession cannot be combined with session or sessionId".into());
-    }
-    if params.get("session").is_some() && params.get("sessionId").is_some() {
-        return Err("session and sessionId are mutually exclusive".into());
-    }
-
-    Ok((executable, args))
 }
 
 // ── JSON-RPC message handling ─────────────────────────────────────────────────
@@ -728,17 +563,13 @@ pub struct TcpServerHandle {
     pub token: String,
     pub state: Arc<AppState>,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
-    shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 
 impl TcpServerHandle {
-    pub fn is_running(&self) -> bool {
-        self.state.running.load(Ordering::Relaxed)
-    }
-
     pub async fn stop(&self) -> Result<(), String> {
-        self.state.running.store(false, Ordering::Relaxed);
         let _ = self.shutdown_tx.send(true);
+        // The accept loop drops the last receiver only after draining clients.
+        self.shutdown_tx.closed().await;
 
         // Kill all child processes
         let sessions = self.state.sessions.lock().await;
@@ -748,15 +579,6 @@ impl TcpServerHandle {
             let _ = s.child.wait().await;
         }
         Ok(())
-    }
-
-    pub async fn info(&self) -> ServerInfo {
-        let state_str = if self.is_running() {
-            "running"
-        } else {
-            "stopped"
-        };
-        self.state.info(&self.address, state_str).await
     }
 }
 
@@ -783,7 +605,7 @@ pub async fn run_server<T: Transport>(
     ));
     *state.bound_address.lock().await = addr.clone();
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
     let handle = Arc::new(TcpServerHandle {
         id: server_id,
@@ -792,7 +614,6 @@ pub async fn run_server<T: Transport>(
         token,
         state: Arc::clone(&state),
         shutdown_tx,
-        shutdown_rx: shutdown_rx.clone(),
     });
 
     println!("rpi-server listening on {addr}");
@@ -806,24 +627,20 @@ pub async fn run_server<T: Transport>(
     // WebSocket transports, so run a bounded pool instead of awaiting one
     // handshake at a time; otherwise a peer that never finishes its handshake
     // blocks every later connection.
-    let handle_clone = Arc::clone(&handle);
-    let transport_clone = Arc::clone(&transport);
     tokio::spawn(async move {
-        let mut shutdown_rx = handle_clone.shutdown_rx.clone();
         let mut accepts = tokio::task::JoinSet::new();
+        let mut clients = tokio::task::JoinSet::new();
         loop {
             while accepts.len() < MAX_PENDING_ACCEPTS {
-                let transport = Arc::clone(&transport_clone);
+                let transport = Arc::clone(&transport);
                 accepts.spawn(async move { transport.accept().await });
             }
             tokio::select! {
                 Some(joined) = accepts.join_next() => {
                     match joined {
                         Ok(Ok(conn)) => {
-                            let state = Arc::clone(&handle_clone.state);
-                            tokio::spawn(async move {
-                                handle_connection(state, conn).await;
-                            });
+                            let state = Arc::clone(&state);
+                            clients.spawn(handle_connection(state, conn));
                         }
                         Ok(Err(e)) => {
                             eprintln!("accept error: {e}");
@@ -833,13 +650,17 @@ pub async fn run_server<T: Transport>(
                         }
                     }
                 }
+                Some(_) = clients.join_next() => {}
                 _ = shutdown_rx.changed() => {
                     break;
                 }
             }
         }
-        accepts.abort_all();
-        while accepts.join_next().await.is_some() {}
+        // Stop existing clients before the owner enumerates children. No
+        // start_session may race that sweep, even on an authenticated socket.
+        clients.shutdown().await;
+        accepts.shutdown().await;
+        let _ = transport.shutdown().await;
     });
 
     Ok(handle)
@@ -911,8 +732,13 @@ mod transport_tests {
         assert!(pong.get("result").is_some(), "{pong}");
 
         assert_eq!(handle.transport, "ws");
-        let info = handle.info().await;
-        assert_eq!(info.address, format!("127.0.0.1:{port}"));
+        client
+            .send(json!({"jsonrpc":"2.0","id":4,"method":"server_status"}))
+            .await
+            .expect("request status");
+        let status = response_for(&mut client, 4).await;
+        assert_eq!(status["result"]["address"], format!("127.0.0.1:{port}"));
+        assert_eq!(status["result"]["transport"], "ws");
 
         client.close().await.expect("close");
         handle.stop().await.expect("stop");
@@ -1254,6 +1080,19 @@ mod transport_tests {
         .await
         .expect("start tcp server");
         assert_eq!(handle.transport, "tcp");
+        let mut client = crate::transport::TcpTransport::new()
+            .connect(&format!("127.0.0.1:{port}"))
+            .await
+            .expect("tcp connect");
+        client
+            .send(json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
+            .await
+            .unwrap();
+        assert_eq!(response_for(&mut client, 1).await["result"]["type"], "pong");
         handle.stop().await.expect("stop");
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(2), client.recv())
+            .await
+            .expect("existing client still connected after shutdown");
+        assert!(matches!(closed, Ok(None) | Err(_)));
     }
 }

@@ -23,7 +23,12 @@ deadline) and let the user answer at their own pace; the host's idle-session
 reaper reclaims a session nobody returns to. If a deadline is genuinely needed
 for a quick choice, use at least 300 seconds and show/announce it to the user.
 
-Hosts without an interactive UI receive the explicit error
+Explicit `-p`, `--print` and `--mode json` runs omit the tool by default. RPC
+clients can attach their UI after startup, so piped input alone never hides it.
+Explicit `--tools` and exact resource selections retain their own tool policy.
+The `/ask_user` command remains registered independently.
+
+If the tool is enabled without an interactive UI, a call returns the explicit error
 `ask_user requires an interactive UI`. The registered `/ask_user` command is
 also available for hosts that expose the native command selector directly:
 

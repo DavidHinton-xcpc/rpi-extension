@@ -250,7 +250,22 @@ impl<'a> Child<'a> {
         let tools: Vec<_> = tools
             .iter()
             .filter_map(Value::as_str)
-            .filter(|name| *name != "delegate_task")
+            // Intercom accepts only root invocations. Keep the shared UI and
+            // memory tools, which remain usable in a host-managed child.
+            .filter(|name| !name.starts_with("intercom_"))
+            .filter(|name| {
+                !matches!(
+                    *name,
+                    "delegate_task"
+                        | "subagent"
+                        | "plan"
+                        | "dispatch"
+                        | "goal"
+                        | "goal_complete"
+                        | "goal_blocked"
+                        | "goal_wait"
+                )
+            })
             .collect();
         let mut reply = action(
             INDEPENDENT_RUN,

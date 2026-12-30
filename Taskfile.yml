@@ -142,8 +142,13 @@ tasks:
       # process, and the host-side registries (MCP connections, status mailbox,
       # todo/goal state) are process-global. Running them concurrently makes one
       # test's shutdown cancel another's in-flight call.
-      - cargo test --manifest-path tools/rpi-package-smoke/Cargo.toml -- --ignored --test-threads=1
+      # Only the registry check needs a CodeGraph executable on PATH.
+      - >-
+        PATH="{{.ROOT_DIR}}/tools/rpi-package-smoke/fixtures{{if eq OS "windows"}};{{else}}:{{end}}$PATH"
+        cargo test --manifest-path tools/rpi-package-smoke/Cargo.toml -- --ignored --test-threads=1
     env:
+      # Exercise the optional IM tool as part of the full registry check.
+      RPI_IM_MESSAGE_TOOLS: "1"
       RPI_SMOKE_PLUGIN_DIR: "{{.PLUGIN_DIR}}"
       RPI_TODO_DLL: "{{.RELEASE}}/{{.DLL_PREFIX}}rpi_todo{{.DLL_SUFFIX}}"
       RPI_PLAN_DLL: "{{.RELEASE}}/{{.DLL_PREFIX}}rpi_plan_mode{{.DLL_SUFFIX}}"

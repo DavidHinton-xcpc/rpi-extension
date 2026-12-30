@@ -418,8 +418,18 @@ async fn shared_registrations_interleave() {
         assert!(
             status.contains(&port.to_string()) && status.contains(name) && !status.contains(other)
         );
-        let prompt = support::run_before_agent_start("original").unwrap();
+        let response = support::run_before_agent_start("original").unwrap();
+        let response: Value = serde_json::from_str(&response).unwrap();
+        let prompt = response["systemPrompt"].as_str().unwrap();
+        assert!(prompt.starts_with("original\n\n"));
         assert!(prompt.contains(name) && !prompt.contains(other));
+        assert!(prompt.contains("office_excel_read_range — Read cells"));
+        assert_eq!(prompt.contains("office_excel_get_overview —"), overview);
+        assert_eq!(
+            prompt.contains("Call office_excel_get_overview before"),
+            overview
+        );
+        assert!(!prompt.contains("office_excel_write_cells"));
         let mentions = support::run_autocomplete("#", "#").unwrap();
         assert_eq!(mentions["items"].as_array().unwrap().len(), 1);
         assert_eq!(mentions["items"][0]["text"], format!("#{name}"));

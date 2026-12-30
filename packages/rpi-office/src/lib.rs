@@ -511,6 +511,16 @@ fn active_tool_names(api: PluginApi) -> Result<Vec<String>, String> {
         .ok_or_else(|| "runtime did not return an active tool list".to_string())
 }
 
+fn pane_capabilities(panes: &[Pane]) -> Vec<PaneCapability> {
+    panes
+        .iter()
+        .map(|pane| PaneCapability {
+            host: pane.host,
+            ops: pane.ops.clone(),
+        })
+        .collect()
+}
+
 impl Registration {
     /// Reconcile the host's active tool set with the bridge lifecycle and panes.
     fn reconcile_tools(&self, api: PluginApi) {
@@ -520,15 +530,7 @@ impl Registration {
         let (enabled, panes) = self.with_state(|state| {
             (
                 state.controller.is_on(),
-                state
-                    .controller
-                    .panes()
-                    .into_iter()
-                    .map(|pane| PaneCapability {
-                        host: pane.host,
-                        ops: pane.ops.clone(),
-                    })
-                    .collect::<Vec<_>>(),
+                pane_capabilities(&state.controller.panes()),
             )
         });
         let next = active_tools::reconcile_bridge_tool_activation(&current, enabled, &panes);
@@ -1013,14 +1015,45 @@ fn on_tool_execution_end(event, owner) {
 
 /* ── system prompt transformer ─────────────────────────────────────── */
 
+// Use the same capability rules as tool activation, including legacy panes.
+// A narrower host selection can further restrict the advertised operations.
+fn append_tool_guidance(block: &mut String, panes: &[Pane], active: Option<&[String]>) {
+    let names = active_tools::active_office_tool_names(&pane_capabilities(panes));
+    let mut guidelines = Vec::new();
+    for name in names {
+        if active.is_some_and(|tools| !tools.contains(&name)) {
+            continue;
+        }
+        let Some(entry) = catalog::catalog().entry_by_name(&name) else {
+            continue;
+        };
+        if let Some(snippet) = &entry.prompt_snippet {
+            block.push_str(&format!("\n- {name} — {snippet}"));
+        }
+        for rule in &entry.prompt_guidelines {
+            if !guidelines.contains(&rule) {
+                guidelines.push(rule);
+            }
+        }
+    }
+    for rule in guidelines {
+        block.push_str("\n- ");
+        block.push_str(rule);
+    }
+}
+
 rpi_plugin_sdk::string_handler! {
 fn before_agent_start(input, out, owner) {
     let env: Value = serde_json::from_str(input).unwrap_or(Value::Null);
-    let current = env["systemPrompt"].as_str().unwrap_or_default();
+    let Some(current) = env["systemPrompt"].as_str() else { return 0 };
     let Some(registration) = Registration::for_callback(owner) else { return 0 };
-    let Some(block) = pane_context_block(&registration.panes()) else {
+    let panes = registration.panes();
+    let Some(mut block) = pane_context_block(&panes) else { return 0 };
+    let active = active_tool_names(registration.api).ok();
+    if active.as_ref().is_some_and(|tools| !tools.iter().any(|name| active_tools::is_bridge_tool_name(name))) {
         return 0;
-    };
+    }
+    append_tool_guidance(&mut block, &panes, active.as_deref());
     // The response replaces the prompt, so append to the current value.
     out.write(json!({"systemPrompt": format!("{current}{block}")}).to_string());
     0

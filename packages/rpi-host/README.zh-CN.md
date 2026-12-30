@@ -48,7 +48,7 @@ Unix 客户端支持源码加载，Linux 的构建产物为 `librpi_host.so`。�
 ## 工具参数
 
 入口只有 `command`，为闭合的 wire v1.5 命令；宿主注入的 `__rpi` 被忽略，不作凭据。
-完整模型 schema 与运行时注册使用同一份 [schema.json](src/schema.json)。
+配置有效时，扩展注册 [schema.json](src/schema.json) 中的 13 个命令。缺少配置或配置无效时，模型只收到简短的诊断说明。此时可用下面的 `status` 命令查看原因，返回 `not_sent`，不会建立连接或启动工作线程。修正配置后重启管理 CLI 即可恢复完整定义，Host 仍逐次验证权限。
 
 ```json
 {"command":{"op":"status"}}

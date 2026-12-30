@@ -110,8 +110,8 @@ class Peer:
 
 
 def run_case(binary, plugin, case):
-    with tempfile.TemporaryDirectory(prefix="he", dir="/private/tmp") as temporary:
-        root = Path(temporary)
+    with tempfile.TemporaryDirectory(prefix="he") as temporary:
+        root = Path(temporary).resolve()
         root.chmod(0o700)
         workspace = root / "w"
         workspace.mkdir()
@@ -137,6 +137,12 @@ def run_case(binary, plugin, case):
                     body = json.loads(self.rfile.read(size))
                     assert body["model"] == "manager"
                     assert self.headers["Authorization"] == "Bearer error-fixture-key"
+                    definition, = (t["function"] for t in body["tools"] if t["function"]["name"] == "host")
+                    command_schema = definition["parameters"]["properties"]["command"]
+                    if case["peer"] == "missing_config":
+                        assert "not_sent" in definition["description"] and "oneOf" not in command_schema
+                    else:
+                        assert len(command_schema["oneOf"]) == 13
                     tools = [m for m in body["messages"] if m.get("role") == "tool"]
                     if tools:
                         raw = tools[-1]["content"]

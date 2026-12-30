@@ -77,6 +77,12 @@ impl Catalog {
         Ok(config)
     }
 
+    // This catalog is frozen at registration. Project and permission checks
+    // still belong to the individual invocation, including in shared hosts.
+    pub fn configured(&self) -> bool {
+        matches!(self.0, Ok(Some(_)))
+    }
+
     fn for_project(&self, project: &Path) -> Result<&[Check], &'static str> {
         let config = self
             .0
@@ -261,6 +267,9 @@ mod tests {
             "name":"unit", "program":std::env::current_exe().unwrap(),"args":["fixture-arg"],"timeoutSeconds":4
         }]});
         let catalog = Catalog(Catalog::parse(&config.to_string()).map(Some));
+        assert!(catalog.configured());
+        assert!(!Catalog(Ok(None)).configured());
+        assert!(!Catalog(Err("invalid")).configured());
         assert!(catalog.select(project.path(), "unit").is_ok());
         assert!(catalog.select(other.path(), "unit").is_err());
         assert!(catalog.select(project.path(), "arbitrary").is_err());

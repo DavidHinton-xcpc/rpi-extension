@@ -60,6 +60,35 @@ fn project_root(params: &Value) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+// Registration must not run a program from PATH or touch the project index.
+// Keep actual command resolution at call time (including PowerShell on Windows).
+fn codegraph_available(path: Option<&std::ffi::OsStr>) -> bool {
+    let Some(path) = path.filter(|path| !path.is_empty()) else {
+        return false;
+    };
+    #[cfg(windows)]
+    let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    std::env::split_paths(path).any(|dir| {
+        #[cfg(unix)]
+        {
+            let candidate = dir.join("codegraph");
+            candidate.is_file()
+                && rustix::fs::access(&candidate, rustix::fs::Access::EXEC_OK).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            extensions.split(';').any(|ext| {
+                let ext = ext.trim();
+                ext.starts_with('.')
+                    && !ext.contains(['/', '\\'])
+                    && dir.join(format!("codegraph{ext}")).is_file()
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        dir.join("codegraph").is_file()
+    })
+}
+
 /// Resolve the `codegraph` executable path. On Windows, npm/Scoop shims
 /// don't resolve reliably via `Command::new("codegraph")`, so we ask
 /// PowerShell to find the native application shim.
@@ -573,6 +602,9 @@ fn tool_specs() -> Vec<ToolSpec> {
 // Each call owns its request, child process, and cancellation handle.
 
 rpi_plugin_sdk::export_shared_plugin!(|api| {
+    if !codegraph_available(std::env::var_os("PATH").as_deref()) {
+        return 0;
+    }
     let Some(register) = api.register_tool else {
         return 1;
     };
@@ -594,6 +626,47 @@ rpi_plugin_sdk::export_shared_plugin!(|api| {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_checks_the_search_path_without_executing_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin with spaces");
+        std::fs::create_dir(&bin).unwrap();
+        let path = std::env::join_paths([root.path(), &bin]).unwrap();
+        assert!(!codegraph_available(None));
+        assert!(!codegraph_available(Some(std::ffi::OsStr::new(""))));
+        assert!(!codegraph_available(Some(&path)));
+        let name = if cfg!(windows) {
+            "codegraph.cmd"
+        } else {
+            "codegraph"
+        };
+        std::fs::create_dir(root.path().join(name)).unwrap();
+        assert!(!codegraph_available(Some(&path)));
+        let file = bin.join(name);
+        std::fs::write(&file, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(!codegraph_available(Some(&path)));
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(codegraph_available(Some(&path)));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!codegraph_available(Some(&path)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovery_supports_package_manager_symlinks() {
+        let bin = tempfile::tempdir().unwrap();
+        let target = bin.path().join("real-cli");
+        std::os::unix::fs::symlink(&target, bin.path().join("codegraph")).unwrap();
+        assert!(!codegraph_available(Some(bin.path().as_os_str())));
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), target).unwrap();
+        assert!(codegraph_available(Some(bin.path().as_os_str())));
+    }
 
     #[test]
     fn registered_schemas_preserve_shape_optional_fields_and_guidance() {

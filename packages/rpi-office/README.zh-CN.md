@@ -56,6 +56,8 @@ rpi install rpi-office
 
 工具激活跟随生命周期：桥关闭时整族工具从活动集合移除；桥打开且窗格连上后，只激活该窗格**实际声明支持**的 op（旧版 0.2.x 客户端只允许 v1 op 集）。
 
+最后一个窗格断开后，下一轮不再追加目录说明。33 个工具的参数和调用入口保持不变。部分宿主在更新活动工具之前就会构造请求，例如 `rpi -p` 的首次请求仍可能携带工具定义。
+
 ## 与上游 Pi 扩展的差异
 
 | 能力 | 状态 |
@@ -67,7 +69,7 @@ rpi install rpi-office
 | `before_agent_start` 注入已连文档与使用规则 | 一致 |
 | `client-abort`（窗格 Stop 真正中止当前 run） | 一致：调用宿主 `RuntimeActionId::Abort`（27）；中止后不把迟到的 final 回推窗格 |
 | reload 安全（桥开着时 `/reload`） | 一致：`register_plugin_lifecycle` 的 `begin_shutdown` 非阻塞停桥，`finish_shutdown` join 桥线程与 worker 后才返回 0 |
-| 工具 `promptSnippet` / `promptGuidelines` | 一致：`register_tool_prompt`（元数据取自共享目录） |
+| 工具 `promptSnippet` / `promptGuidelines` | 按当前连接的窗格和活动操作追加目录摘要与使用规则。没有 `before_agent_start` 回调的宿主仍可通过 `register_tool_prompt` 获取静态元数据。 |
 | TUI 输入框里 `#` 文档补全 | 一致：`register_autocomplete_provider` 把已连文档作为候选，接受后插入 `#<名称>`（同名不同文档时插入 `#<id>`）。宿主 vtable 没有该槽位时（如 `rpi 0.24.0`）自动跳过，退回 `office_list_documents` 或 `document` 参数 |
 | `/office <Tab>` 参数补全 | 一致：`register_command_completions` 补 `status/connect/close/restart/help` |
 | Pi Desktop 的 Documents rail | 不在扩展范围（属于宿主 UI） |

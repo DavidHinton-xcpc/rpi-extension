@@ -113,8 +113,10 @@ Expired handles and context mismatches fail closed.
   an uncooperative thread is not forcibly terminated. A cancelled invocation can
   still poll/cancel/dispose existing children with its original capability, but
   cannot start new work. Queued starts also inherit invocation cancellation.
-- The child's tool registry excludes `delegate_task`; its harness and runtime
-  invocation reject further child creation, including through alias tools. Its
+- The child omits `delegate_task`, `subagent`, `plan`, `dispatch`, the four
+  parent goal tools and `intercom_*`. It retains `ask_user`, `zoom` and `search`
+  when active in the parent. The harness and runtime reject further child
+  creation, including through alias tools. Its
   prompt also forbids delegation. This is not an OS sandbox:
   allowed shell/other tools retain their normal capabilities.
 - Tool destruction cancels and **joins the plugin worker before returning**, so

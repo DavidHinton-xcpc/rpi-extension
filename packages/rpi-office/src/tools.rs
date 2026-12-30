@@ -401,7 +401,11 @@ pub(super) fn register(api: &PluginApi, slot: usize) -> i32 {
         if rc != 0 {
             return rc;
         }
-        register_tool_prompt(api, name);
+        // A static host prompt is built before the bridge reconciles tools.
+        // Prefer per-turn guidance, keeping static metadata for older hosts.
+        if api.register_before_agent_start.is_none() {
+            register_tool_prompt(api, name);
+        }
     }
     0
 }

@@ -3065,7 +3065,9 @@ name = "rpi-codegraph"
 version = "0.1.13"
 dependencies = [
  "rpi-plugin-sdk",
+ "rustix",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

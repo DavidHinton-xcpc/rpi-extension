@@ -2277,14 +2277,15 @@ fn register_callbacks(
     owner: *mut std::ffi::c_void,
     execute: rpi_plugin_sdk::ToolExecuteFn,
 ) -> i32 {
-    let Some(register_tool) = api.register_tool else {
-        return 1;
-    };
-    let schema = Box::new(tool_schema());
-    let result = register_tool(&*schema, execute, poll, cancel, destroy, free_string);
-    drop(schema);
-    if result != 0 {
-        return result;
+    if std::env::var("RPI_IM_MESSAGE_TOOLS").as_deref() == Ok("1") {
+        let Some(register_tool) = api.register_tool else {
+            return 1;
+        };
+        let schema = tool_schema();
+        let result = register_tool(&schema, execute, poll, cancel, destroy, free_string);
+        if result != 0 {
+            return result;
+        }
     }
     if let Some(register_event) = api.register_event_handler {
         for (tag, callback) in [

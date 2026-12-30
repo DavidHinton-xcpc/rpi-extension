@@ -172,12 +172,11 @@ advertising `maxAppendSystemPromptBytes`.
 
 ### File-reference guidance for model replies
 
-When the native host **loads the `rpi-web` extension**, its `BeforeAgentStart`
-hook appends a short file-reference guide to the current system prompt on each
-run. The guide preserves the host's original prompt and any additions from
-other extensions. The host's default prompt supplies the session working
-directory. A marker prevents duplicate sections, and the hook skips missing
-or malformed prompt envelopes.
+The `rpi-web` extension appends a file-reference guide when the current system
+prompt has a Web (`<rpi_web_presentation>`) or WorkrPi Desktop
+(`<rpi_work_desktop>`) marker on its own line. It preserves the host's session
+working directory and prior instructions. It skips duplicate sections and
+missing or malformed prompt envelopes.
 
 The guide asks the model to use verified project-root-relative paths for the
 main checkout, absolute paths for other Git worktrees and read roots, and
@@ -187,14 +186,10 @@ invented preview URLs and claims that outside/sensitive files can be opened. Thi
 not permission to read files or a guarantee that model output is correct;
 existing server path validation and bounded fallback search remain authoritative.
 
-The hook does not start a Web listener and also runs in TUI/ACP/RPC hosts that
-explicitly or automatically load this extension. Conversely, a standalone Web
-server does **not** force-load it into native children. With exact resource
-selection, include `rpi-web` in the selected extensions if this guidance is
-wanted; unselected extensions and `--no-extensions` remain respected. No native
-startup prompt flags, resource selections, user messages, transcripts or project
-instruction files are rewritten. Installing/loading the updated extension is a
-separate step; frontend HMR alone cannot update this Rust hook in live hosts.
+Plain TUI, ACP and independent RPC sessions omit the guide by default. Hosts
+without a platform marker also omit it. A standalone Web server does not
+force-load the extension into native children. Exact resource selections and
+`--no-extensions` still control loading.
 
 A real-native, loopback-only regression checks prompt preservation, repeated
 runs, exact selection with/without the extension, and unchanged user text:

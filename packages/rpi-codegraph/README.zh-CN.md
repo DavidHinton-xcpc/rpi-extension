@@ -9,6 +9,8 @@ rpi install rpi-codegraph
 npm install -g @colbymchenry/codegraph
 ```
 
+扩展加载时只检查 `PATH` 中能否找到可执行的 `codegraph`，Windows 按 `PATHEXT` 查找。检查不会运行命令或写入索引。缺少 CLI 时扩展仍可加载，但不注册这 8 个工具。运行中安装 CLI 后，使用更新后的 `PATH` 重启原生宿主即可。无需提前创建项目索引。
+
 ## 选择项目与查询
 
 可用 `projectPath` 指定可访问的绝对目录。省略或传空字符串时先使用会话工作区，再回退到进程工作目录。调用时如果缺少 `.codegraph/`，先执行 `codegraph init`，随后每次都执行 `codegraph sync`。`codegraph_status` 也会执行这些步骤并报告同步后的状态。只有工作区允许写索引时才使用这些工具。

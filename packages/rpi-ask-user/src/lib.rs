@@ -880,10 +880,46 @@ fn tool_schema() -> StableToolSchema {
     }
 }
 
+// UI attachment happens *after* registration. A detached mailbox or piped
+// stdio cannot distinguish a print run from an interactive RPC client.
+// Only suppress the default tool for explicit noninteractive CLI modes.
+fn noninteractive_cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    let mut print = false;
+    let mut json = false;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let Some(arg) = arg.to_str() else { continue };
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        match flag {
+            "--" => break,
+            "--mode" => {
+                let next = if inline.is_none() { args.next() } else { None };
+                match inline.or_else(|| next.as_deref()?.to_str()) {
+                    Some("json") => json = true,
+                    Some("text") => json = false,
+                    _ => return false, // RPC and unknown embedding modes
+                }
+            }
+            "--print" | "-p" => print = true,
+            // Respect explicit tool selections and interactive launchers.
+            "--console"
+            | "--tui"
+            | "--native-tui"
+            | "--server"
+            | "--host"
+            | "--tools"
+            | "-t"
+            | "--resource-config"
+            | "--resource-transition" => return false,
+            _ => {}
+        }
+    }
+    print || json
+}
+
 fn register_plugin(api: &PluginApi) -> i32 {
-    let Some(register) = api.register_tool else {
-        return 1;
-    };
     let installed = HOST.get_or_init(|| HostFns {
         action: api.runtime_action,
         free: api.free_string,
@@ -893,9 +929,17 @@ fn register_plugin(api: &PluginApi) -> i32 {
     {
         return 1;
     }
-    let schema = Box::new(tool_schema());
-    let rc = register(&*schema, execute, poll, cancel, destroy, free_string);
-    drop(schema);
+    let rc = if std::env::var_os("RPI_FORCE_TUI").is_none_or(|value| value != "1")
+        && noninteractive_cli(std::env::args_os().skip(1))
+    {
+        0
+    } else {
+        let Some(register) = api.register_tool else {
+            return 1;
+        };
+        let schema = tool_schema();
+        register(&schema, execute, poll, cancel, destroy, free_string)
+    };
     if let Some(register_command) = api.register_command {
         let name = StbStringRef::from_str("ask_user");
         let description = StbStringRef::from_str("Ask a question through the interactive host UI; requires a TUI, accepts question text or ask_user JSON, and presents an editor, selector, or Yes/No confirmation");
@@ -911,6 +955,23 @@ rpi_plugin_sdk::export_shared_plugin!(register_plugin);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_batch_modes_omit_the_default_tool() {
+        let batch = |args: &[&str]| noninteractive_cli(args.iter().map(std::ffi::OsString::from));
+        assert!(batch(&["-p", "question"]));
+        assert!(batch(&["--print", "--mode", "text"]));
+        assert!(batch(&["--mode=json"]));
+        assert!(batch(&["--mode", "json"]));
+        assert!(!batch(&[]));
+        assert!(!batch(&["--", "-p"]));
+        assert!(!batch(&["--mode", "rpc", "-p"]));
+        assert!(!batch(&["-p", "--mode=rpc"]));
+        assert!(!batch(&["--mode=json", "--mode", "text"]));
+        assert!(!batch(&["--tools=ask_user", "--print"]));
+        assert!(!batch(&["--resource-config", "exact.json", "-p"]));
+        assert!(!batch(&["--console", "-p"]));
+    }
 
     fn assert_property_descriptions(value: &Value) {
         if let Some(properties) = value.get("properties").and_then(Value::as_object) {
@@ -1090,14 +1151,10 @@ mod tests {
         // free-text answer so the card fits on one screen.
         assert!(ask(&json!({"question":"x", "options":vec!["a";5]})).is_ok());
         assert!(ask(&json!({"question":"x", "options":vec!["a";6]})).is_err());
-        assert!(ask(
-            &json!({"question":"x", "allowMultiple":true, "options":vec!["a";6]})
-        )
-        .is_ok());
-        assert!(ask(
-            &json!({"question":"x", "allowMultiple":true, "options":vec!["a";7]})
-        )
-        .is_err());
+        assert!(ask(&json!({"question":"x", "allowMultiple":true, "options":vec!["a";6]})).is_ok());
+        assert!(
+            ask(&json!({"question":"x", "allowMultiple":true, "options":vec!["a";7]})).is_err()
+        );
         assert!(
             ask(&json!({"question":"x", "options":[{"title":" ", "label":"not used"}]})).is_err()
         );

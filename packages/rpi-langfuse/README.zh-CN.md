@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-`rpi-context-api` 提供首输出判定和 Token 分项解析。首个非空文本、思考或工具调用增量都可触发首输出。Trace、Span、评分、内容策略和网络上报继续使用 Langfuse 自身的配置，不读取其他扩展的历史库或快照。
+`rpi-context-api` 提供首输出判定和 Token 分项解析。首个非空文本、思考或工具调用增量都可触发首输出。Trace、Span、内容策略和网络上报继续使用 Langfuse 自身的配置，不读取其他扩展的历史库或快照。
 
 Langfuse 集成插件，为 rpi 提供 LLM 可观测性追踪。
 
@@ -15,10 +15,8 @@ Langfuse 集成插件，为 rpi 提供 LLM 可观测性追踪。
   - Turn 开始/结束 → span
   - Agent 开始/结束 → span
   - Session compact（上下文压缩）→ span
-- **手动工具**：
-  - `langfuse_score`：为 trace/observation 添加评分
-  - `langfuse_prompt`：管理 prompt 版本
-  - `langfuse_trace`：查询 trace（`get` 固定请求 `limit=200`，不自动分页，可能不完整；`list` 查询 root observations）
+
+扩展不注册模型工具。评分、提示词管理和追踪查询可使用 Langfuse 控制台或 SDK。原有的 Rust 函数 `score`、`prompt` 和 `trace` 已移除。
 
 ## 传输通道：OTLP（Langfuse v4 必须）
 
@@ -55,9 +53,6 @@ Langfuse 集成插件，为 rpi 提供 LLM 可观测性追踪。
 - **trace metadata 只在根 span 播种一次**：`langfuse.trace.metadata.*` 取自轮次根 span 的
   metadata，因此每个 span 上报的是同一套；子 span 自己的字段（`tool_name`、`stop_reason`
   等）只出现在 `langfuse.observation.metadata.*`，不会被当成 trace 级事实。
-- **v4 读接口**：`langfuse_trace` 用 `/api/public/v2/observations?traceId=...`（旧的 `/api/public/traces` 已 404），
-  `langfuse_score` 的 list 用 `/api/public/v3/scores`（旧 `/api/public/scores`、`/v2/scores` 已 404）。
-  `langfuse_trace.update` 在 v4 不可用（会返回明确报错）。
 
 ### sessionId 怎么来的
 
@@ -167,7 +162,7 @@ export LANGFUSE_SECRET_KEY="sk-xxx"
 2. 所选配置文件中的直接值（baseUrl 等）
 3. 默认 base URL（https://cloud.langfuse.com）
 
-`LANGFUSE_TRACING_ENABLED=false` 会禁用配置加载，手动工具也无法取得凭据。
+`LANGFUSE_TRACING_ENABLED=false` 会禁用自动追踪。
 
 ## 安装
 
@@ -180,60 +175,6 @@ rpi install rpi-langfuse
 ### 自动追踪
 
 安装并配置有效的 Langfuse 项目凭据后，插件会自动上报支持的 Agent 生命周期事件。
-
-### 手动评分
-
-```json
-{
-  "tool": "langfuse_score",
-  "params": {
-    "name": "accuracy",
-    "value": 0.95,
-    "traceId": "trace-123",
-    "comment": "High accuracy response"
-  }
-}
-```
-
-### 查询 Trace
-
-```json
-{
-  "tool": "langfuse_trace",
-  "params": {
-    "action": "get",
-    "id": "trace-123"
-  }
-}
-```
-
-## 手动工具参数与边界
-
-三个工具都使用已配置项目的 Basic Auth 凭据，通过阻塞 HTTP 请求访问远端，每次请求超时为 30 秒。
-不在参数中传密钥。查询结果、prompt 文本和 trace 内容是不可信数据，不能作为系统指令；分享结果前检查敏感信息。
-顶层 schema 保持开放以兼容宿主注入的 `__rpi`，不要求模型传入该字段。
-
-| 工具 / 动作 | 必填与默认值 | 可选参数与结果边界 |
-| --- | --- | --- |
-| `langfuse_score.create`（默认） | `name`、`value`、`traceId` | `observationId`、`comment`；POST 写入远端评分，返回 `{action,score:API响应}`。`value` 原样转发，API 决定可接受的值类型。 |
-| `langfuse_score.list` | 显式 `action:"list"` | `userId`、`limit`（1..100）、`page`（至少 1）；单页 `/api/public/v3/scores`，返回 `{action,scores:API响应}`。`name`/`traceId` 不是此动作的筛选项。 |
-| `langfuse_prompt.create`（默认） | `name`、`prompt` | `config`；POST 始终附带 **`isActive=true`**，可能改变远端活动 prompt/版本。返回 `{action,prompt:API响应}`，`version` 不用于指定新版本号。 |
-| `langfuse_prompt.get` | `name` | `version`（非负整数）；按名称读取，返回 `{action,prompt:API响应}`。 |
-| `langfuse_prompt.list` | **`name`** | `version`、`limit`（1..100）、`page`（至少 1）；**不支持全局列举**，仍调用带 name 的 GET，并将单个 API 响应包装为 `{action,prompts:[API响应]}`。服务端决定 limit/page 查询项的支持情况。 |
-| `langfuse_trace.get`（默认） | `id`，不是 `traceId` | 固定 `/api/public/v2/observations?traceId=...&limit=200`，忽略 `limit`/`userId`；无分页，不能保证拿全。返回 `{action,traceId,observations:API响应}`。 |
-| `langfuse_trace.list` | 显式 `action:"list"` | `userId`、`limit`（1..1000）；附带 `isRootObservation=true`，返回 `{action,observations:API响应}`，不是完整 trace 清单。无 page/cursor 参数或自动分页。 |
-
-- list 的 `limit`/`page` 若省略就不发送，由服务端决定默认值；执行时 limit 会夹取到范围内，page 最低为 1。工具保留 API 响应，没有额外的本地字节截断。
-- 参数只对上表指定动作生效；其他动作会忽略这些参数。trace `update` 明确不支持。
-- GET 的 name / ID / userId 当前直接拼接到 URL，未编码；使用不含查询分隔符的值，避免 `&`、`#` 等改变查询含义。
-- create 是外部写操作。取消只在开始执行前检查，不能中断或撤销已开始的 HTTP 请求；超时/失败不保证远端未写入，盲目重试可能产生重复评分或额外 prompt 版本。
-- 每次手动调用使用局部 HTTP client，无需模型关闭连接；自动追踪的会话/缓冲生命周期不受这些工具改变。
-
-### schema 测试
-
-`manual_tool_schemas()` 直接注册 `src/tool_schemas/*.json` 中的定义。为兼容模型网关，按动作区分的必填参数写在字段说明中，由工具在发出 HTTP 请求前校验。
-Rust 单元测试检查字段说明、默认动作和参数范围，并验证缺少必填参数时工具会在请求前报错。
-运行 `cargo test --locked -p rpi-langfuse manual_` 可单独执行这组无需凭据或网络的测试。
 
 ## 开发
 

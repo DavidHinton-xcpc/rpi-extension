@@ -19,6 +19,12 @@ rpi install rpi-codegraph
 npm install -g @colbymchenry/codegraph
 ```
 
+At extension load, rpi checks `PATH` for an executable `codegraph` (on
+Windows, a file matching `PATHEXT`). This check runs no command and writes
+no index. If the CLI is missing, the extension loads without registering its
+eight tools. After installing the CLI, restart the native host with the updated
+`PATH`. An existing index is optional.
+
 The plugin automatically initializes and synchronizes the index on each call.
 Do not use these tools when writing index files is not permitted; use direct
 `read`, `grep` or `find` instead.
@@ -28,7 +34,7 @@ Scoop installations do not need a hardcoded path.
 
 ## Tools
 
-The plugin registers eight tools.
+When the CLI is present, the plugin registers eight tools.
 
 - `codegraph_search` — symbol search, locations only
 - `codegraph_node` — one symbol or one indexed source file

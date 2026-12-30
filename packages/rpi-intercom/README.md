@@ -4,7 +4,7 @@
 
 Run background workers from one native rpi conversation. Each worker has a private RPC child and keeps its own context across questions. The parent gets a bounded report when the worker settles. Local workers require no Mess server. Independent sessions can opt into an existing Mess room.
 
-> v0.2.0 includes 21 coordinator tools for project coordination, team templates, live collaboration and handoffs. See the [21-tool comparison and shared test scenarios](tests/PARITY.md).
+> v0.2.0 supports up to 21 coordinator tools for project coordination, team templates, live collaboration and handoffs. See the [21-tool comparison and shared test scenarios](tests/PARITY.md).
 
 ## Install from GitHub
 
@@ -161,6 +161,8 @@ Start at the root of a trusted Git repository. Once the user has authorized read
 
 ## Run configured checks
 
+Coordinator sessions expose 20 tools by default. On Unix a valid `RPI_INTERCOM_CHECKS` also enables `intercom_check` and the `check` parameter of `intercom_integrate`. Project scope and parent permissions are checked on each call. Orchestrator children omit coordinator tools. Dedicated workers keep their `intercom_worker` bridge.
+
 Checks are disabled by default. The operator supplies `RPI_INTERCOM_CHECKS` before launching rpi. The plugin reads the definitions once per registration. Replace the absolute paths in this Python example with your trusted repository root and Python executable.
 
 ```sh
@@ -258,6 +260,6 @@ python3 -Bu packages/rpi-intercom/tests/installed.py \
   --mess "$PWD/target/release/rpi-mess" --rounds 20
 ```
 
-The script uses the release archive writer and verifies the extracted library hash. It imports a project snapshot with `rpi import extension` and checks the registry, actual loaded path, 21 model tools and `/intercom`. On macOS the installer can re-sign the library, so the test verifies its installed digest and signature separately. It uses a private loopback model fixture and temporary room and removes the project snapshot after testing. `--rounds 20` adds 20 rounds for each of six workers. Use `0` to skip the concurrency test.
+The script uses the release archive writer and verifies the extracted library hash. It imports a project snapshot with `rpi import extension` and checks the registry, actual loaded path, 20 default tools and `/intercom`. On macOS the installer can re-sign the library, so the test verifies its installed digest and signature separately. It uses a private loopback model fixture and temporary room and removes the project snapshot after testing. `--rounds 20` adds 20 rounds for each of six workers. Use `0` to skip the concurrency test.
 
 On Linux or macOS, pass `--herdr /absolute/path/to/herdr` to add the isolated Herdr v0.9.5 smoke test.

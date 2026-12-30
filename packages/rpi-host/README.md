@@ -15,6 +15,8 @@ RPI_SHARED_HOST_CONFIG=/absolute/private/host.json   rpi --local-only --extensio
 
 The file supplies `socket_path`, `host_id`, and `token`. It must be a private regular file owned by the effective user. The extension reads it at registration. Restart the management CLI to apply a configuration change. The management CLI must support `x-rpi-result-envelope: 1`. The remote Host independently advertises its capabilities. The `result` operation requires the wire v1.5 `results` capability.
 
+If the configuration is missing or invalid at load time, the model receives a compact diagnostic description. Calling `host` with `{"command":{"op":"status"}}` returns `not_sent` without connecting or starting a worker. Restart with a valid configuration to expose the full 13-command schema. The Host still checks authorization for each request.
+
 ## Inspect and reconcile
 
 Pass one typed `command` to `host`. `status`, `list`, `inspect`, and `profiles` read Host state. `list` and `profiles` support explicit pagination. `submit` requires an Agent ID, a stable `request_id`, and a prompt. Read admission and execution with `receipt` and fetch the bounded final text with `result`.

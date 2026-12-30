@@ -16,6 +16,8 @@
 rpi --im-message-server --im-profile feishu-main
 ```
 
+默认不向模型提供 `im_message_server`。需要模型管理连接或收发消息时，在宿主启动前设置 `RPI_IM_MESSAGE_TOOLS=1`。无界面启动、已配置的确认和自动回复不依赖此开关。使用 `send` 仍须确认目标、内容和授权。
+
 无界面模式会保持进程运行，按 `Ctrl+C` 停止。也可用 `im_message_server` 的 `start` 启动，保存返回的 `id`。`list` 查看本进程实例，`status` 查看实例状态，`receive`、`send` 和 `stop` 使用该 `serverId`。
 
 ## 收发和自动回复

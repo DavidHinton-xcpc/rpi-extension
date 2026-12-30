@@ -25,9 +25,12 @@ use rpi_plugin_sdk::process::ProcessTree;
 
 use crate::control::Control;
 
-/// Tools this package registers. Excluded from the child's tool set so a
-/// subagent cannot recursively orchestrate (design §8 "递归守卫").
-pub const EXCLUDED_TOOLS: &str = "subagent,plan,dispatch";
+/// One-shot print children have no dialog UI or persistent conversation.
+/// They cannot manage the parent goal or delegate another task.
+pub const EXCLUDED_TOOLS: &str = concat!(
+    "subagent,plan,dispatch,delegate_task,ask_user,",
+    "goal,goal_complete,goal_blocked,goal_wait"
+);
 
 /// Upper bound on the text fed back to the orchestrator (design §8 "输出截断").
 pub const MAX_OUTPUT_BYTES: usize = 40_000;
@@ -637,6 +640,21 @@ mod tests {
         assert_eq!(
             args,
             vec!["-p", "--no-session", "--exclude-tools", EXCLUDED_TOOLS]
+        );
+
+        assert_eq!(
+            args[3].split(',').collect::<Vec<_>>(),
+            [
+                "subagent",
+                "plan",
+                "dispatch",
+                "delegate_task",
+                "ask_user",
+                "goal",
+                "goal_complete",
+                "goal_blocked",
+                "goal_wait",
+            ]
         );
 
         let envs: Vec<(String, String)> = command

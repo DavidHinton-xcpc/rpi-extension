@@ -10,6 +10,8 @@ rpi install rpi-ask-user
 
 Linux x86_64 musl 预构建包需要匹配的 musl 宿主、动态 musl 和 `libgcc_s`。Alpine 可通过 `apk add libgcc` 安装所需运行库。
 
+显式使用 `-p`、`--print` 或 `--mode json` 时，默认不向模型提供 `ask_user`。RPC 客户端可以在启动后连接交互界面，因此仅使用管道输入不会隐藏工具。显式 `--tools` 和精确资源选择仍按原有规则生效。`/ask_user` 命令独立注册。
+
 ## 提问和确认
 
 有选项时打开选择器，无选项时打开输入编辑器。给模型工具传入以下批量参数，可以先选目标平台，再填写备注。

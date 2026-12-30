@@ -319,6 +319,10 @@ fn register(api: &PluginApi) -> i32 {
     if std::env::var_os(crate::worker_bridge::ENV).is_some() {
         return crate::worker_bridge::register(api);
     }
+    // Every Intercom operation already requires a root invocation.
+    if std::env::var_os("RPI_ORCHESTRATOR_SUBAGENT").is_some() {
+        return 0;
+    }
     let (Some(lifecycle), Some(tool), Some(cmd), Some(event)) = (
         api.register_plugin_lifecycle,
         api.register_tool,
@@ -328,6 +332,7 @@ fn register(api: &PluginApi) -> i32 {
         return 1;
     };
     let checks = crate::checks::Catalog::load();
+    let checks_enabled = cfg!(unix) && checks.configured();
     let slot = {
         let mut owners = lock(&OWNERS);
         if api.user_data.is_null()
@@ -419,13 +424,15 @@ fn register(api: &PluginApi) -> i32 {
         "name":{"type":"string","description":"Exact operator-defined check name from intercom_list"},
         "expectedTurn":{"type":"integer","minimum":0,"description":"Current idle worker turn after reviewing its changes"}
     });
-    let integrate = json!({
+    let mut integrate = json!({
         "sources":{"type":"array","minItems":2,"maxItems":6,"items":{"type":"object","required":["workerId","expectedTurn","paths"],"properties":{
             "workerId":{"type":"string"},"expectedTurn":{"type":"integer","minimum":0},
             "paths":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"}}}}},
         "expectedDigest":{"type":"string","description":"Omit for preview. Pass the returned digest only after review to create a separate retained integration checkout."},
-        "check":{"type":"string","description":"Optional authorized check to run in the newly created checkout. Requires expectedDigest."}
     });
+    if checks_enabled {
+        integrate["check"] = json!({"type":"string","description":"Optional authorized check to run in the newly created checkout. Requires expectedDigest."});
+    }
     let tools = [
         (
             "intercom_spawn",
@@ -479,7 +486,11 @@ fn register(api: &PluginApi) -> i32 {
         ),
         (
             "intercom_integrate",
-            "Preview selected modified or new text files from 2-6 idle same-base workers. Review individual patches with intercom_changes. With expectedDigest create a separate detached worktree, optionally running an authorized check. Never commits or merges into the parent.",
+            if checks_enabled {
+                "Preview selected modified or new text files from 2-6 idle same-base workers. Review individual patches with intercom_changes. With expectedDigest create a separate detached worktree, optionally running an authorized check. Never commits or merges into the parent."
+            } else {
+                "Preview selected modified or new text files from 2-6 idle same-base workers. Review individual patches with intercom_changes. With expectedDigest create a separate detached worktree. Never commits or merges into the parent."
+            },
             integrate,json!(["sources"]),callbacks::<10>()[slot],
         ),
         ("intercom_link", "Authorize or revoke bidirectional local messages between two collaborating workers. Only with permission to share data and start automatic peer turns. Links expire on stop or restart.",
@@ -500,6 +511,9 @@ fn register(api: &PluginApi) -> i32 {
          json!({}),json!([]),callbacks::<20>()[slot]),
     ];
     for (name, description, properties, required, callback) in tools {
+        if name == "intercom_check" && !checks_enabled {
+            continue;
+        }
         let parameters = json!({"type":"object","properties":properties,"required":required});
         let schema = StableToolSchema {
             name: StbString::from_string(name.into()),

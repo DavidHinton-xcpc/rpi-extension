@@ -95,18 +95,20 @@ def shared_broker(rpi, root, agent, env):
                 broker.wait(timeout=5)
 
 
-def check_prompt(rpi, extension, env, root, project, requests, mode, enabled, turns, hosted=False):
+def check_prompt(rpi, extension, env, root, project, requests, mode, selected, turns, platform=None, hosted=False):
     project.mkdir(exist_ok=True)
-    (project / "instructions.md").write_text(BASE + "\n" + EXTRA, encoding="utf-8")
+    enabled = selected and platform is not None
+    extra = EXTRA + (f"\n<{platform}>\n</{platform}>" if platform else "")
+    (project / "instructions.md").write_text(BASE + "\n" + extra, encoding="utf-8")
     command = [str(rpi), "--mode", "rpc", "--approve", "--session-dir", str(root / mode)]
-    if mode == "legacy":
+    if mode.startswith("legacy"):
         command += ["--local-only", "--extension", str(extension), "--no-builtin-tools",
                     "--no-skills", "--no-context-files", "--no-prompt-templates",
-                    "--system-prompt", BASE, "--append-system-prompt", EXTRA]
+                    "--system-prompt", BASE, "--append-system-prompt", extra]
     else:
         selection = project / f"{mode}.json"
         selection.write_text(json.dumps({"version": 1, "instructions": ["instructions.md"],
-            "skills": [], "extensions": [str(extension)] if enabled else [],
+            "skills": [], "extensions": [str(extension)] if selected else [],
             "tools": {"mode": "none"}}), encoding="utf-8")
         command += ["--resource-config", str(selection)]
     if hosted:
@@ -122,7 +124,7 @@ def check_prompt(rpi, extension, env, root, project, requests, mode, enabled, tu
             assert BASE in system and EXTRA in system, "lost existing instructions"
             assert system.count(MARKER) == int(enabled), (mode, "wrong guide count")
             assert PROCESS_DIRECTORY not in system, (mode, "prompt includes the process directory")
-            if mode != "legacy":
+            if not mode.startswith("legacy"):
                 assert f"Current working directory: {project}" in system.splitlines(), (mode, "wrong session directory")
             if enabled:
                 assert system.index(BASE) < system.index(MARKER), "base must precede guide"
@@ -179,10 +181,17 @@ def smoke(rpi, extension, shared_host):
             if shared_host:
                 with shared_broker(rpi, root, agent, env):
                     for mode, workspace in [("shared-first", project), ("shared-second", root / "second project")]:
-                        check_prompt(rpi, extension, env, root, workspace, requests, mode, True, 1, hosted=True)
+                        check_prompt(rpi, extension, env, root, workspace, requests, mode, True, 1, "rpi_web_presentation", hosted=True)
             else:
-                for mode, enabled, turns in [("legacy", True, 2), ("exact-selected", True, 1), ("exact-unselected", False, 1)]:
-                    check_prompt(rpi, extension, env, root, project, requests, mode, enabled, turns)
+                for mode, selected, turns, platform in [
+                    ("legacy-plain", True, 2, None),
+                    ("legacy-web", True, 2, "rpi_web_presentation"),
+                    ("legacy-desktop", True, 1, "rpi_work_desktop"),
+                    ("exact-plain", True, 1, None),
+                    ("exact-selected", True, 1, "rpi_work_desktop"),
+                    ("exact-unselected", False, 1, "rpi_work_desktop"),
+                ]:
+                    check_prompt(rpi, extension, env, root, project, requests, mode, selected, turns, platform)
     finally:
         server.shutdown()
         server.server_close()

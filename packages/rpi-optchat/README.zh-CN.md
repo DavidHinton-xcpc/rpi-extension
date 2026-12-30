@@ -10,6 +10,10 @@ rpi install rpi-optchat
 
 宿主的 `GetSessionBranch` 需要确认 `filtered: true`，并支持通过 `AppendEntry` 保存 `customType` 和 `data`。工具活动的捕获依赖宿主在当前运行模式下派发工具事件。参见[宿主要求](HOST-REQUIREMENTS.md)。
 
+系统提示只介绍宿主当前启用的记忆工具。两者都停用时不追加记忆提示，消息记录和 `/optchat` 命令仍可使用。无法报告工具列表的旧宿主保留提示。
+
+编排器用 `--no-session` 启动的临时子进程没有可读的历史分支，OptChat 会跳过注册。其他扩展的同名搜索工具不受影响。宿主管理的内存子会话仍可沿用父会话的记忆工具。
+
 ## 查看与查找
 
 ```text

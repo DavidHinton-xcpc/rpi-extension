@@ -14,7 +14,13 @@ These rules format file references only. They do not grant filesystem access or 
 fn prompt_for_event(event: &str) -> Option<String> {
     let envelope: Value = serde_json::from_str(event).ok()?;
     let base = envelope.get("systemPrompt")?.as_str()?;
-    if base.contains(MARKER) {
+    // The RPC child does not inherit --webserver. Scope this hint to the
+    // current client's presentation section, even in a shared native host.
+    if base.contains(MARKER)
+        || !base
+            .lines()
+            .any(|line| matches!(line.trim(), "<rpi_web_presentation>" | "<rpi_work_desktop>"))
+    {
         return None;
     }
     Some(format!(
@@ -40,9 +46,19 @@ pub(crate) fn before_agent_start(event_json, out, _owner) {
 mod tests {
     use super::*;
 
+    const WEB: &str = "BASE\n<rpi_web_presentation>\n</rpi_web_presentation>";
+
+    #[test]
+    fn plain_sessions_do_not_receive_file_guidance() {
+        for base in ["", "BASE", "Mention <rpi_web_presentation> in a reply"] {
+            let event = json!({"systemPrompt":base,"prompt":WEB}).to_string();
+            assert!(prompt_for_event(&event).is_none());
+        }
+    }
+
     #[test]
     fn keeps_the_entire_base_and_other_extensions_before_appending() {
-        let base = "BASE\n项目约束\n<other-extension>keep me</other-extension>";
+        let base = "BASE\n<rpi_work_desktop>\n</rpi_work_desktop>\n项目约束\n<other-extension>keep me</other-extension>";
         let next =
             prompt_for_event(&json!({"systemPrompt": base, "prompt": "user text"}).to_string())
                 .unwrap();
@@ -56,7 +72,7 @@ mod tests {
 
     #[test]
     fn repeated_calls_do_not_stack_guidance() {
-        let event = json!({"systemPrompt":"BASE"}).to_string();
+        let event = json!({"systemPrompt":WEB}).to_string();
         let once = prompt_for_event(&event).unwrap();
         assert_eq!(once.matches(MARKER).count(), 1);
         assert!(prompt_for_event(&json!({"systemPrompt":once}).to_string()).is_none());
@@ -77,13 +93,13 @@ mod tests {
         ] {
             assert!(prompt_for_event(event).is_none(), "{event}");
         }
-        assert!(prompt_for_event(r#"{"systemPrompt":""}"#).is_some());
+        assert!(prompt_for_event(r#"{"systemPrompt":""}"#).is_none());
     }
 
     #[test]
     fn sessions_in_the_same_process_keep_their_own_working_directory() {
         for directory in ["/workspace/session-a", "/workspace/session-b"] {
-            let base = format!("BASE\nCurrent working directory: {directory}");
+            let base = format!("{WEB}\nCurrent working directory: {directory}");
             let next = prompt_for_event(&json!({"systemPrompt": base}).to_string()).unwrap();
             assert_eq!(
                 next,

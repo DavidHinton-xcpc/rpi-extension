@@ -963,7 +963,7 @@ fn on_session_lifecycle(event, data) {
 /// One short line: what the memory holds and how to read it. The view itself is
 /// not injected — the native transcript already carries recent turns, and
 /// duplicating it here would spend the context budget twice.
-fn memory_hint(memory: &Memory) -> Option<String> {
+fn memory_hint(memory: &Memory, context: &Value) -> Option<String> {
     let stats = memory.stats();
     if stats.messages == 0 {
         return None;
@@ -974,12 +974,18 @@ fn memory_hint(memory: &Memory) -> Option<String> {
         "messages"
     };
     let lines = if stats.lines == 1 { "line" } else { "lines" };
+    // Older hosts may lack a tool inventory. Preserve their existing hint.
+    let tools = context["tools"].as_array();
+    let available = |name: &str| tools.is_none_or(|list| list.iter().any(|tool| tool == name));
+    let lookup = match (available("zoom"), available("search")) {
+        (true, true) => "Use `search(text)` to find older messages and `zoom(id, n)` to read them.",
+        (true, false) => "Use `zoom(id, n)` to read older messages.",
+        (false, true) => "Use `search(text)` to find older messages.",
+        (false, false) => return None,
+    };
     Some(format!(
         "\n\n{MEMORY_MARKER} This session's persistent memory holds {} {messages} folded into {} \
-         summary {lines}. `zoom(id, n)` opens message `id` whole (n = 1) or the summary block of n \
-         messages starting at id; `search(text)` finds older messages by content, and its \
-         `before: id` continues older. Use them for details the visible transcript no longer \
-         shows. The user can print the summary view with `/optchat view`.",
+         summary {lines}. {lookup} The user can print the summary view with `/optchat view`.",
         stats.messages, stats.lines
     ))
 }
@@ -1006,7 +1012,9 @@ fn before_agent_start(input, out, data) {
     let hint = if prompt.contains(MEMORY_MARKER) {
         None
     } else {
-        with_memory(|memory| memory_hint(memory)).unwrap_or(None)
+        // Do not call the host while holding the memory lock.
+        let context = call_action(GET_EXECUTION_CONTEXT, json!({})).unwrap_or(Value::Null);
+        with_memory(|memory| memory_hint(memory, &context)).unwrap_or(None)
     };
     let Some(hint) = hint else {
         out.write("{}".to_string());
@@ -1711,7 +1719,22 @@ fn optchat_entry_renderer(input, out, _data) {
 }
 }
 
+fn ephemeral_worker(orchestrated: bool, args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    orchestrated
+        && args
+            .take_while(|arg| arg != "--")
+            .any(|arg| arg == "--no-session")
+}
+
 fn register(api: &PluginApi, cleanup: Option<lifecycle::Register>) -> i32 {
+    // A one-shot orchestrator worker has no saved branch and never captures
+    // messages. Opt out here so unrelated tools named `search` remain usable.
+    if ephemeral_worker(
+        std::env::var_os(ORCHESTRATOR_SUBAGENT_ENV).is_some(),
+        std::env::args_os().skip(1),
+    ) {
+        return 0;
+    }
     let slot = match cleanup {
         Some(cleanup) => match runtime::reserve(*api, cleanup) {
             Ok(slot) => slot,
@@ -1815,6 +1838,39 @@ fn register(api: &PluginApi, cleanup: Option<lifecycle::Register>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_sessionless_orchestrator_workers_skip_optchat() {
+        let worker = |marker, args: &[&str]| {
+            ephemeral_worker(marker, args.iter().map(std::ffi::OsString::from))
+        };
+        assert!(worker(true, &["-p", "--no-session"]));
+        assert!(!worker(false, &["--no-session"]));
+        assert!(!worker(true, &["--session", "saved"]));
+        assert!(!worker(true, &["--", "--no-session"]));
+    }
+
+    #[test]
+    fn memory_hint_follows_tool_selection_without_changing_memory() {
+        let mut memory = Memory::new();
+        assert!(memory_hint(&memory, &Value::Null).is_none());
+        memory.record(Kind::User, "hello".into(), iso8601(0), None, None);
+        for context in [json!({"tools":[]}), json!({"tools":["read"]})] {
+            assert!(memory_hint(&memory, &context).is_none());
+        }
+        for (context, zoom, search) in [
+            (json!({"tools":["zoom"]}), true, false),
+            (json!({"tools":["search"]}), false, true),
+            (json!({"tools":["zoom","search"]}), true, true),
+            (Value::Null, true, true),
+        ] {
+            let hint = memory_hint(&memory, &context).unwrap();
+            assert_eq!(hint.contains("`zoom("), zoom);
+            assert_eq!(hint.contains("`search("), search);
+            assert!(hint.contains("1 message"));
+        }
+        assert_eq!(memory.len(), 1);
+    }
 
     #[test]
     fn imported_dates_are_normalized_to_iso_midnight() {
