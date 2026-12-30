@@ -1,7 +1,7 @@
 //! A terminal frontend over the existing native RPC session service.
 
 // Route extension-local Rust allocations through mimalloc.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "musl")))]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

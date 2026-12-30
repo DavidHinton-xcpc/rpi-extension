@@ -5,7 +5,7 @@
 
 // Use mimalloc inside the Web extension itself: this cdylib is loaded into the
 // host process and otherwise allocates on glibc arenas.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "musl")))]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
