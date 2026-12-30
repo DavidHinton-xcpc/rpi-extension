@@ -2554,7 +2554,7 @@ checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 
 [[package]]
 name = "ppv-lite86"
-version = "0.2.21"
+version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
@@ -3699,7 +3699,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-web"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "axum",
  "mimalloc",

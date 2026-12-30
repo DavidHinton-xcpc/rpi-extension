@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.22
+
+- Make the mobile voice-input release regression wait for the transcription round-trip under slow CI instead of failing on the five-second default.
+
 ## 0.2.21
 
 - Auto-archive window and project-tree collapse state are stored per mount path like the footer readouts, so nodes sharing one browser origin no longer overwrite each other's settings; legacy shared values migrate once.
