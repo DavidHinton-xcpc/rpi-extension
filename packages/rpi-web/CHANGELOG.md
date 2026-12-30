@@ -1,11 +1,8 @@
 # Changelog
 
-## 0.2.21-preview
+## 0.2.21
 
 - Auto-archive window and project-tree collapse state are stored per mount path like the footer readouts, so nodes sharing one browser origin no longer overwrite each other's settings; legacy shared values migrate once.
-- Footer readout preferences are stored per mount path so nodes sharing one origin (for example `/` and a reverse-proxied `/local/`) no longer overwrite each other; an older node cannot drop newer TTFT and tokens/s choices, and legacy shared preferences migrate once.
-
-
 - Footer readout preferences are stored per mount path so nodes sharing one origin (for example `/` and a reverse-proxied `/local/`) no longer overwrite each other; an older node cannot drop newer TTFT and tokens/s choices, and legacy shared preferences migrate once.
 - Composer dock renders inside the composer card border; hover paint is gated on fine pointers so touch WebViews keep no residue.
 - Footer readout options show their matching grayscale icon in Settings.
@@ -13,6 +10,8 @@
 - Long mobile composer drafts stay scrollable when clipped by the six-line cap or a soft-keyboard viewport.
 - Extension settings groups start folded in the Extensions dialog.
 - Web Voice switches to tap-to-toggle recording with a live volume waveform and static-wave fallback; Space push-to-talk remains.
+- Web Voice applies transcription and polish without focusing the composer, so mobile no longer pops the soft keyboard after tapping voice or polish (#684).
+- Model tool definitions and prompt guidance are scoped to the active run mode and available capabilities, removing unused RPC, Langfuse, IM, CodeGraph and coordination tools without weakening explicit selection (#686).
 
 ## 0.2.19-preview
 
