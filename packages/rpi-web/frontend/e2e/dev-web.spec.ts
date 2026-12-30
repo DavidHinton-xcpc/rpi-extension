@@ -10,6 +10,7 @@ import {
 import { writeFile } from "node:fs/promises";
 import { test, expect, devices, type Page, type Route } from "@playwright/test";
 import { FOOTER_METRICS } from "../src/footerMetrics";
+import { SESSION_AUTO_ARCHIVE_STORAGE_KEY } from "../src/sessionAutoArchive";
 
 const timelineToggle = (page: Page) =>
   page.getByRole("button", { name: /^(Conversation timeline|对话时间线)$/ });
@@ -21244,8 +21245,10 @@ test("settings replace shortcut hints with session auto-archive controls", async
   ]);
   await options.getByRole("option", { name: "30 天", exact: true }).click();
   await expect(
-    page.evaluate(() =>
-      JSON.parse(localStorage.getItem("rpi-session-auto-archive") ?? "null"),
+    page.evaluate(
+      (key) =>
+        JSON.parse(localStorage.getItem(key) ?? "null"),
+      SESSION_AUTO_ARCHIVE_STORAGE_KEY,
     ),
   ).resolves.toEqual({ enabled: true, days: 30 });
   await expect(trigger).toHaveText("30 天");
@@ -21254,8 +21257,10 @@ test("settings replace shortcut hints with session auto-archive controls", async
   await options.getByRole("option", { name: "永不", exact: true }).click();
   await expect(trigger).toHaveText("永不");
   await expect(
-    page.evaluate(() =>
-      JSON.parse(localStorage.getItem("rpi-session-auto-archive") ?? "null"),
+    page.evaluate(
+      (key) =>
+        JSON.parse(localStorage.getItem(key) ?? "null"),
+      SESSION_AUTO_ARCHIVE_STORAGE_KEY,
     ),
   ).resolves.toEqual({ enabled: false, days: 30 });
 });
@@ -21306,8 +21311,10 @@ test("changing auto-archive settings never re-runs startup or moves the chat", a
   // The preference is stored, the boot sweep did not run a second time, and
   // the restored chat is still the same one.
   await expect(
-    page.evaluate(() =>
-      JSON.parse(localStorage.getItem("rpi-session-auto-archive") ?? "null"),
+    page.evaluate(
+      (key) =>
+        JSON.parse(localStorage.getItem(key) ?? "null"),
+      SESSION_AUTO_ARCHIVE_STORAGE_KEY,
     ),
   ).resolves.toEqual({ enabled: true, days: 1 });
   await expect(heading).toHaveText("Mock session");

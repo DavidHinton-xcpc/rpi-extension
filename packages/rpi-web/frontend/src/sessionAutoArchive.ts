@@ -6,7 +6,26 @@ export interface SessionAutoArchivePreference {
   days: number;
 }
 
-const STORAGE_KEY = "rpi-session-auto-archive";
+const LEGACY_STORAGE_KEY = "rpi-session-auto-archive";
+const STORAGE_KEY_PREFIX = `${LEGACY_STORAGE_KEY}:v2:`;
+
+let fallback = new Map<string, SessionAutoArchivePreference>();
+let unpersisted = new Set<string>();
+
+/**
+ * The preference lives under the workspace mount path, not one origin-wide
+ * key: nodes sharing one browser origin (a root workspace at `/` and a
+ * reverse-proxied node at `/local/`) must not overwrite each other's archive
+ * window. An older build on the same origin still writes the legacy shared
+ * key, which is only read once for migration and then left alone.
+ */
+export function autoArchiveStorageKey(pathname: string): string {
+  let mount = pathname.trim();
+  if (!mount.startsWith("/")) mount = `/${mount}`;
+  mount = mount.replace(/\/+$/, "") || "/";
+  return `${STORAGE_KEY_PREFIX}${encodeURIComponent(mount)}`;
+}
+
 const DEFAULT_PREFERENCE: SessionAutoArchivePreference = {
   enabled: true,
   days: 15,
@@ -34,10 +53,7 @@ export function sessionAutoArchiveOptions(days: number): number[] {
     (left, right) => left - right,
   );
 }
-export const SESSION_AUTO_ARCHIVE_STORAGE_KEY = STORAGE_KEY;
-
-let fallback: SessionAutoArchivePreference | null = null;
-let unpersisted = false;
+export const SESSION_AUTO_ARCHIVE_STORAGE_KEY = autoArchiveStorageKey("/");
 
 export function normalizeSessionAutoArchiveDays(value: unknown): number {
   const days = typeof value === "number" ? value : Number(value);
@@ -49,37 +65,72 @@ export function normalizeSessionAutoArchiveDays(value: unknown): number {
 }
 
 export function readSessionAutoArchivePreference(): SessionAutoArchivePreference {
-  if (unpersisted) return fallback ?? DEFAULT_PREFERENCE;
+  const storageKey = autoArchiveStorageKey(location.pathname);
+  if (unpersisted.has(storageKey))
+    return fallback.get(storageKey) ?? DEFAULT_PREFERENCE;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PREFERENCE;
-    const value = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!value || typeof value !== "object") return DEFAULT_PREFERENCE;
-    return {
-      enabled:
-        typeof value.enabled === "boolean"
-          ? value.enabled
-          : DEFAULT_PREFERENCE.enabled,
-      days: normalizeSessionAutoArchiveDays(value.days),
-    };
+    const raw = localStorage.getItem(storageKey);
+    if (raw !== null) {
+      const value = JSON.parse(raw) as Record<string, unknown> | null;
+      if (value && typeof value === "object") {
+        const preference = normalizePreference(value);
+        if (preference) {
+          fallback.set(storageKey, preference);
+          return preference;
+        }
+      }
+    }
+    // Older builds (before per-mount keys) stored one shared record. Copy it
+    // once so this mount keeps its own window, then leave the old key
+    // alone: a still-running older node on the same origin writes it with
+    // its own choice, which must not revert a newer mount's window.
+    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacyRaw !== null) {
+      const value = JSON.parse(legacyRaw) as Record<string, unknown> | null;
+      const preference =
+        value && typeof value === "object" ? normalizePreference(value) : null;
+      if (preference) {
+        fallback.set(storageKey, preference);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(preference));
+        } catch {
+          unpersisted.add(storageKey);
+        }
+        return preference;
+      }
+    }
   } catch {
-    return fallback ?? DEFAULT_PREFERENCE;
+    return fallback.get(storageKey) ?? DEFAULT_PREFERENCE;
   }
+  return DEFAULT_PREFERENCE;
+}
+
+/**
+ * A stored record is only a preference when it carries at least one choice
+ * the sweep would act on; an empty or malformed record falls back to the
+ * default window instead of disabling archiving silently.
+ */
+function normalizePreference(value: Record<string, unknown>): SessionAutoArchivePreference | null {
+  const enabled = typeof value.enabled === "boolean" ? value.enabled : null;
+  const days = normalizeSessionAutoArchiveDays(value.days);
+  if (enabled === null && days === DEFAULT_PREFERENCE.days) return null;
+  return { enabled: enabled ?? DEFAULT_PREFERENCE.enabled, days };
 }
 
 export function writeSessionAutoArchivePreference(
   value: SessionAutoArchivePreference,
 ) {
+  const storageKey = autoArchiveStorageKey(location.pathname);
   const next = {
     enabled: value.enabled,
     days: normalizeSessionAutoArchiveDays(value.days),
   };
-  fallback = next;
+  fallback.set(storageKey, next);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    unpersisted = false;
+    localStorage.setItem(storageKey, JSON.stringify(next));
+    unpersisted.delete(storageKey);
   } catch {
-    unpersisted = true;
+    unpersisted.add(storageKey);
   }
 }
 
