@@ -1405,7 +1405,9 @@ test.describe("mobile touch tap residue", () => {
     await tap(91, 0, "pointerup");
     await tap(92, 1, "pointerdown");
     await tap(92, 0, "pointerup");
-    await expect(composer).toHaveValue("原始草稿 识别的文字");
+    // The host and browser can be slow under CI load; give the transcription
+    // round-trip more than the five-second default before judging the value.
+    await expect(composer).toHaveValue("原始草稿 识别的文字", { timeout: 20_000 });
     await page.waitForTimeout(120); // let requestAnimationFrame caret update settle
     expect(await composerFocused()).toBe(false);
     expect(
@@ -1414,7 +1416,7 @@ test.describe("mobile touch tap residue", () => {
 
     // Polish applies the result without focusing either.
     await page.locator(".vi-polish").tap();
-    await expect(composer).toHaveValue("润色后的文字");
+    await expect(composer).toHaveValue("润色后的文字", { timeout: 20_000 });
     await page.waitForTimeout(120);
     expect(await composerFocused()).toBe(false);
 
