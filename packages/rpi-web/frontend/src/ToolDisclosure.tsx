@@ -204,7 +204,10 @@ export function ToolDisclosure({
         </span>
         <ChevronRight size={14} className="tool-chevron" aria-hidden="true" />
       </summary>
-      {children}
+      {/* Collapsed cards stay summary-only: tool output is heavy and rarely
+          read, so mounting it eagerly taxes every input and scroll event on
+          long sessions. Expansion is a low-frequency user action. */}
+      {open ? children : null}
     </details>
   );
 }
