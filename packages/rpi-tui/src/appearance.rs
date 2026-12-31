@@ -142,6 +142,7 @@ pub(crate) struct Preferences {
     pub quiet_startup: bool,
     pub collapse_changelog: bool,
     pub cache_miss_notices: bool,
+    pub tui_tidy_mode: bool,
     pub last_host_version: Option<String>,
     pub double_escape: DoubleEscape,
     pub editor_padding: usize,
@@ -160,6 +161,7 @@ impl Default for Preferences {
             quiet_startup: false,
             collapse_changelog: false,
             cache_miss_notices: false,
+            tui_tidy_mode: false,
             last_host_version: None,
             double_escape: DoubleEscape::Tree,
             editor_padding: 1,
@@ -179,6 +181,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("quietStartup", "quietStartup"),
     ("collapseChangelog", "collapseChangelog"),
     ("cacheMissNotices", "showCacheMissNotices"),
+    ("tuiTidyMode", "tuiTidyMode"),
     ("lastHostVersion", "lastRpiChangelogVersion"),
     ("doubleEscape", "doubleEscapeAction"),
     ("editorPadding", "editorPaddingX"),
@@ -444,6 +447,28 @@ mod tests {
         let saved = document(&path).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved["defaultThinkingLevel"], "high");
+    }
+
+    #[test]
+    fn tidy_is_opt_in_and_updates_only_its_own_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"theme":"light","nested":{"keep":42}}"#).unwrap();
+        for enabled in [true, false] {
+            Preferences::update_at(dir.path(), |prefs| {
+                assert_ne!(prefs.tui_tidy_mode, enabled);
+                prefs.tui_tidy_mode = enabled;
+            })
+            .unwrap();
+            assert_eq!(
+                Value::Object(document(&path).unwrap()),
+                serde_json::json!({
+                    "theme":"light", "nested":{"keep":42}, "tuiTidyMode":enabled
+                })
+            );
+        }
+        fs::write(&path, r#"{"tuiTidyMode":"false"}"#).unwrap();
+        assert!(Preferences::update_at(dir.path(), |_| {}).is_err());
     }
 
     #[test]

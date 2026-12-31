@@ -31,8 +31,11 @@ class ToolModel(Model):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        if count < len(self.calls):
-            name, args = self.calls[count]
+        calls = getattr(self.server, "tool_calls", self.calls)
+        if hasattr(self.server, "tool_calls"):
+            self.server.last_context = payload["messages"]
+        if count < len(calls):
+            name, args = calls[count]
             if not count:
                 self.delta({"content": "I'll check **demo.md**."})
             function = {"name": name, "arguments": json.dumps(args)}
@@ -407,6 +410,7 @@ def compare(host, frontend, size, port):
             print("PASS", size, "startup with native migration notice")
         for name, (expected, cursor, native_styles) in native.items():
             actual, position, extension_styles = extension[name]
+            expected, native_styles = settings_with_tidy(expected, native_styles)
             assert actual == expected, (name, expected, actual)
             assert position == cursor, (name, cursor, position)
             differences = [(row, col, native_styles[row][col], extension_styles[row][col])
@@ -437,6 +441,31 @@ def seeded_session(host, root, env):
         terminal.quit()
     [path] = [p for p in shared.rglob("*_*.jsonl") if not p.name.endswith(".progress.jsonl")]
     return shared, path.relative_to(shared)
+
+
+def settings_with_tidy(lines, styles):
+    """Project the additional last setting into the native ten-row viewport."""
+    if not any("Default think" in line or "Terminal prog" in line for line in lines):
+        return lines, styles
+    for i, line in enumerate(lines):
+        count = re.fullmatch(r"  \((\d+)/(1[2-5])\)", line)
+        if not count:
+            continue
+        selected, total = map(int, count.groups())
+        lines, styles = lines.copy(), styles.copy()
+        lines[i] = f"  ({selected}/{total + 1})"
+        if selected > total - 4:
+            # The added row scrolls the first item out at the end. Reuse the
+            # native styling of another unselected boolean, including padding.
+            sample = next(j for j in range(i - 10, i) if re.match(r"  .{25} (true|false) ", lines[j]))
+            row = styles[sample]
+            end = lines[sample].index(" ", 28)
+            tidy = "  Tidy mode                 false Group finished tool calls (Ctrl+O expands all)"
+            colors = row[:28] + [row[28]] * 5 + [row[end]] + [row[end+1]] * (len(tidy) - 34)
+            lines[i-10:i] = lines[i-9:i] + [tidy]
+            styles[i-10:i] = styles[i-9:i] + [colors + [()] * (len(row) - len(colors))]
+        return lines, styles
+    return lines, styles
 
 
 def compare_tool_extras(name, expected, colors, lines, styles):
@@ -498,6 +527,7 @@ def check_frame(reference, label, terminal, name, keys, marker, *, live=False, l
         reference[name] = lines, cursor, styles
         return
     expected, position, colors = reference[name]
+    expected, colors = settings_with_tidy(expected, colors)
     expected, colors = compare_tool_extras(name, expected, colors, lines, styles)
     delta = [(row, left, right) for row, (left, right) in enumerate(zip(expected, lines))
              if left != right]
@@ -828,6 +858,330 @@ def compare_tools(host, frontend, port):
                         check_frame(reference, label, terminal, "excluded shell command",
                                     b"!!printf private\r", '"output":"private"')
                     terminal.quit()
+
+
+def check_tidy(host, frontend, server):
+    """The same cards must survive folding, search, reload and disabling Tidy."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        version = subprocess.check_output([host, "--version"], text=True).split()[-1]
+        env = configure(root, server.server_port, version)
+        env["PI_CLIPBOARD_OSC52"] = "1"
+        (root / "agent/.setup_done").touch()
+        prefs = root / "agent/settings.json"
+        project = root / "project"
+        (project / "demo.md").write_text("violet value\n")
+        (project / "other.md").write_text("needle-098\n" + "a" * 33 + "REFLOWKEYWORD" + "b" * 35 + "\n")
+        (project / "target.md").write_text("before-write\n")
+
+        def pause(label):
+            return ("bash", {"command": f"touch started-{label}; printf 'ready-%s\\n' {label}; i=0; "
+                             f"while [ ! -f release-{label} ] && [ $i -lt 300 ]; "
+                             "do sleep .1; i=$((i+1)); done"})
+
+        calls = [ToolModel.calls[0], ("read", {"path": "other.md"}), pause("tidy"),
+                 ToolModel.calls[1], ("write", {"path": "target.md", "content": "after-write\n"}),
+                 pause("write"), ("bash", {"command": "printf failed-tidy; exit 9"}), ToolModel.calls[0]]
+        command = [*frontend, "--session-dir", root / "sessions"]
+        folded = "▸ 3 calls · read ×2 · bash ×1"
+
+        def rows():
+            return screen(terminal.output, *terminal.size)[0]
+
+        def click(text):
+            line = next(i for i, row in enumerate(rows(), 1) if text in row)
+            terminal.send(f"\x1b[<0;6;{line}M\x1b[<0;6;{line}m".encode())
+
+        def select(label, text, motion=True):
+            y, row = next((i, row) for i, row in enumerate(rows(), 1) if label in row)
+            x = row.index(text) + 1
+            end = x + len(text) - 1
+            offset = len(terminal.output)
+            drag = f"\x1b[<32;{end};{y}M" if motion else ""
+            terminal.send(f"\x1b[<0;{x};{y}M{drag}".encode())
+            return f"\x1b[<0;{end};{y}m".encode(), offset
+
+        def paused_drag(label, text):
+            y, row = next((i, row) for i, row in enumerate(rows(), 1) if label in row)
+            x = row.index(text) + 1
+            _, offset = select(label, text)
+            # Observe both the highlight and its removal by the idle timer.
+            # Do not infer the gesture state from a fixed sleep.
+            for expected in (True, False):
+                deadline = time.monotonic() + 6
+                while True:
+                    terminal.receive(.06)
+                    styles = screen(terminal.output, *terminal.size, styles=True)
+                    if bool(dict(styles[y-1][x-1]).get(7)) == expected:
+                        break
+                    assert time.monotonic() < deadline, (expected, rows())
+            assert b"\x1b]52;" not in terminal.output[offset:]
+            return x, y, offset
+
+        def copied(text, offset):
+            payload = b"\x1b]52;c;" + base64.b64encode(text.encode()) + b"\x07"
+            terminal.wait_for(payload, offset=offset, visible=False)
+            assert terminal.output[offset:].count(b"\x1b]52;") == 1
+
+        def toggle(enabled):
+            terminal.send(b"/settings\r\x1b[A")
+            terminal.wait_screen("→ Tidy mode")
+            terminal.send(b" ")
+            value = str(enabled).lower()
+            terminal.wait_screen(f"→ Tidy mode                 {value} Group finished tool calls")
+            assert json.loads(prefs.read_text())["tuiTidyMode"] is enabled
+            terminal.send(b"\x03")
+
+        with Terminal(command, project, env) as terminal:
+            terminal.resize(58, 116)
+            terminal.wait_screen("(fixture) parity-model")
+            original = prefs.read_bytes()
+            # A lost release must not freeze output, even with Tidy off.
+            terminal.send(b"\x1b[<0;8;14M/tid")
+            terminal.wait_screen("→ /tidy Show Tidy mode")
+            terminal.send(b"y\r")
+            terminal.wait_screen("Tidy mode is off.", timeout=5)
+            assert prefs.read_bytes() == original
+            terminal.send(b"/tidy on off\r")
+            terminal.wait_screen("Usage: /tidy on|off")
+            assert prefs.read_bytes() == original
+            terminal.send(b"/tidy on\r")
+            terminal.wait_screen("Tidy mode is on.")
+            assert json.loads(prefs.read_text())["tuiTidyMode"] is True
+            terminal.quit()
+
+        # The timer and the selected filename share one row. Hold the
+        # preview until both the timer tick and clipboard write are observed.
+        with Terminal([*frontend, "--no-session"], project, env) as terminal:
+            terminal.resize(48, 116)
+            terminal.wait_screen("(fixture) parity-model")
+            gate = threading.Event()
+            server.before_execution = [gate]
+            server.cancelled = False
+            server.tool_calls = [ToolModel.calls[0]]
+            try:
+                terminal.send(b"read file\r")
+                terminal.wait_screen("● read demo.md")
+                y, line = next((i, row) for i, row in enumerate(rows(), 1) if "● read demo.md" in row)
+                x = line.index("demo.md") + 1
+                offset = len(terminal.output)
+                terminal.send(f"\x1b[<0;{x};{y}M".encode())
+                times = set()
+                deadline = time.monotonic() + 6
+                while len(times) < 2:
+                    terminal.receive(.1)
+                    tick = re.search(r"● read demo\.md (\d+\.\ds)", rows()[y-1])
+                    if tick:
+                        times.add(tick[1])
+                    assert time.monotonic() < deadline, (times, rows())
+                terminal.send(f"\x1b[<32;{x+6};{y}M\x1b[<0;{x+6};{y}m".encode())
+                copied("demo.md", offset)
+                gate.set()
+                terminal.wait_screen("Finished tool example.")
+                terminal.quit()
+            finally:
+                gate.set()
+                del server.before_execution, server.tool_calls
+
+        # Reopen with the setting saved by the command. Keep command notices
+        # out of the live drag fixture, which deliberately pauses scrolling.
+        with Terminal(command, project, env) as terminal:
+            terminal.resize(58, 116)
+            terminal.wait_screen("(fixture) parity-model")
+            toggle(False)
+            toggle(True)
+            server.tool_calls = calls
+            try:
+                terminal.send(b"tidy fixture\r\x1b[<0;8;14M")
+                terminal.wait_screen("ready-tidy", timeout=10)
+                terminal.send(b"\x1b[<0;8;14m")
+                terminal.wait_screen("▸ 2 calls · read ×2")
+                # Start a drag only after an unrelated Bash clock has changed.
+                # A full-viewport equality check would discard this gesture.
+                y, row = next((i, row) for i, row in enumerate(rows(), 1) if "tidy fixture" in row)
+                x = row.index("tidy fixture") + 1
+                offset = len(terminal.output)
+                terminal.send(f"\x1b[<0;{x};{y}M".encode())
+                times = set()
+                deadline = time.monotonic() + 6
+                while len(times) < 2:
+                    terminal.receive(.1)
+                    times.update(r.strip() for r in rows() if re.fullmatch(r"● \d+\.\ds", r.strip()))
+                    assert time.monotonic() < deadline, (times, rows())
+                assert rows()[y-1] == row
+                terminal.send(f"\x1b[<32;{x+11};{y}M\x1b[<0;{x+11};{y}m".encode())
+                copied("tidy fixture", offset)
+                terminal.send(b"\x1b[F")  # Resume follow-end after selection.
+                # Keep the same query while the matching Bash output moves
+                # from a running card to a group. Enter must still find it.
+                terminal.send(b"/find ready-tidy\r")
+                terminal.wait_screen("Search: ready-tidy")
+                terminal.wait_screen("1/1")
+                # This call will fold while the mouse is down. Use the next
+                # process as a barrier, independent of the held screen rows.
+                release, offset = select("release-tidy", "release-tidy")
+                terminal.wait_for(b"\x1b[7m", offset=offset, visible=False)
+                (project / "release-tidy").touch()
+                deadline = time.monotonic() + 10
+                while not (project / "started-write").exists():
+                    assert time.monotonic() < deadline, rows()
+                    terminal.receive(.05)
+                # The next tool must become visible even if Up never arrives.
+                # Thawing the view must refresh the search and must not write
+                # to the clipboard until the matching release arrives.
+                terminal.wait_screen("ready-write", timeout=6)
+                terminal.wait_screen("▾ 3 calls · read ×2 · bash ×1")
+                terminal.wait_screen("+ 1│ after-write")
+                assert any(re.search(r"Search: ready-tidy +1/1$", row) for row in rows()), rows()
+                assert b"\x1b]52;" not in terminal.output[offset:]
+                terminal.send(release)
+                copied("release-tidy", offset)
+                # The second Bash call is still running. Compare completed
+                # live frames so the timer and spinner cannot prevent readiness.
+                lines, _, _ = capture_frame(terminal, "tidy live search", b"\r",
+                                            re.compile(r"Search: ready-tidy +1/1$"), live=True)
+                assert any(row.strip() == "ready-tidy" for row in lines), lines
+                lines, _, _ = capture_frame(terminal, "tidy live close", b"\x1b", folded, live=True)
+                assert not any("Search: ready-tidy" in row for row in lines), lines
+                # Once the live Bash row folds, moving a paused endpoint
+                # must not extend the old selection into undisplayed text.
+                x, y, offset = paused_drag("release-write", "release-write")
+                (project / "release-write").touch()
+                terminal.wait_screen("8 tool calls · bash ×3 · read ×3 · edit ×1 · write ×1", timeout=10)
+                assert "release-write" not in rows()[y-1]
+                terminal.send(f"\x1b[<0;{x+16};{y}m\x18".encode())
+                terminal.wait_screen("Copied last reply to the clipboard.")
+                assert terminal.output[offset:].count(b"\x1b]52;") == 1
+            finally:
+                (project / "release-tidy").touch()
+                (project / "release-write").touch()
+                del server.tool_calls
+            terminal.wait_screen(folded)
+            terminal.wait_screen("✓ edit demo.md")
+            terminal.wait_screen("+ 1│ green value")
+            terminal.wait_screen("+ 1│ after-write")
+            terminal.wait_screen("✗ bash")
+            terminal.wait_screen("▸ 1 call · read ×1")
+            terminal.wait_screen("Finished tool example.")
+            results = [m["content"] for m in server.last_context if m["role"] == "tool"]
+            assert len(results) == len(calls) and "needle-098" in str(results[1])
+            assert folded not in str(server.last_context)
+            assert not any("needle-098" in row for row in rows())
+            # Keyboard search supersedes an unfinished press. A late release
+            # must not reopen a group or leave the previous counter on screen.
+            y = next(i for i, row in enumerate(rows(), 1) if folded in row)
+            terminal.send(f"\x1b[<0;5;{y}M/find needle-098\r".encode())
+            terminal.wait_screen("Search: needle-098")
+            capture_frame(terminal, "tidy release during search", f"\x1b[<0;5;{y}m".encode(),
+                          re.compile(r"Search: needle-098 +1/1$"))
+            terminal.wait_screen("│ needle-098")
+            capture_frame(terminal, "tidy close search", b"\x1b", folded)
+            assert not any("needle-098" in row for row in rows()), rows()
+            for term, label in [("2 lines", "read other.md → 2 lines"), ("exit 0", "→ exit 0")]:
+                terminal.send(f"/find {term}\r".encode())
+                terminal.wait_screen(label)
+                terminal.wait_screen("1/1" if term == "2 lines" else "1/2")
+                capture_frame(terminal, "tidy close label search", b"\x1b", folded)
+            # A soft wrap splits this term at 42 columns. Resizing alone must
+            # reveal it and update the counter without changing the query.
+            terminal.resize(58, 42)
+            capture_frame(terminal, "tidy wrapped search", b"/find REFLOWKEYWORD\r", "No matches")
+            terminal.resize(58, 116)
+            capture_frame(terminal, "tidy reflow", b"", re.compile(r"Search: REFLOWKEYWORD +1/1$"))
+            terminal.wait_screen("│ ▾ ✓ read other.md")
+            capture_frame(terminal, "tidy close reflow", b"\x1b", folded)
+            # A coalesced release at the origin cancels a paused drag. The
+            # next copy must fall back to the answer, not the abandoned text.
+            x, y, offset = paused_drag(folded, "read")
+            terminal.send(f"\x1b[<0;{x};{y}m\x18".encode())
+            terminal.wait_for(b"\x1b]52;c;", offset=offset, visible=False)
+            start = terminal.output.index(b"\x1b]52;c;", offset) + len(b"\x1b]52;c;")
+            terminal.wait_for(b"\x07", offset=start, visible=False)
+            assert b"Finished tool example." in base64.b64decode(terminal.output[start:terminal.output.index(7, start)])
+            # Ctrl+X emits OSC 52 before the notice changes the scroll position.
+            capture_frame(terminal, "tidy after cancelled drag", b"", "Copied last reply to the clipboard.")
+            # A stable frame still permits extension after the idle interval.
+            x, y, offset = paused_drag("Finished tool example.", "Finished")
+            terminal.send(f"\x1b[<0;{x+12};{y}m".encode())
+            copied("Finished tool", offset)
+            # A drag on a clickable header must still copy the selected text.
+            for motion in (True, False):
+                release, offset = select(folded, "read", motion)
+                terminal.send(release)
+                copied("read", offset)
+                assert any(folded in row for row in rows())
+            click(folded)
+            terminal.wait_screen("│ ▸ ✓ read other.md")
+            click("│ ▸ ✓ read other.md")
+            terminal.wait_screen("args: path=other.md")
+            terminal.wait_screen("│ needle-098")
+            assert not any("args: path=demo.md" in row for row in rows())
+            click("│ ▾ ✓ read other.md")
+            terminal.wait_screen("│ ▸ ✓ read other.md")
+            click("▾ 3 calls")
+            terminal.wait_screen(folded)
+            capture_frame(terminal, "tidy path matches", b"/find other.md\r", re.compile(r"Search: other.md +1/2$"))
+            capture_frame(terminal, "tidy path close", b"\x1b", folded)
+            release, offset = select("Finished tool example.", "Finished tool")
+            terminal.send(release)
+            copied("Finished tool", offset)
+            terminal.send(b"\x0f")
+            terminal.wait_screen("args: path=demo.md")
+            offset = len(terminal.output)
+            terminal.send(b"\x18")
+            copied("Finished tool", offset)
+            # A new Shift+Left selection wins over the retained mouse text.
+            # Editor copies go to the kill ring, not to the OSC 52 clipboard.
+            offset = len(terminal.output)
+            terminal.send(b"typed draft" + b"\x1b[1;2D" * 3 + b"\x18\x05\x19")
+            terminal.wait_screen("typed draftaft")
+            assert b"\x1b]52;" not in terminal.output[offset:]
+            terminal.send(b"\x15")
+            for term, count in [("2 lines", 1), ("exit 0", 2), ("other.md", 2), ("+1/-1", 2)]:
+                capture_frame(terminal, "tidy expanded search", f"/find {term}\r".encode(),
+                              re.compile(rf"Search: {re.escape(term)} +1/{count}$"))
+                capture_frame(terminal, "tidy expanded close", b"\x1b", "args: path=demo.md")
+            terminal.send(b"\x0f")
+            terminal.wait_screen(folded)
+            terminal.resize(42, 42)
+            terminal.wait_screen(folded)
+            assert b"\x1b_pi:z" not in terminal.output
+            terminal.quit()
+
+        journals = [p for p in (root / "sessions").rglob("*.jsonl") if not p.name.endswith(".progress.jsonl")]
+        journal, = [p.read_text() for p in journals if "needle-098" in p.read_text()]
+        assert folded not in journal and "tuiTidyMode" not in journal
+        regular = ["regular" if v == "fullscreen" else "--tui-screen=regular"
+                   if v == "--tui-screen=fullscreen" else v for v in command]
+        with Terminal([*regular, "--continue"], project, env) as terminal:
+            # Keep all eight expanded cards and the settings menu in the
+            # main-screen fixture's viewport (it has no scrollback buffer).
+            terminal.resize(104, 116)
+            terminal.wait_screen(folded)
+            terminal.wait_screen("Finished tool example.")
+            terminal.send(b"\x0f")
+            terminal.wait_screen("args: path=other.md")
+            terminal.send(b"\x0f")
+            terminal.wait_screen(folded)
+            toggle(False)
+            terminal.wait_screen("✓ read other.md → 2 lines ▸")
+            assert not any(folded in row for row in rows())
+            terminal.send(b"/tidy on\r")
+            terminal.wait_screen("Tidy mode is on.")
+            terminal.wait_screen(folded)
+            terminal.send(b"/tidy off\r")
+            terminal.wait_screen("Tidy mode is off.")
+            terminal.wait_screen("✓ read other.md → 2 lines ▸")
+            assert not any(folded in row for row in rows())
+            assert json.loads(prefs.read_text())["tuiTidyMode"] is False
+            terminal.quit()
+        with Terminal([*command, "--continue"], project, env) as terminal:
+            terminal.resize(104, 116)
+            terminal.wait_screen("✓ read other.md → 2 lines ▸")
+            terminal.send(b"/tidy\r")
+            terminal.wait_screen("Tidy mode is off.")
+            terminal.quit()
+        print("PASS Tidy toggle, live grouping, diffs, errors, search, copy and restored history")
 
 
 def compare_session_filter(host, frontend, server, *, matching_host=False):
@@ -1493,7 +1847,7 @@ def compare_settings(host, frontend, port):
                 check_frame(reference, label, terminal, "new editor spacing", b"hello", "hello")
                 check_frame(reference, label, terminal, "more suggestions", b"\x15/", "/version Show version information")
                 check_frame(reference, label, terminal, "reopen settings", b"settings\r", "Cycle scope")
-                check_frame(reference, label, terminal, "saved timeout", b"\x1b[A", "Idle gap allowed")
+                check_frame(reference, label, terminal, "saved timeout", b"\x1b[A" * (1 if label == "native" else 2), re.compile(r"^→ HTTP idle timeout +300s +Idle gap allowed"))
                 terminal.send(b"\x03")
                 terminal.quit()
 
@@ -1628,6 +1982,72 @@ def compare_widgets(host, frontend, server, fixture):
                 terminal.send(b"\x1b")
                 terminal.wait_screen("Esc abort · /help")
                 terminal.quit()
+
+        # Tidy is frontend-only. Use a real side thread plus a fresh loopback
+        # provider to check that both panes still own their respective clicks.
+        with ThreadingHTTPServer(("127.0.0.1", 0), ToolModel) as tools:
+            worker = threading.Thread(target=tools.serve_forever, daemon=True)
+            worker.start()
+            try:
+                tools.tool_calls = [("read", {"path": "example.txt"})] * 2
+                side_root = root / "tidy-side"
+                side_env = configure(side_root, tools.server_port, version)
+                side_env["PI_CLIPBOARD_OSC52"] = "1"
+                (side_root / "agent/.setup_done").touch()
+                (side_root / "agent/extensions").mkdir()
+                shutil.copyfile(fixture, side_root / "agent/extensions" / fixture.name)
+                (side_root / "project/example.txt").write_text("split fixture\n")
+                with Terminal(frontend, side_root / "project", side_env) as terminal:
+                    terminal.resize(60, 116)
+                    terminal.wait_screen("(fixture) parity-model")
+                    terminal.send(b"/tidy on\r")
+                    terminal.wait_screen("Tidy mode is on.")
+                    terminal.send(b"inspect fixture\r")
+                    terminal.wait_screen("2 tool calls")
+                    def rail_click(lines, text):
+                        y, line = next((i, row) for i, row in enumerate(lines, 1) if text in row)
+                        x = line.index(text) + 1
+                        return f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode()
+
+                    for name, marker in [("panels", "Native passive panel contents"),
+                                         ("rails", "Right monitor"), ("move", "Left monitor")]:
+                        lines, _, _ = capture_frame(terminal, f"tidy {name}",
+                                                    f"/rpc_ui_fixture {name}\r".encode(), marker)
+                    y, line = next((i, row) for i, row in enumerate(lines, 1) if "▸ 2 calls" in row)
+                    assert line.index("▸ 2 calls") > 6, lines
+                    # The left rail must not claim the transcript's old hit area.
+                    blank = f"\x1b[<0;6;{y}M\x1b[<0;6;{y}m".encode()
+                    lines, _, _ = capture_frame(terminal, "tidy rail blank", blank, "▸ 2 calls")
+                    for before, after in [("▸ 2 calls", "▾ 2 calls"),
+                                          ("▸ ✓ read example.txt", "args: path=example.txt"),
+                                          ("▾ 2 calls", "▸ 2 calls")]:
+                        lines, _, _ = capture_frame(terminal, "tidy rail click", rail_click(lines, before), after)
+                        assert any("Left monitor" in row for row in lines), lines
+                    capture_frame(terminal, "tidy clear rails", b"/rpc_ui_fixture clear\r", "Removed panels")
+                    lines, _, _ = capture_frame(terminal, "tidy open side", b"/rpc_ui_fixture side\r", "Enter ask")
+                    for before, after in [("▸ 2 calls", "▾ 2 calls"), ("▾ 2 calls", "▸ 2 calls")]:
+                        y = next(i for i, row in enumerate(lines, 1) if before in row)
+                        click = f"\x1b[<0;6;{y}M\x1b[<0;6;{y}m".encode()
+                        # The group header and side hint can arrive in separate
+                        # PTY reads. Require both in the same completed frame.
+                        lines, _, _ = capture_frame(terminal, "tidy split click", click, after)
+                        assert any(after in row for row in lines), lines
+                        assert any("Enter ask" in row for row in lines), lines
+                    # A cross-pane release cancels the main drag. Ctrl+X must
+                    # copy the last answer, never the abandoned selection.
+                    offset = len(terminal.output)
+                    terminal.send(f"\x1b[<0;5;{y}M\x1b[<32;9;{y}M\x1b[<0;92;{y}m\x18".encode())
+                    terminal.wait_screen("Copied last reply to the clipboard.")
+                    assert terminal.output[offset:].count(b"\x1b]52;") == 1
+                    terminal.send(b"\x1b[<0;92;35M\x1b[<0;92;35mside draft")
+                    terminal.wait_screen("side draft")
+                    terminal.send(b"\x1b")
+                    terminal.wait_screen("Esc abort · /help")
+                    terminal.quit()
+                print("PASS Tidy group clicks and side question focus")
+            finally:
+                tools.shutdown()
+                worker.join()
 
 
 def compare_selection(host, frontend, port):
@@ -2990,6 +3410,7 @@ def run_suite(host, frontend, suite, ask_user):
                 compare_live(host, frontend, server, suite == "retry")
             elif suite == "tools":
                 compare_tools(host, frontend, server.server_port)
+                check_tidy(host, frontend, server)
             elif suite in ("sessions", "controls"):
                 compare_interactions(host, frontend, server.server_port, suite == "sessions")
             else:

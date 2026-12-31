@@ -15,7 +15,8 @@ enum Card {
 
 pub(super) struct ToolRow {
     name: String,
-    slot: Arc<Container>,
+    slot: Arc<super::tidy::Slot>,
+    args: String,
     card: Card,
     output: Arc<Container>,
     pub(super) finished: bool,
@@ -41,12 +42,12 @@ impl ToolRow {
     }
 
     pub(super) fn new(rows: &Container, name: &str, args: &str, expanded: bool) -> Self {
-        let row = Arc::new(Container::new());
+        let row = Arc::new(super::tidy::Slot::new());
         rows.add_child(row.clone());
         let output = Arc::new(Container::new());
         let card = if name == "bash" {
             let panel = Arc::new(BashExecutionComponent::new(""));
-            row.add_child(panel.clone());
+            row.body.add_child(panel.clone());
             Card::Bash(panel)
         } else {
             let panel = Arc::new(ToolExecutionComponent::new(&safe_text(name), ""));
@@ -54,10 +55,11 @@ impl ToolRow {
                 panel.set_display_title("ASK USER");
             }
             panel.set_running();
-            row.add_child(panel.clone());
+            row.body.add_child(panel.clone());
             Card::Tool(panel)
         };
-        let tool = Self {
+        let mut tool = Self {
+            args: String::new(),
             name: name.to_owned(),
             slot: row.clone(),
             card,
@@ -68,7 +70,7 @@ impl ToolRow {
         };
         tool.set_args(args);
         tool.set_expanded(expanded);
-        row.add_child(output);
+        row.body.add_child(output);
         tool
     }
 
@@ -94,7 +96,7 @@ impl ToolRow {
             .map(|row| row.blocks.clone())
             .unwrap_or_default();
         let slot = live.map(|row| row.slot).unwrap_or_else(|| {
-            let slot = Arc::new(Container::new());
+            let slot = Arc::new(super::tidy::Slot::new());
             rows.add_child(slot.clone());
             slot
         });
@@ -129,10 +131,15 @@ impl ToolRow {
         let error = message["isError"] == true;
         card.set_result(&text, error);
         card.set_result_markdown(message["details"]["markdown"] == true);
-        if let Some(note) = header_note(name, error, &text, &message["details"]) {
+        let note = header_note(name, error, &text, &message["details"]);
+        if let Some(note) = &note {
             card.set_header_note(note);
         }
-        slot.replace_children(output);
+        slot.body.replace_children(output);
+        slot.finish(name, &args, note.as_deref(), &message["details"], error);
+        if matches!(name, "edit" | "write") {
+            slot.set_diff_preview(&card, &message["details"]);
+        }
         card
     }
 
@@ -200,7 +207,9 @@ impl ToolRow {
         }
     }
 
-    pub(super) fn set_args(&self, args: &str) {
+    pub(super) fn set_args(&mut self, args: &str) {
+        self.args.clear();
+        self.args.push_str(args);
         let parsed = || serde_json::from_str::<Value>(args).unwrap_or_default();
         match &self.card {
             Card::Bash(card) => {
@@ -259,6 +268,9 @@ impl ToolRow {
                 _ => {}
             }
         }
+        let note = finished
+            .then(|| header_note(&self.name, error, &text, details))
+            .flatten();
         match &self.card {
             Card::Bash(card) => {
                 if let Some(command) = details["command"].as_str() {
@@ -295,12 +307,15 @@ impl ToolRow {
                     card.set_result_markdown(!question && details["markdown"] == true);
                     card.set_result(&text, error);
                     if finished {
-                        if let Some(note) = header_note(&self.name, error, &text, details) {
+                        if let Some(note) = &note {
                             card.set_header_note(note);
                         }
                     } else if !question {
                         card.set_running()
                     }
+                }
+                if self.name == "write" && finished {
+                    self.slot.set_diff_preview(card, details);
                 }
                 if self.name == "edit" {
                     if let Some(diff) = details["diff"].as_str().filter(|s| !s.is_empty()) {
@@ -316,6 +331,11 @@ impl ToolRow {
         }
         self.finished = finished;
         self.output.replace_children(rows);
+        // Publish a searchable call only once the result and extra rows exist.
+        if finished {
+            self.slot
+                .finish(&self.name, &self.args, note.as_deref(), details, error);
+        }
     }
 }
 
@@ -408,7 +428,7 @@ fn clamp_chars(text: &str, max: usize) -> String {
 }
 
 // Keep the native question display separate from the transport payload.
-fn is_ask_user_tool(tool_name: &str) -> bool {
+pub(super) fn is_ask_user_tool(tool_name: &str) -> bool {
     matches!(tool_name, "ask_user" | "ask_user_question")
 }
 

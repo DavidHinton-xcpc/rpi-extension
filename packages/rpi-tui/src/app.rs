@@ -39,6 +39,10 @@ const FRONTEND_COMMANDS: &[(&str, &str)] = &[
     ("/prompts", "Browse prompt templates"),
     ("/queue", "List pending messages"),
     ("/resume-pending", "Continue an interrupted run"),
+    (
+        "/tidy",
+        "Show Tidy mode or set it with /tidy on or /tidy off",
+    ),
 ];
 
 const TICK: Duration = Duration::from_millis(16);
@@ -1131,6 +1135,12 @@ fn apply_theme(screen: &Screen, choice: &ThemeChoice, spec: &str) {
     screen.save_theme(&label);
 }
 
+fn save_tidy_mode(screen: &Screen, enabled: bool) -> Result<(), String> {
+    Preferences::update(|p| p.tui_tidy_mode = enabled)?;
+    screen.set_tidy_mode(enabled);
+    Ok(())
+}
+
 fn apply_images(screen: &Screen, visible: bool) {
     screen.set_image_visibility(visible);
     let note = if !visible {
@@ -1217,10 +1227,11 @@ struct ViewState {
     // Live-run bookkeeping for the collapsed post-run summary line. Never
     // persisted: recovered history keeps its original rows.
     run_started: Option<std::time::Instant>,
-    run_tools: usize,
+    run_tools: crate::ui::ToolCounts,
     resource_echo: Option<ResourceEcho>,
     before: Option<String>,
     history_leaf: Option<String>,
+    leading_tool_args: HashMap<String, String>,
     // Only exclusive page starts, newest first. A return fetches a fresh
     // bounded page instead of retaining old message bodies and image data.
     history_starts: Vec<String>,
@@ -1592,7 +1603,7 @@ impl ViewState {
                 }
             }
         }
-        self.install_latest(screen, &mut snapshot);
+        self.install_latest(session, screen, &mut snapshot).await;
         if let (Some(id), Session::Local { host, .. }) = (&self.user_shell, session) {
             // A snapshot advances the replay cursor past pending display events.
             let tail = host.history(None).await;
@@ -1615,7 +1626,12 @@ impl ViewState {
         Ok(())
     }
 
-    fn install_latest(&mut self, screen: &mut Screen, snapshot: &mut Value) {
+    async fn install_latest(
+        &mut self,
+        session: &Session,
+        screen: &mut Screen,
+        snapshot: &mut Value,
+    ) {
         self.before = page_cursor(snapshot);
         self.history_leaf = snapshot["leafId"].as_str().map(str::to_owned);
         self.history_starts.clear();
@@ -1629,6 +1645,13 @@ impl ViewState {
             .and_then(Value::as_array_mut)
             .map(std::mem::take)
             .unwrap_or_default();
+        self.leading_tool_args = session
+            .leading_tool_args(
+                &self.messages,
+                self.before.as_deref(),
+                self.history_leaf.as_deref(),
+            )
+            .await;
         // A wholesale history replacement invalidates any suggestion built
         // from the previous window.
         self.invalidate_suggestions();
@@ -1685,7 +1708,7 @@ impl ViewState {
         {
             return Err("invalid native transcript page".to_owned());
         }
-        self.install_latest(screen, &mut page);
+        self.install_latest(session, screen, &mut page).await;
         Ok(())
     }
 
@@ -1747,7 +1770,7 @@ impl ViewState {
     }
 
     fn repaint(&self, screen: &mut Screen) {
-        screen.snapshot(&self.messages);
+        screen.snapshot(&self.messages, &self.leading_tool_args);
         if let Some(assistant) = &self.live_assistant {
             screen.message(assistant, false);
         }
@@ -1986,7 +2009,7 @@ impl ViewState {
             // the bounded history refresh, which can replace all visible rows.
             let run = if event["type"] == "agent_settled" && self.history_starts.is_empty() {
                 self.run_started
-                    .map(|start| (start.elapsed(), self.run_tools))
+                    .map(|start| (start.elapsed(), std::mem::take(&mut self.run_tools)))
             } else {
                 None
             };
@@ -2206,7 +2229,8 @@ impl ViewState {
             }
             Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end") => {
                 if event["type"] == "tool_execution_start" {
-                    self.run_tools += 1;
+                    self.run_tools
+                        .record(event["toolName"].as_str().unwrap_or(""));
                 }
                 if self.history_starts.is_empty() {
                     screen.tool_event(event);
@@ -2272,7 +2296,7 @@ impl ViewState {
                 self.running = true;
                 self.navigated_leaf = None;
                 self.run_started = Some(std::time::Instant::now());
-                self.run_tools = 0;
+                self.run_tools = Default::default();
             }
             Some("model_changed") => {
                 if let Some(model) = event["modelId"].as_str() {
@@ -2302,7 +2326,7 @@ impl ViewState {
                 self.retry = None;
                 self.aborting = false;
                 self.run_started = None;
-                self.run_tools = 0;
+                self.run_tools = Default::default();
                 self.settled_status = settled_status(event);
                 self.settled_error = (self.settled_status == ProgramState::Error).then(|| {
                     event["error"]
@@ -2358,8 +2382,11 @@ impl ViewState {
         } else {
             self.history_starts.pop();
         }
+        let args = session
+            .leading_tool_args(&messages, next.as_deref(), self.history_leaf.as_deref())
+            .await;
         self.before = next;
-        screen.snapshot(&messages);
+        screen.snapshot(&messages, &args);
         screen.position_history(step);
         Ok(())
     }
@@ -2948,6 +2975,16 @@ impl ViewState {
                 screen.markdown(&markdown);
             }
             "/hotkeys" => screen.hotkeys(args == "extended"),
+            "/tidy" => {
+                match args.to_ascii_lowercase().as_str() {
+                    "on" => save_tidy_mode(screen, true)?,
+                    "off" => save_tidy_mode(screen, false)?,
+                    "" => (),
+                    _ => return Err("Usage: /tidy on|off".into()),
+                }
+                let mode = if screen.tidy_mode() { "on" } else { "off" };
+                screen.notice(&format!("Tidy mode is {mode}."));
+            }
             "/find" => screen.open_search(args),
             "/older" | "/history" => match args {
                 "" | "older" => {
@@ -4353,6 +4390,10 @@ impl ViewState {
             }
             Some(Pick::CollapseChangelog(collapse)) => {
                 Preferences::update(|preferences| preferences.collapse_changelog = collapse)?;
+                self.options = None;
+            }
+            Some(Pick::TidyMode(enabled)) => {
+                save_tidy_mode(screen, enabled)?;
                 self.options = None;
             }
             Some(Pick::CacheMissNotices(show)) => {

@@ -210,7 +210,10 @@ four lines of overlap. At the edge of the viewport they
 switch history pages. End jumps to the latest message. Use `/history older`,
 `/history newer` and `/history latest` for the same page navigation. The
 terminal reads up to 50 native entries at a time and retains cursors for the
-return trip. A reply that arrives while browsing leaves the older page in place.
+return trip. If a page starts with tool results, the terminal can look back
+up to four pages on the same branch for matching call arguments. It keeps the
+current page intact if the lookup fails or exceeds two seconds. A reply that
+arrives while browsing leaves the older page in place.
 `/usage` reads the native session's token totals. `/context` browses loaded
 context files, skills, and prompt templates. The header and overview use the same
 resource inventory. Each group previews up to 16 native pages locally or
@@ -353,6 +356,52 @@ edits and writes, or the PowerShell exit code when available. Failed tools
 show the first nonempty line of the error. After a live run that used tools,
 the terminal shows elapsed time and the number of calls. Reopening a session
 restores the tool headers without adding run summaries to the transcript.
+
+### Tidy mode
+
+Use `/tidy on` to enable folding or `/tidy off` to disable it. `/tidy` shows
+the current state. You can also open `/settings`, press ↑ from the first
+item to reach **Tidy mode**, then press Space or Enter. Both controls update
+the same setting. The change takes effect immediately in the current
+transcript and persists as `"tuiTidyMode": true` in the agent's `settings.json`.
+The default is off. The standalone frontend and the installed extension use
+the same preference. No additional package is required.
+
+```text
+  ▸ 3 calls · read ×2 · bash ×1
+  ✓ edit src/app.rs → +12/-4 ▸
+  ✗ bash cargo test ✗ test failed ▸
+```
+
+Consecutive successful calls fold together as they finish. User messages,
+visible assistant content and other transcript rows separate groups. Running
+calls, errors, interactive questions, file edits and writes stay visible.
+When an edit or write returns a diff, the preview appears as soon as the
+call finishes, even while other tools are running. The live run summary
+counts top-level calls by tool. Restored pages group the calls on that page
+without adding summaries or changing the saved messages or model context.
+
+- In fullscreen, click a group to list its calls. Click a call to inspect its
+  arguments and output. Click again to close it. Drag to select text as usual.
+  A simple press leaves live output running. During a drag the transcript
+  stays stable until release or one second without movement. A late release
+  at the same cell can still copy the original text for up to 15 seconds.
+  Returning to the starting cell cancels the selection. A paused drag can
+  continue while a timer updates beside the selected text. If the selected
+  cells change or the view scrolls, start a new selection. Click the group
+  where it appears, including beside a left panel or a side question.
+  Ctrl+X can repeat a copy across folding. A new selection or submitted
+  prompt clears the previous mouse selection.
+- In both regular and fullscreen mode, Ctrl+O expands all tool output. Press
+  it again to return to groups. A session saved with all outputs expanded
+  starts expanded. Ctrl+T continues to control thinking visibility.
+- `/find` and Ctrl+Shift+F temporarily reveal matching calls on the loaded
+  page. Search includes output and summary labels such as `120 lines` and
+  `exit 0` even when Ctrl+O has expanded the cards. Matches refresh as calls
+  finish and the terminal resizes. Esc restores the previous folds. Turning
+  off Tidy mode restores the ordinary cards.
+
+### Extension interactions
 
 Supporting local RPC sessions expose extension footer text, notifications and
 editor edits through an explicit UI subscription. The main editor publishes its
@@ -517,7 +566,7 @@ Use `--themes` to compare custom palette selection, replacement, error
 recovery, switching away, deletion and fallback after a reload.
 Use `--auth` to compare masked key login, validation, logout and cancellation.
 For a separate offline OAuth test, build the fixture with
-`cargo build --locked -p rpi-tui@0.24.4 --example oauth_fixture` and pass
+`cargo build --locked --manifest-path packages/rpi-tui/Cargo.toml --example oauth_fixture` and pass
 `--oauth target/debug/examples/liboauth_fixture.dylib` instead of `--all`.
 The test covers pending input, cancellation, rejection, multiple interactions,
 save and revoke against a local test provider. It never contacts a real provider.
@@ -554,6 +603,8 @@ completion. Use `--shell` for live `!` and `!!` output, expansion, cancellation
 and commands submitted while a shell is running.
 Use `--tools` to run read, edit and bash against a temporary file. It checks
 collapsed and expanded tool cards after a turn and after reopening the journal.
+It also checks Tidy mode during execution, group and call clicks, selection,
+search, a narrow viewport and restoration in regular mode.
 Use `--live-tools` to pause the loopback model before each tool executes and
 compare the preview, cancellation and final cards. `--retry` tests the countdown,
 successful recovery, exhausted attempts and cancellation with a draft in the editor.
@@ -587,7 +638,7 @@ the library suffix to `.so`.
 
 ```sh
 set -e
-cargo build --locked -p rpi-tui@0.24.4 --lib --bins --examples
+cargo build --locked --manifest-path packages/rpi-tui/Cargo.toml --lib --bins --examples
 cargo build --locked -p rpi-plan-mode -p rpi-todo -p rpi-ask-user --lib
 compare_terminal() {
   python3 packages/rpi-tui/tests/native_parity.py --host "$HOST" "$@"

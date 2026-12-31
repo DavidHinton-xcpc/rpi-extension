@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 pub(super) struct Document {
     transcript: Arc<dyn Component>,
     frame: Mutex<Option<Frame>>,
+    selection: Mutex<Option<Arc<RenderedDocument>>>,
 }
 
 struct Frame {
@@ -21,7 +22,14 @@ impl Document {
         Self {
             transcript,
             frame: Mutex::default(),
+            selection: Mutex::default(),
         }
+    }
+
+    /// Retain the painted row blocks for a drag. RPC updates still update
+    /// the live components, which become visible again on button release.
+    pub fn hold_selection(&self, rows: Option<Arc<RenderedDocument>>) {
+        *self.selection.lock().unwrap() = rows;
     }
 
     pub fn update(&self, frame: &Value, height: usize) {
@@ -114,6 +122,9 @@ impl Component for Document {
     }
 
     fn render_document(&self, width: usize) -> RenderedDocument {
+        if let Some(rows) = self.selection.lock().unwrap().as_ref() {
+            return rows.as_ref().clone();
+        }
         if self.frame.lock().unwrap().is_none() {
             self.transcript.render_document(width)
         } else {

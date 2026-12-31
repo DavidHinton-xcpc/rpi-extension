@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use rpi_extcore::{
     host::HostSession,
@@ -262,6 +262,45 @@ impl Session {
         ))
     }
 
+    /// Retrieve only display arguments for results whose assistant fell on
+    /// an older page. The visible cursor and replay boundary stay unchanged.
+    pub(crate) async fn leading_tool_args(
+        &self,
+        messages: &[Value],
+        before: Option<&str>,
+        leaf: Option<&str>,
+    ) -> HashMap<String, String> {
+        let (Some(before), Some(leaf)) = (before, leaf.filter(|s| !s.is_empty())) else {
+            return HashMap::new();
+        };
+        let wanted = leading_results(messages);
+        if wanted.is_empty() {
+            return HashMap::new();
+        }
+        // Empty display pages and large parallel batches can span several
+        // reads. Optional labels must not block startup or fetch all history.
+        let lookup = async {
+            let mut cursor = before.to_owned();
+            for _ in 0..4 {
+                let (rows, next) = self.history_page(&cursor, Some(leaf)).await.ok()?;
+                if let Some(boundary) = rows.iter().rev().find(|row| message_boundary(row)) {
+                    return Some(matching_args(&wanted, boundary));
+                }
+                let next = next?;
+                if next == cursor || next == before {
+                    break;
+                }
+                cursor = next;
+            }
+            None
+        };
+        tokio::time::timeout(Duration::from_secs(2), lookup)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
     pub async fn abort(&self, reclaim_drafts: bool) -> Result<Value, String> {
         match self {
             Self::Local { host, .. } => host.abort_run_with_receipt(reclaim_drafts).await,
@@ -306,6 +345,49 @@ impl Session {
             }
         }
     }
+}
+
+fn message_boundary(row: &Value) -> bool {
+    matches!(
+        row["role"].as_str(),
+        Some("user" | "assistant" | "compactionSummary" | "branchSummary")
+    )
+}
+
+// Match on name as well as call ID. Index the result by its journal entry
+// ID so it cannot supply arguments to a later call reusing the same ID.
+fn leading_results(rows: &[Value]) -> HashMap<(&str, &str), &str> {
+    rows.iter()
+        .take(HISTORY_PAGE_SIZE)
+        .take_while(|row| !message_boundary(row))
+        .filter(|row| row["role"] == "toolResult")
+        .filter_map(|row| {
+            let id = row["toolCallId"].as_str().filter(|s| !s.is_empty())?;
+            let name = row["toolName"].as_str().filter(|s| !s.is_empty())?;
+            let entry = row["entryId"].as_str().filter(|s| !s.is_empty())?;
+            Some(((id, name), entry))
+        })
+        .collect()
+}
+
+fn matching_args(
+    wanted: &HashMap<(&str, &str), &str>,
+    boundary: &Value,
+) -> HashMap<String, String> {
+    let mut result = HashMap::new();
+    if boundary["role"] == "assistant" {
+        for block in boundary["content"].as_array().into_iter().flatten() {
+            if block["type"] != "toolCall" {
+                continue;
+            }
+            if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
+                if let Some(entry) = wanted.get(&(id, name)) {
+                    result.insert((*entry).to_owned(), crate::ui::tool_arguments(block));
+                }
+            }
+        }
+    }
+    result
 }
 
 pub(crate) fn tool_selection_request(catalog: &Value, tools: &[Value]) -> Value {
@@ -389,6 +471,28 @@ fn apply_legacy_tool_policy(data: &mut Value, policy: &Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn page_prefix_only_borrows_matching_calls_before_the_first_message_boundary() {
+        let rows = [
+            json!({"role":"entry","entryId":"notice"}),
+            json!({"role":"toolResult","toolCallId":"a","toolName":"read","entryId":"first"}),
+            json!({"role":"toolResult","toolCallId":"b","toolName":"bash","entryId":"second"}),
+            json!({"role":"user","entryId":"next"}),
+            json!({"role":"toolResult","toolCallId":"a","toolName":"read","entryId":"reused"}),
+        ];
+        let wanted = leading_results(&rows);
+        let calls = json!({"role":"assistant", "content":[
+            {"type":"toolCall","name":"read","id":"b","arguments":{"path":"wrong tool"}},
+            {"type":"toolCall","name":"read","id":"a","arguments":{"path":"first.txt"}},
+            {"type":"toolCall","name":"bash","id":"other","arguments":{"command":"wrong id"}}
+        ]});
+        let args = matching_args(&wanted, &calls);
+        assert_eq!(args.len(), 1);
+        assert_eq!(args["first"], r#"{"path":"first.txt"}"#);
+        assert!(matching_args(&wanted, &rows[3]).is_empty());
+        assert!(leading_results(&rows[3..]).is_empty());
+    }
+
     #[test]
     fn legacy_model_routes_reject_case_collisions() {
         let mut data = json!({"models":[

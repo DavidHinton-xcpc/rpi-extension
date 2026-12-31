@@ -14,8 +14,11 @@ mod keybindings;
 mod layout;
 mod markdown;
 mod panels;
+mod pointer;
 mod provider;
 mod side;
+mod tidy;
+pub(crate) use tidy::Counts as ToolCounts;
 mod tool_blocks;
 mod tools;
 mod welcome;
@@ -36,6 +39,7 @@ use crossterm::event::{
 };
 use rpi_tui::{
     bash_execution::BashExecutionComponent,
+    component::RenderedDocument,
     keybindings::keys,
     program_status::{ProgramState, ProgramStatus, ReplyFilter},
     theme, AltScreenSearch, AssistantBlock, AssistantMessageComponent, Component, Container,
@@ -49,6 +53,7 @@ use crate::options_picker::PickerView;
 use crate::session_menu::SessionMenu;
 use assistant::AssistantRow;
 use images::{ImageBudget, StagedImages};
+use pointer::TranscriptOrigin;
 use tools::{safe_excerpt, ToolRow};
 
 pub enum Input {
@@ -244,6 +249,27 @@ impl GhostHandle {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PressPhase {
+    Down,
+    Dragging(u16, u16),
+    Paused(u16, u16),
+}
+
+struct MousePress {
+    down: MouseEvent,
+    origin: TranscriptOrigin,
+    // Retain the press frame without pausing output or follow-end. Only a
+    // confirmed drag needs a stable document for native selection geometry.
+    rows: Option<Arc<RenderedDocument>>,
+    top: usize,
+    height: usize,
+    following: bool,
+    phase: PressPhase,
+    region: Option<String>,
+    last_event: std::time::Instant,
+}
+
 pub struct Screen {
     fullscreen: bool,
     active_theme: Mutex<file_theme::Active>,
@@ -273,9 +299,13 @@ pub struct Screen {
     updates: Arc<Container>,
     update_hint: Arc<Container>,
     rows: Arc<Container>,
+    transcript: Arc<tidy::Transcript>,
+    mouse_press: Mutex<Option<MousePress>>,
+    selected_text: Mutex<Option<String>>,
     durable_notice: Arc<Container>,
     has_notices: AtomicBool,
     search: AltScreenSearch,
+    search_pending: AtomicBool,
     completion: completion::Completion,
     panels: Mutex<panels::Panels>,
     document: Arc<document::Document>,
@@ -299,7 +329,6 @@ pub struct Screen {
     assistant: Option<usize>,
     assistants: Vec<Arc<AssistantRow>>,
     tools: HashMap<String, ToolRow>,
-    history_tools: Vec<Arc<rpi_tui::ToolExecutionComponent>>,
     state_cards: HashMap<&'static str, Arc<rpi_tui::ToolExecutionComponent>>,
     tool_args: HashMap<String, String>,
 }
@@ -630,6 +659,7 @@ impl Screen {
         }
         self.completion.set_visible(prefs.autocomplete_items);
         self.terminal_progress = prefs.terminal_progress;
+        self.set_tidy_mode(prefs.tui_tidy_mode);
         self.set_image_visibility(prefs.show_images);
         if self.discover_themes {
             self.theme_choices = themes(true, directory.as_deref());
@@ -658,7 +688,8 @@ impl Screen {
             return Err("rpi-tui requires a terminal on stdin and stdout".into());
         }
         layout::set_preset(theme::ThemePreset::Dark);
-        let rows = Arc::new(Container::new());
+        let transcript = Arc::new(tidy::Transcript::default());
+        let rows = transcript.rows.clone();
         let pending = Arc::new(Container::new());
         let status = Arc::new(Container::new());
         let footer = Arc::new(crate::footer::Footer::new(launch.footer));
@@ -689,7 +720,7 @@ impl Screen {
         let updates = Arc::new(Container::new());
         let update_hint = Arc::new(Container::new());
         document.add_child(updates.clone());
-        document.add_child(rows.clone());
+        document.add_child(transcript.clone());
         document.add_child(update_hint.clone());
         let durable_notice = Arc::new(Container::new());
         document.add_child(durable_notice.clone());
@@ -790,9 +821,13 @@ impl Screen {
             updates,
             update_hint,
             rows,
+            transcript,
+            mouse_press: Mutex::default(),
+            selected_text: Mutex::default(),
             durable_notice,
             has_notices: AtomicBool::new(false),
             search: AltScreenSearch::new(),
+            search_pending: AtomicBool::new(false),
             completion,
             panels: Mutex::new(panels),
             document,
@@ -816,7 +851,6 @@ impl Screen {
             assistant: None,
             assistants: Vec::new(),
             tools: HashMap::new(),
-            history_tools: Vec::new(),
             state_cards: HashMap::new(),
             tool_args: HashMap::new(),
         };
@@ -923,6 +957,7 @@ impl Screen {
     }
 
     pub(crate) fn tick_working(&self, retrying: bool) {
+        self.expire_mouse_press();
         self.panels
             .lock()
             .unwrap()
@@ -1184,6 +1219,7 @@ impl Screen {
     }
 
     pub(crate) fn remember_prompt(&self, text: &str) {
+        self.clear_mouse_selection();
         self.prompt_recall
             .lock()
             .expect("prompt history")
@@ -1326,7 +1362,8 @@ impl Screen {
     /// Collapsed one-line summary appended after a settled run that used tools.
     /// Presentation only: never written into the session, so restored history
     /// keeps its original rows.
-    pub fn run_summary(&self, elapsed: Duration, tools: usize) {
+    pub fn run_summary(&self, elapsed: Duration, counts: ToolCounts) {
+        let tools = counts.total;
         if tools == 0 {
             return;
         }
@@ -1342,7 +1379,7 @@ impl Screen {
             c.muted
                 .fg(&format!("Worked for {}", format_run_elapsed(elapsed))),
         );
-        self.rows.add_child(Arc::new(Text::new(line, 1, 0)));
+        self.transcript.add_summary(line, &counts);
         self.rows.add_child(Arc::new(rpi_tui::Spacer::new(1)));
         self.terminal.request_render(false);
     }
@@ -1374,14 +1411,27 @@ impl Screen {
         self.tool_outputs_expanded
     }
 
+    pub(crate) fn tidy_mode(&self) -> bool {
+        self.transcript.enabled()
+    }
+
+    pub(crate) fn set_tidy_mode(&self, enabled: bool) {
+        if self.transcript.enabled() != enabled {
+            self.clear_mouse_selection();
+            self.transcript
+                .configure(enabled, self.tool_outputs_expanded);
+            self.terminal.request_render(true);
+        }
+    }
+
     pub(crate) fn set_tool_outputs_expanded(&mut self, expanded: bool) {
+        // The original selection text is still available for repeat copies.
+        if self.terminal.selection_dragged() && self.mouse_press.lock().unwrap().is_none() {
+            self.terminal.clear_selection();
+        }
+        self.transcript
+            .configure(self.transcript.enabled(), expanded);
         self.tool_outputs_expanded = expanded;
-        for card in &self.history_tools {
-            card.set_expanded(expanded);
-        }
-        for row in self.tools.values() {
-            row.set_expanded(expanded);
-        }
         for card in self.state_cards.values() {
             card.set_expanded(expanded);
         }
@@ -1416,6 +1466,9 @@ impl Screen {
             if let Some(container) = child.as_any().downcast_ref::<Container>() {
                 pending.extend(container.get_children());
             }
+            if let Some(slot) = child.as_any().downcast_ref::<tidy::Slot>() {
+                pending.extend(slot.body.get_children());
+            }
             if let Some(image) = child.as_any().downcast_ref::<rpi_tui::Image>() {
                 image.set_inline_visible(visible);
             }
@@ -1447,13 +1500,14 @@ impl Screen {
     }
 
     pub(crate) fn reset_header(&self) {
+        self.clear_mouse_selection();
         self.durable_notice.clear();
         self.header.clear();
         self.setup.clear();
     }
 
     pub(crate) fn position_history(&self, step: HistoryStep) {
-        self.terminal.clear_selection();
+        self.clear_mouse_selection();
         self.search.activate();
         self.close_search();
         if let Some(scroll) = self.terminal.get_primary_scroll_view() {
@@ -1468,17 +1522,21 @@ impl Screen {
     }
 
     pub(crate) fn open_search(&self, query: &str) {
-        // A completed turn can publish OSC 7501 before its coalesced frame.
-        // Prime the scroll document once on entry, without a full redraw.
-        self.terminal.render_now(false);
+        // A completion event can precede its coalesced terminal frame.
+        if !self.transcript.enabled() {
+            self.terminal.render_now(false);
+        }
         self.search.activate();
         self.set_search_query(query);
+        self.flush_search();
     }
 
     pub(crate) fn close_search(&self) {
         if !self.search.is_active() {
             return;
         }
+        self.search_pending.store(false, Ordering::Relaxed);
+        self.transcript.search("");
         self.search.deactivate();
         self.search_bar.set_visible(false);
         self.terminal.request_render(false);
@@ -1493,16 +1551,44 @@ impl Screen {
         }
         let query = &query[..end];
         self.search.set_query(query);
-        self.refresh_search(None);
+        // Coalesce typed characters in one input burst. Enter/Shift+Enter
+        // flush immediately so navigation always uses the latest query.
+        if self.transcript.enabled() {
+            self.search_pending.store(true, Ordering::Relaxed);
+        } else {
+            self.refresh_search(None);
+        }
+    }
+
+    fn flush_search(&self) {
+        if self.search_pending.load(Ordering::Relaxed) {
+            self.refresh_search(None);
+        }
+    }
+
+    fn refresh_tidy_search(&self) {
+        if self.transcript.enabled()
+            && self.search.is_active()
+            && !self.search.get_query().is_empty()
+        {
+            self.refresh_search(None);
+        }
     }
 
     fn refresh_search(&self, backwards: Option<bool>) {
+        if self.search_pending.swap(false, Ordering::Relaxed) {
+            self.transcript.search(&self.search.get_query());
+        }
+        if self.transcript.enabled() {
+            // Search positions must refer to the new folds and latest output.
+            self.terminal.render_now(false);
+        }
         if let Some(scroll) = self.terminal.get_primary_scroll_view() {
             if let Some(document) = scroll.rendered_document() {
                 self.search
                     .update_matches((0..document.len()).filter_map(|row| document.line(row)));
             } else {
-                let rows = self.rows.render(self.terminal.width());
+                let rows = self.transcript.render(self.terminal.width());
                 self.search.update_matches(rows.iter().map(String::as_str));
             }
             if let Some(backwards) = backwards {
@@ -1557,23 +1643,31 @@ impl Screen {
         }
     }
 
-    pub fn snapshot(&mut self, messages: &[Value]) {
+    pub fn snapshot(&mut self, messages: &[Value], leading_args: &HashMap<String, String>) {
         let terminal = self.terminal.clone();
-        terminal.update_components(|| self.replace_messages(messages));
+        terminal.update_components(|| self.replace_messages(messages, leading_args));
         // A forced render acquires the same lock as update_components.
         terminal.request_render(true);
+        self.refresh_tidy_search();
     }
 
-    fn replace_messages(&mut self, messages: &[Value]) {
+    fn replace_messages(&mut self, messages: &[Value], leading_args: &HashMap<String, String>) {
         self.rows.clear();
         self.has_notices.store(false, Ordering::Relaxed);
         self.assistant = None;
         self.assistants.clear();
         self.tools.clear();
-        self.history_tools.clear();
         self.state_cards.clear();
         self.tool_args.clear();
         for message in messages {
+            if let (Some(id), Some(args)) = (
+                message["toolCallId"].as_str(),
+                message["entryId"]
+                    .as_str()
+                    .and_then(|key| leading_args.get(key)),
+            ) {
+                self.tool_args.insert(id.to_owned(), args.clone());
+            }
             self.message(message, true);
         }
         if let Some(panel) = &self.user_shell {
@@ -1659,11 +1753,11 @@ impl Screen {
                         "image" => images.decode(block).map(AssistantBlock::Image),
                         "toolCall" => {
                             let id = block["id"].as_str().filter(|id| !id.is_empty())?;
-                            let args = safe_excerpt(&block["arguments"].to_string(), 4096);
+                            let args = tool_arguments(block);
                             // Live assistant snapshots precede tool_execution_start. Keep
                             // the same slot through execution, but never mount a running
                             // card from a finished message during history replay.
-                            if let Some(tool) = self.tools.get(id) {
+                            if let Some(tool) = self.tools.get_mut(id) {
                                 if !tool.finished && args != "{}" && args != "null" {
                                     tool.set_args(&args);
                                 }
@@ -1774,7 +1868,7 @@ impl Screen {
 
     fn history_tool(&mut self, id: &str, message: &Value, live: Option<ToolRow>) {
         let args = self.tool_args.remove(id).unwrap_or_default();
-        let card = ToolRow::history(
+        ToolRow::history(
             &self.rows,
             live,
             message,
@@ -1782,7 +1876,6 @@ impl Screen {
             self.tool_outputs_expanded,
             self.images_visible(),
         );
-        self.history_tools.push(card);
     }
 
     pub fn settle_tools(&mut self, messages: &[Value]) {
@@ -1811,6 +1904,7 @@ impl Screen {
             row.remove_from(&self.rows);
         }
         self.tool_args.clear();
+        self.refresh_tidy_search();
         self.terminal.request_render(false);
     }
 
@@ -1885,7 +1979,7 @@ impl Screen {
             .filter(|args| args.as_object().is_some_and(|o| !o.is_empty()))
         {
             let args = safe_excerpt(&args.to_string(), 4096);
-            if let Some(tool) = self.tools.get(id) {
+            if let Some(tool) = self.tools.get_mut(id) {
                 tool.set_args(&args)
             }
             self.tool_args.insert(id.to_owned(), args);
@@ -1930,6 +2024,9 @@ impl Screen {
                 event["isError"] == true,
                 show_images,
             );
+        }
+        if finished {
+            self.refresh_tidy_search();
         }
         self.terminal.request_render(false);
     }
@@ -1986,12 +2083,21 @@ impl Screen {
     }
 
     fn copy_mouse_selection(&self, automatic: bool) -> bool {
-        let Some(text) = self.terminal.selection_text() else {
+        // Never resolve a completed drag against a later frame. Folding can
+        // leave unrelated output at exactly the same content coordinates.
+        let active = self
+            .mouse_press
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|_| self.terminal.selection_text());
+        let saved = self.selected_text.lock().unwrap();
+        let Some(text) = active.as_deref().or(saved.as_deref()) else {
             return false;
         };
         // Keep the highlight for repeat copies. A failed selection write also
         // consumes Ctrl+X so it cannot copy a different source instead.
-        if self.copy_text(&text).is_err() {
+        if self.copy_text(text).is_err() {
             self.notice("Clipboard unavailable. Selection kept; press Ctrl+X to retry.");
         } else if !automatic {
             self.notice("Copied selection to the clipboard.");
@@ -2153,6 +2259,109 @@ impl Screen {
         }
     }
 
+    fn clear_mouse_selection(&self) {
+        let press = self.mouse_press.lock().unwrap().take();
+        self.selected_text.lock().unwrap().take();
+        self.release_document(press.as_ref());
+    }
+
+    fn release_document(&self, press: Option<&MousePress>) {
+        self.document.hold_selection(None);
+        self.terminal.clear_selection();
+        if let Some(press) =
+            press.filter(|p| matches!(p.phase, PressPhase::Dragging(..)) && p.following)
+        {
+            if let Some(view) = self.terminal.get_primary_scroll_view() {
+                if view.scroll_top() == press.top {
+                    view.scroll_to_end();
+                }
+            }
+        }
+    }
+
+    fn expire_mouse_press(&self) {
+        let mut pending = self.mouse_press.lock().unwrap();
+        let Some(press) = pending.as_mut() else {
+            return;
+        };
+        let idle = press.last_event.elapsed();
+        if idle >= Duration::from_secs(15) {
+            drop(pending);
+            self.cancel_mouse_press();
+            return;
+        }
+        if let PressPhase::Dragging(column, row) = press.phase {
+            if idle < Duration::from_secs(1) {
+                return;
+            }
+            // A stationary pointer may be a lost release. Resume painting
+            // without copying anything. A late Up at the same cell still
+            // owns the original text, even if a tool has folded by then.
+            *self.selected_text.lock().unwrap() = self.terminal.selection_text();
+            self.release_document(Some(press));
+            press.phase = PressPhase::Paused(column, row);
+            drop(pending);
+            self.refresh_tidy_search();
+            self.terminal.request_render(false);
+        }
+    }
+
+    fn cancel_mouse_press(&self) {
+        if self.mouse_press.lock().unwrap().is_some() {
+            self.clear_mouse_selection();
+            self.refresh_tidy_search();
+            self.terminal.request_render(false);
+        }
+    }
+
+    // Terminals can coalesce a short drag into Down and Up. Replay the
+    // original press only once movement is known, including on that path.
+    fn start_drag(&self, press: &mut MousePress, focus: MouseEvent) -> bool {
+        if matches!(press.phase, PressPhase::Dragging(..)) {
+            return true;
+        }
+        self.selected_text.lock().unwrap().take();
+        if self.transcript_origin() != press.origin {
+            return false;
+        }
+        // Validate and acquire the *current* document between render passes.
+        // Never replay movement against a superseded frame, even if the
+        // viewport stayed at the same offset while a tool was folding.
+        let held = self.terminal.update_components(|| {
+            let view = self.terminal.get_primary_scroll_view()?;
+            if view.scroll_top() != press.top || view.viewport_height() != press.height {
+                return None;
+            }
+            let rows = view.rendered_document()?;
+            if !press.origin.unchanged(
+                press.rows.as_deref()?,
+                &rows,
+                press.top,
+                press.height,
+                press.down,
+                focus,
+            ) {
+                return None;
+            }
+            self.document.hold_selection(Some(rows));
+            Some(())
+        });
+        if held.is_none() {
+            return false;
+        }
+        self.terminal.render_now(false);
+        self.terminal.handle_selection_mouse_event(&press.down);
+        true
+    }
+
+    fn transcript_origin(&self) -> TranscriptOrigin {
+        TranscriptOrigin::from_stack(&self.panels.lock().unwrap().transcript)
+    }
+
+    fn transcript_hit(&self, origin: TranscriptOrigin, mouse: MouseEvent) -> Option<String> {
+        self.terminal.thinking_region_hit(&origin.local(mouse)?)
+    }
+
     fn mouse(&self, mouse: MouseEvent) {
         if self
             .terminal
@@ -2160,8 +2369,10 @@ impl Screen {
         {
             return;
         }
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            let id = self.terminal.thinking_region_hit(&mouse);
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.fullscreen {
+            self.clear_mouse_selection();
+            let origin = self.transcript_origin();
+            let id = self.transcript_hit(origin, mouse);
             if let Some(row) = id
                 .as_deref()
                 .and_then(|id| id.strip_prefix("assistant-"))
@@ -2172,21 +2383,108 @@ impl Screen {
                 self.terminal.request_render(false);
                 return;
             }
+            self.terminal.update_components(|| {
+                let view = self.terminal.get_primary_scroll_view();
+                *self.mouse_press.lock().unwrap() = Some(MousePress {
+                    down: mouse,
+                    origin,
+                    rows: view.as_ref().and_then(|view| view.rendered_document()),
+                    top: view.as_ref().map_or(0, |view| view.scroll_top()),
+                    height: view.as_ref().map_or(0, |view| view.viewport_height()),
+                    following: view.is_some_and(|view| view.is_following_end()),
+                    phase: PressPhase::Down,
+                    region: id,
+                    last_event: std::time::Instant::now(),
+                });
+            });
+            return;
         }
         match mouse.kind {
             MouseEventKind::ScrollUp => self.terminal.scroll_by(-3),
             MouseEventKind::ScrollDown => self.terminal.scroll_by(3),
-            _ => {
-                self.terminal.handle_selection_mouse_event(&mouse);
-                if self.fullscreen
-                    && mouse.kind == MouseEventKind::Up(MouseButton::Left)
-                    && self.auto_copy.load(Ordering::Relaxed)
-                    && self.terminal.selection_dragged()
-                {
-                    self.copy_mouse_selection(true);
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let mut pending = self.mouse_press.lock().unwrap();
+                let Some(press) = pending.as_mut() else {
+                    return;
+                };
+                if !self.start_drag(press, mouse) {
+                    *pending = None;
+                    return;
                 }
+                press.last_event = std::time::Instant::now();
+                press.phase = PressPhase::Dragging(mouse.column, mouse.row);
+                self.terminal.handle_selection_mouse_event(&mouse);
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some(mut press) = self.mouse_press.lock().unwrap().take() else {
+                    return;
+                };
+                let at_origin = (mouse.column, mouse.row) == (press.down.column, press.down.row);
+                match press.phase {
+                    PressPhase::Down if at_origin => {
+                        self.click_group(&press);
+                        return;
+                    }
+                    PressPhase::Paused(..) if at_origin => {
+                        // A coalesced return to the anchor cancels the drag.
+                        self.selected_text.lock().unwrap().take();
+                        return;
+                    }
+                    PressPhase::Paused(x, y) if (x, y) == (mouse.column, mouse.row) => {
+                        if self.auto_copy.load(Ordering::Relaxed) {
+                            self.copy_mouse_selection(true);
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+                if !self.start_drag(&mut press, mouse) {
+                    return;
+                }
+                self.terminal.handle_selection_mouse_event(&mouse);
+                let dragged = self.terminal.selection_dragged();
+                if dragged {
+                    *self.selected_text.lock().unwrap() = self.terminal.selection_text();
+                }
+                self.document.hold_selection(None);
+                if dragged {
+                    // Publish updates deferred during the drag. Retire a
+                    // highlight that would now mark unrelated text.
+                    self.terminal.render_now(false);
+                    if self.terminal.selection_text().as_deref()
+                        != self.selected_text.lock().unwrap().as_deref()
+                    {
+                        self.terminal.clear_selection();
+                    }
+                    if self.auto_copy.load(Ordering::Relaxed) {
+                        self.copy_mouse_selection(true);
+                    }
+                }
+                self.refresh_tidy_search();
+            }
+            _ => {}
+        }
+    }
+
+    fn click_group(&self, press: &MousePress) {
+        let Some(id) = &press.region else { return };
+        if self.search.is_active()
+            || self.dialog_open()
+            || self.transcript_origin() != press.origin
+            || self.transcript_hit(press.origin, press.down).as_ref() != Some(id)
+            || !self.transcript.toggle(id)
+        {
+            return;
+        }
+        // Keep the clicked heading reachable on expansion.
+        if let Some(scroll) = self.terminal.get_primary_scroll_view() {
+            let top = scroll.scroll_top();
+            self.terminal.render_now(false);
+            if scroll.scroll_top() > top {
+                scroll.scroll_to(top);
             }
         }
+        self.terminal.request_render(true);
     }
 
     pub(crate) fn show_completion(&self, draft: (String, usize), reply: &Value) {
@@ -2401,7 +2699,13 @@ impl Screen {
     pub fn poll_picker(&self, menu: &mut SessionMenu) -> Result<Option<Input>, String> {
         self.poll_input(Some(menu))
     }
-    fn poll_input(&self, mut picker: Option<&mut SessionMenu>) -> Result<Option<Input>, String> {
+    fn poll_input(&self, picker: Option<&mut SessionMenu>) -> Result<Option<Input>, String> {
+        let input = self.drain_input(picker)?;
+        self.flush_search();
+        Ok(input)
+    }
+
+    fn drain_input(&self, mut picker: Option<&mut SessionMenu>) -> Result<Option<Input>, String> {
         self.terminal.ensure_size();
         // Do not let subsequent typing overtake a pending confirmation.
         // The caller still advances discovery by one bounded page per tick.
@@ -2475,8 +2779,39 @@ impl Screen {
         event: Event,
         replay: bool,
     ) -> Result<Option<Input>, String> {
+        // A new keyboard interaction supersedes a missing mouse release.
+        // Keep a real drag intact for copy and for Ctrl+O during selection.
+        match &event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                let keep_drag = self
+                    .mouse_press
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|p| p.phase != PressPhase::Down)
+                    && (self.bound(key, keys::MESSAGE_COPY) || self.bound(key, keys::TOOLS_EXPAND));
+                if !keep_drag {
+                    self.cancel_mouse_press();
+                }
+            }
+            Event::Paste(_) | Event::FocusLost => self.cancel_mouse_press(),
+            _ => {}
+        }
         if !picker {
-            if let Some(action) = self.side.lock().unwrap().input(self, &event) {
+            let side_action = self.side.lock().unwrap().input(self, &event);
+            if let Some(action) = side_action {
+                // A drag that crosses into the side thread no longer has a
+                // valid endpoint in the main transcript. Retire it now.
+                if let Event::Mouse(mouse) = &event {
+                    if matches!(
+                        mouse.kind,
+                        MouseEventKind::Down(MouseButton::Left)
+                            | MouseEventKind::Drag(MouseButton::Left)
+                            | MouseEventKind::Up(MouseButton::Left)
+                    ) {
+                        self.cancel_mouse_press();
+                    }
+                }
                 return Ok(action);
             }
         }
@@ -2655,6 +2990,9 @@ impl Screen {
                     }));
                 } else if !self.navigate_key(&key) {
                     self.editor.handle_key(key);
+                    if self.editor.has_selection() {
+                        self.clear_mouse_selection();
+                    }
                 }
             }
             Event::Paste(text) => {
@@ -2671,12 +3009,14 @@ impl Screen {
             }
 
             Event::Resize(..) => {
+                self.clear_mouse_selection();
                 self.terminal.note_resize();
                 self.terminal.ensure_size();
                 self.panels
                     .lock()
                     .unwrap()
                     .reflow(&self.terminal, self.fullscreen);
+                self.refresh_tidy_search();
             }
             Event::Mouse(mouse) => self.mouse(mouse),
             _ => return Ok(None),
@@ -2871,6 +3211,10 @@ fn osc52_sequence(text: &str, configured: Option<&str>) -> Option<String> {
     STANDARD.encode_string(text, &mut sequence);
     sequence.push('\x07');
     Some(sequence)
+}
+
+pub(crate) fn tool_arguments(block: &Value) -> String {
+    safe_excerpt(&block["arguments"].to_string(), 4096)
 }
 
 fn task_role(name: Option<&str>) -> Option<&'static str> {

@@ -51,6 +51,7 @@ pub(crate) enum Pick {
     QuietStartup(bool),
     CollapseChangelog(bool),
     CacheMissNotices(bool),
+    TidyMode(bool),
     AutocompleteItems(usize),
     ToggleScopedModel {
         name: String,
@@ -626,6 +627,12 @@ pub(crate) fn settings_menu(
             Pick::HttpTimeout { label, millis },
         );
     }
+    row(
+        "Tidy mode",
+        &p.tui_tidy_mode.to_string(),
+        "Group finished tool calls (Ctrl+O expands all)",
+        Pick::TidyMode(!p.tui_tidy_mode),
+    );
     OptionsPicker::settings(items, index)
 }
 

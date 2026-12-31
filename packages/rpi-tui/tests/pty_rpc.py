@@ -1757,6 +1757,14 @@ import sys
 rows = [{"role": "user", "entryId": str(i), "content": (
     "oldest paged message" if i == 0 else f"native message {i}")}
     for i in range(81)]
+# Parallel calls split across the 50-message boundary. The user and
+# assistant on the older page must not be mounted on the latest page.
+rows[30] = {"role":"assistant", "entryId":"30", "content":[
+    {"type":"toolCall", "id":f"call-{i}", "name":"read", "arguments":{"path":f"source{i}.md"}}
+    for i in (31, 32)]}
+for i in (31, 32):
+    rows[i] = {"role":"toolResult", "entryId":str(i), "toolCallId":f"call-{i}",
+               "toolName":"read", "content":"page result"}
 print(json.dumps({"type": "ready", "protocol": "rpi",
                   "supportedCommands": ["get_messages", "get_state", "stop"]}), flush=True)
 for line in sys.stdin:
@@ -1780,6 +1788,8 @@ for line in sys.stdin:
     with Terminal([tui, "--rpi", launcher, "--registry", root / "history-index.json",
                    "--tui-mode", "regular"], root / "project", env) as terminal:
         terminal.wait_for(b"(fixture) history-model", timeout=45)
+        terminal.wait_for(b"source31.md")
+        terminal.wait_for(b"source32.md")
         assert b"oldest paged message" not in terminal.output
         terminal.send(b"/history older\r")
         terminal.wait_for(b"oldest paged message", timeout=25)

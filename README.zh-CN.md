@@ -56,6 +56,8 @@ rpi install rpi-tui
 rpi
 ```
 
+输入 `/tidy on` 开启[精简模式](packages/rpi-tui/README.md#tidy-mode)，将连续成功的普通工具调用折叠成一行。输入 `/tidy off` 关闭，也可在 `/settings` 中切换。运行中的工具、错误和文件修改仍然可见。按 Ctrl+O 可展开全部工具输出。
+
 ## 扩展包列表
 
 | 包 | 工具与能力 |

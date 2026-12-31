@@ -317,6 +317,11 @@ impl Side {
                     MouseEventKind::Down(MouseButton::Left) => {
                         self.focused = over;
                         self.sync(screen, false);
+                        // The left pane also owns the press that focuses it.
+                        // Pass it through so it can pair a click or start a drag.
+                        if split && (mouse.column as usize) < width / 2 {
+                            return None;
+                        }
                     }
                     MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if over => {
                         self.scroll
