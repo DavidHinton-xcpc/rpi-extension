@@ -682,6 +682,11 @@ Mock-backed browser coverage lives in `frontend/e2e/message-links.spec.ts` and
 intercepts all API requests (no model calls). Set `RPI_MESSAGE_LINKS_BASE_URL` to
 exercise the same tests against the public dev frontend; omit it for local Vite.
 
+A compaction settlement clears the pre-compaction message stats only when the
+late `get_state` response still belongs to the attached session, so a response
+that lands after a session switch cannot clear the newly selected session's
+per-message fallback.
+
 ### Commands and keyboard shortcuts
 
 | Action | Command or shortcut |
