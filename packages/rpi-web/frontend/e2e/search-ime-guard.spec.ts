@@ -137,7 +137,11 @@ test("message search keeps the panel open on an IME Enter", async ({ page }) => 
 test("session search does not open a chat on an IME Enter", async ({ page }) => {
   await mockHost(page);
   await page.goto(`/?session=${sessionId}`);
-  await page.keyboard.press("Control+k");
+  // Open through the visible sidebar entry rather than the shortcut, so the
+  // test does not depend on window focus when the key is pressed.
+  await page
+    .getByRole("button", { name: "Search chats", exact: true })
+    .click();
   const input = page.getByRole("textbox", { name: "Search chats", exact: true });
   await expect(input).toBeVisible();
   await input.fill("Search IME");
