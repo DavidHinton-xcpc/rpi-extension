@@ -3,6 +3,14 @@
 ## Unreleased
 
 - Keep the last measured TTFT and generation speed (tokens/s) footer readouts per session in browser storage: each session keeps its own record (sessions never share or overwrite each other's values), switching to a session without one clears the readouts, and ending a run or steering does not erase them until a later streamed run replaces that session's value.
+- Collapsed thinking rows mount their Markdown only after expanding, like tool cards; long sessions keep less DOM and stream/scroll with less work.
+- Streamed `message_update` frames are coalesced to one application per animation frame (latest frame per assistant message; other events flush first to preserve native order). Row action callbacks keep stable identities so memoized rows stop re-rendering on every composer keystroke, and message search scans rows only while its panel is open.
+- Panels, popovers, dialogs, sheets and the sidebar animate in with transitions, and every button gets a consistent press response via the independent `scale` property (transformed controls never jump); `prefers-reduced-motion` disables all of it.
+- Select menus are fully keyboard-operable: opening moves focus into the listbox, Arrow/Enter/Space navigate and choose, Escape closes only the popover (never the enclosing Settings dialog), and closing returns focus to the trigger.
+- Fix: provider validation errors (context window / max output tokens) were masked by the generic save error in the add/edit provider dialog.
+- Fix: message search and session search key handlers ignore Enter/arrow keys during IME composition.
+- Fix: closing message search returns focus to its toolbar button.
+- Fix: the in-memory connection-error and settlement dedupe sets are bounded, and a late compaction stats clear can no longer attach to a different active session.
 
 ## 0.2.22
 

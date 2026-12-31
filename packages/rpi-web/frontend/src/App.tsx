@@ -1183,6 +1183,11 @@ export default function App() {
       if (!identity) return;
       const id = `${sessionId}:${identity}`;
       if (notifiedSettlements.current.has(id)) return;
+      // Every settlement adds one key; cap the dedupe set so a long-running
+      // browser does not grow without bound. Clearing only forgets old
+      // identities, which can at worst re-notify a stale settlement once.
+      if (notifiedSettlements.current.size >= 512)
+        notifiedSettlements.current.clear();
       notifiedSettlements.current.add(id);
       setSessionNotifications((previous) =>
         [
@@ -1564,10 +1569,6 @@ export default function App() {
     setWorkbenchOpen(snapshot.workbenchOpen);
   }
   immersiveActionsRef.current = { exit: exitImmersive };
-  // Event counter, still advanced by the SSE handler and snapshot replays. It
-  // was shown as "events observed" in the details sheet and has no reader now;
-  // the writes stay so the count keeps its meaning.
-  const [, setSeen] = useState(0);
   const [settleTick, setSettleTick] = useState(0);
   // Compaction settlements carry a legacy `stats` snapshot describing the
   // pre-compaction context. Mark them so the post-settlement get_state can
@@ -1650,10 +1651,16 @@ export default function App() {
       return next;
     });
   }, []);
+  const coldImageLoadingRef = useRef("");
+  coldImageLoadingRef.current = coldImageLoading;
+  // Stable identity: RowView is memoized, and a per-render callback would
+  // defeat that for every image row whenever the cold-image spinner starts.
   const loadColdImage = useCallback(
     async (row: Extract<Row, { kind: "image" }>) => {
       const entryId = row.id.replace(/:(image|b)\d+$/, "");
-      if (!entryId || coldImageLoading === row.id || !sessionId) return;
+      if (!entryId || coldImageLoadingRef.current === row.id || !sessionId)
+        return;
+      coldImageLoadingRef.current = row.id;
       setColdImageLoading(row.id);
       try {
         const page = await api.messageWindow(sessionId, {
@@ -1672,10 +1679,12 @@ export default function App() {
           );
         }
       } finally {
+        if (coldImageLoadingRef.current === row.id)
+          coldImageLoadingRef.current = "";
         setColdImageLoading("");
       }
     },
-    [sessionId, coldImageLoading],
+    [sessionId],
   );
   const scanBlocks = useCallback(() => {
     const idle = performance.now() - blockActivity.current >= 25_000;
@@ -1775,6 +1784,7 @@ export default function App() {
     return calls.size;
   }, [displayedRows, loadingSession, showToolCallCount]);
   const [messageSearchOpen, setMessageSearchOpen] = useState(false);
+  const messageSearchTrigger = useRef<HTMLButtonElement>(null);
   const [messageSearchQuery, setMessageSearchQuery] = useState("");
   const [messageSearchHistory, setMessageSearchHistory] = useState<
     MessageSearchResult[]
@@ -1782,9 +1792,14 @@ export default function App() {
   const [messageSearchLoading, setMessageSearchLoading] = useState(false);
   const [messageSearchIndex, setMessageSearchIndex] = useState(0);
   const messageSearchAbort = useRef<AbortController | null>(null);
+  // Only scan rows while the search panel is open: `displayedRows` changes on
+  // every streamed token, and `searchableText` stringifies tool payloads.
   const messageSearchLoaded = useMemo(
-    () => loadedSearchResults(displayedRows, messageSearchQuery, leafId),
-    [displayedRows, messageSearchQuery, leafId],
+    () =>
+      messageSearchOpen
+        ? loadedSearchResults(displayedRows, messageSearchQuery, leafId)
+        : [],
+    [displayedRows, messageSearchOpen, messageSearchQuery, leafId],
   );
   const messageSearchResults = useMemo(() => {
     const seen = new Set(messageSearchLoaded.map((result) => result.entryId));
@@ -1886,6 +1901,14 @@ export default function App() {
     setMessageSearchQuery("");
     setMessageSearchHistory([]);
   }, [sessionId]);
+  // Closing the search panel returns focus to the toolbar control that opened
+  // it, so keyboard users are not dropped to the page body.
+  const messageSearchWasOpen = useRef(false);
+  useEffect(() => {
+    if (messageSearchWasOpen.current && !messageSearchOpen)
+      messageSearchTrigger.current?.focus({ preventScroll: true });
+    messageSearchWasOpen.current = messageSearchOpen;
+  }, [messageSearchOpen]);
   const [flashRowId, setFlashRowId] = useState<string>("");
   useEffect(() => {
     if (!flashRowId) return;
@@ -3161,6 +3184,48 @@ export default function App() {
   // fresher one. Events between `message_end` and the response landing (tool
   // calls, child activity) are exactly that stream.
   const contextReadSeq = useRef(0);
+  // Live assistant updates arrive per token. Applying each one re-projects
+  // the whole transcript and re-renders every row; coalescing them to one
+  // apply per animation frame keeps typing, scrolling and streaming smooth.
+  // The latest frame per assistant message wins: each message_update carries
+  // the full accumulated message, so intermediate frames need no replay.
+  const pendingAssistantUpdates = useRef(
+    new Map<string, { event: SeqEvent; seq: number; sessionId: string }>(),
+  );
+  const assistantUpdateFrame = useRef(0);
+  const applyEventRef = useRef<(event: SeqEvent, seq: number) => void>(
+    () => {},
+  );
+  const flushAssistantUpdates = useCallback(() => {
+    assistantUpdateFrame.current = 0;
+    const pending = pendingAssistantUpdates.current;
+    if (!pending.size) return;
+    const entries = [...pending.values()];
+    pending.clear();
+    for (const entry of entries)
+      // A frame scheduled before navigation must not paint into the new session.
+      if (entry.sessionId === activeSessionRef.current)
+        applyEventRef.current(entry.event, entry.seq);
+  }, []);
+  const queueAssistantUpdate = useCallback(
+    (key: string, event: SeqEvent, seq: number) => {
+      pendingAssistantUpdates.current.set(key, {
+        event,
+        seq,
+        sessionId: activeSessionRef.current,
+      });
+      if (assistantUpdateFrame.current) return;
+      assistantUpdateFrame.current = requestAnimationFrame(flushAssistantUpdates);
+    },
+    [flushAssistantUpdates],
+  );
+  const discardAssistantUpdates = useCallback(() => {
+    pendingAssistantUpdates.current.clear();
+    if (assistantUpdateFrame.current) {
+      cancelAnimationFrame(assistantUpdateFrame.current);
+      assistantUpdateFrame.current = 0;
+    }
+  }, []);
 
   /**
    * The context meter lives outside the event stream: native `get_state` is the
@@ -3545,6 +3610,8 @@ export default function App() {
     ],
   );
 
+  applyEventRef.current = applyEvent;
+
   const handleEvent = useCallback(
     (raw: MessageEvent) => {
       let event: SeqEvent;
@@ -3557,8 +3624,20 @@ export default function App() {
       // Replay and live fan-out overlap on purpose; sequence numbers dedupe them.
       if (seq && seq <= lastSeq.current) return;
       if (seq) lastSeq.current = seq;
-      setSeen((count) => count + 1);
-      applyEvent(event, seq);
+      if (
+        event.type === "message_update" &&
+        roleOf(event.message) === "assistant"
+      ) {
+        // Streamed tokens carry the whole accumulated message, so only the
+        // newest frame per assistant prefix needs to be applied. Coalesce to
+        // one application per animation frame; any other event flushes first
+        // to preserve native ordering.
+        const prefix = currentAssistant.current ?? `restored-${seq}`;
+        queueAssistantUpdate(prefix, event, seq);
+      } else {
+        flushAssistantUpdates();
+        applyEvent(event, seq);
+      }
       // Timing readouts measure when live frames reach this page. Replayed
       // snapshot frames never pass through here, so they cannot fake a TTFT.
       feedFooterTiming({
@@ -3575,10 +3654,16 @@ export default function App() {
             : null,
       });
     },
-    [applyEvent, feedFooterTiming],
+    [
+      applyEvent,
+      feedFooterTiming,
+      flushAssistantUpdates,
+      queueAssistantUpdate,
+    ],
   );
 
   const clearAccess = useCallback(() => {
+    discardAssistantUpdates();
     diagnosticsRevision.current++;
     navigationRevision.current++;
     sessionListRevision.current++;
@@ -3623,7 +3708,7 @@ export default function App() {
     clearDrafts();
     // Signing out drops every other composer field; the ring must not survive.
     setComposerActionPending(null);
-  }, [clearDrafts, patchCompacting]);
+  }, [clearDrafts, discardAssistantUpdates, patchCompacting]);
 
   const refreshSessions = useCallback(
     (
@@ -4387,7 +4472,6 @@ export default function App() {
       trackQueuedSend(null);
     setSendNowSent(null);
     setLevels([]);
-    setSeen(0);
     setError(initialSelectionError.current);
     initialSelectionError.current = "";
     setFailedConnection(false);
@@ -4459,6 +4543,11 @@ export default function App() {
       setFailedConnection(true);
       const identity = JSON.stringify([sessionId, message]);
       if (reportedConnectionErrors.current.has(identity)) return;
+      // Bound the in-memory dedupe set: a long-lived tab with repeated
+      // failures would otherwise retain one string per error forever. The
+      // persisted digest record is already bounded by connectionErrors.ts.
+      if (reportedConnectionErrors.current.size >= 200)
+        reportedConnectionErrors.current.clear();
       reportedConnectionErrors.current.add(identity);
       // Only a digest is persisted; the text itself stays in memory.
       if (!rememberConnectionError(sessionId, message)) return;
@@ -4958,7 +5047,6 @@ export default function App() {
           restoreSnapshotStatus(snapshot);
           replaySnapshot(snapshot);
           eventEpoch = snapshot.eventEpoch;
-          setSeen(snapshot.events.length);
         }
       } catch (cause) {
         failConnection(cause);
@@ -5370,8 +5458,11 @@ export default function App() {
                 }
               : state,
           );
+          // The message-stats fallback belongs to the attached session too:
+          // clearing it off-navigation would attach this session's fallback
+          // to whichever session is now active.
+          if (clearStaleStats) setMessageStats({ sessionId, stats: null });
         }
-        if (clearStaleStats) setMessageStats({ sessionId, stats: null });
       })
       .catch(() => {});
     return () => controller.abort();
@@ -6743,6 +6834,28 @@ export default function App() {
     if (!sessionId) return;
     await forkSession({ sessionId, title: current?.title ?? null }, entryId);
   }
+  // RowView is memoized. Passing a fresh arrow function per render defeats
+  // that for every row on each composer keystroke, so the row-level
+  // callbacks keep one identity and dispatch through the latest closure.
+  const forkCurrentRef = useRef(forkCurrent);
+  forkCurrentRef.current = forkCurrent;
+  const rewindToRef = useRef(rewindTo);
+  rewindToRef.current = rewindTo;
+  const editUserPromptRef = useRef(editUserPrompt);
+  editUserPromptRef.current = editUserPrompt;
+  const onForkRow = useCallback(
+    (entryId: string) => void forkCurrentRef.current(entryId),
+    [],
+  );
+  const onRewindRow = useCallback(
+    (entryId: string) => void rewindToRef.current(entryId),
+    [],
+  );
+  const onEditRow = useCallback(
+    (row: Extract<Row, { kind: "text" }>) =>
+      void editUserPromptRef.current(row),
+    [],
+  );
 
   async function cloneSession(
     source: Pick<SessionSummary, "sessionId" | "title">,
@@ -8119,6 +8232,7 @@ export default function App() {
               </span>
             )}
             <button
+              ref={messageSearchTrigger}
               type="button"
               className={`icon-button ${messageSearchOpen ? "selected" : ""}`}
               disabled={!sessionId}
@@ -8745,7 +8859,7 @@ export default function App() {
                                 onFork={
                                   !actions.has("fork") || visiblePreview
                                     ? undefined
-                                    : (entryId) => void forkCurrent(entryId)
+                                    : onForkRow
                                 }
                                 forkPending={forkPending}
                                 onEdit={
@@ -8754,7 +8868,7 @@ export default function App() {
                                   hostSupports("navigate") &&
                                   row.entryId !== undefined &&
                                   row.entryId === editablePromptEntryId
-                                    ? (edited) => void editUserPrompt(edited)
+                                    ? onEditRow
                                     : undefined
                                 }
                                 editPending={busy || mutationPending}
@@ -8762,7 +8876,7 @@ export default function App() {
                                   visiblePreview ||
                                   !actions.has("history_mutation")
                                     ? undefined
-                                    : (entryId) => void rewindTo(entryId)
+                                    : onRewindRow
                                 }
                                 rewindPending={mutationPending}
                                 assistantStreamRevision={
@@ -10141,14 +10255,7 @@ const RowView = memo(function RowView({
     // text and keeps long output scrollable in place.
     if (thinkingStreaming)
       return <StreamingThinkingRow text={row.text} language={language} t={t} />;
-    return (
-      <details className="thinking-row">
-        <summary>
-          <Sparkles size={13} /> {t("thinking")}
-        </summary>
-        <MarkdownBody text={row.text} language={language} />
-      </details>
-    );
+    return <ThinkingRow text={row.text} language={language} t={t} />;
   }
 
   if (row.kind === "tool")
@@ -10178,6 +10285,30 @@ const RowView = memo(function RowView({
     />
   );
 });
+
+function ThinkingRow({
+  text,
+  language,
+  t,
+}: {
+  text: string;
+  language: Language;
+  t: (key: MessageKey) => string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="thinking-row"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <Sparkles size={13} /> {t("thinking")}
+      </summary>
+      {open ? <MarkdownBody text={text} language={language} /> : null}
+    </details>
+  );
+}
 
 function StreamingThinkingRow({
   text,

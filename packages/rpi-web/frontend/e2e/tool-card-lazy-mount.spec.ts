@@ -179,3 +179,48 @@ test("collapsed tool process keeps member content out of the DOM", async ({
   await expect(card.locator(".grouped-tool-item")).toHaveCount(0);
   await expect(card.locator(".shell-output")).toHaveCount(0);
 });
+
+test("collapsed thinking rows keep their markdown out of the DOM", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.route(
+    (url) => url.pathname === `/api/v1/sessions/${sessionId}/snapshot`,
+    (route) =>
+    route.fulfill({
+      json: {
+        sessionId,
+        messages: [
+          {
+            entryId: "thoughts",
+            role: "assistant",
+            content: [
+              {
+                type: "thinking",
+                thinking: "Hidden reasoning **body** stays unmounted",
+              },
+              { type: "text", text: "Visible reply" },
+            ],
+            timestamp: 1,
+          },
+        ],
+        events: [],
+        lastSeq: 1,
+        leafId: "thoughts",
+        pendingResume: false,
+      },
+    }),
+  );
+  await page.goto(`/?session=${sessionId}`);
+  const thinking = page.locator(".thinking-row");
+  await expect(thinking).toHaveCount(1);
+  // Collapsed: the markdown body is not in the DOM at all.
+  await expect(thinking.locator(".markdown-body")).toHaveCount(0);
+  await thinking.locator("summary").click();
+  await expect(thinking).toHaveAttribute("open", "");
+  await expect(thinking.locator(".markdown-body")).toContainText(
+    "Hidden reasoning",
+  );
+  await thinking.locator("summary").click();
+  await expect(thinking.locator(".markdown-body")).toHaveCount(0);
+});
