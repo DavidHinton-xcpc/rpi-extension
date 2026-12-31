@@ -940,6 +940,9 @@ historical-window pages) or an older image finishes loading, instead of
 jumping to the new page's top or re-aligning to the paging cursor. `total` remains the full branch projection count, while
 `truncated` is retained as a compatibility alias for `hasMore`.
 
+Message search scans the loaded rows only while its panel is open, so a
+streamed transcript is not re-searched on every token while search is closed.
+
 Tool calls use compact activity summaries: an action and file path, command or
 query, followed by change counts and timings when available. They start
 collapsed; click the summary or use Enter/Space to show code, output, images,

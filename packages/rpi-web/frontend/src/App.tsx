@@ -253,7 +253,7 @@ import {
   TagsDialog,
 } from "./ProjectSidebar";
 import {
-  loadedSearchResults,
+  visibleSearchResults,
   summaryMatches,
   type MessageSearchResult,
 } from "./messageSearch";
@@ -1782,9 +1782,17 @@ export default function App() {
   const [messageSearchLoading, setMessageSearchLoading] = useState(false);
   const [messageSearchIndex, setMessageSearchIndex] = useState(0);
   const messageSearchAbort = useRef<AbortController | null>(null);
+  // Only scan rows while the search panel is open: `displayedRows` changes on
+  // every streamed token, and `searchableText` stringifies tool payloads.
   const messageSearchLoaded = useMemo(
-    () => loadedSearchResults(displayedRows, messageSearchQuery, leafId),
-    [displayedRows, messageSearchQuery, leafId],
+    () =>
+      visibleSearchResults(
+        messageSearchOpen,
+        displayedRows,
+        messageSearchQuery,
+        leafId,
+      ),
+    [displayedRows, messageSearchOpen, messageSearchQuery, leafId],
   );
   const messageSearchResults = useMemo(() => {
     const seen = new Set(messageSearchLoaded.map((result) => result.entryId));
