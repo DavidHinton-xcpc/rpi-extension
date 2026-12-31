@@ -10903,8 +10903,9 @@ for (const outcome of ["done", "error", "closed"] as const) {
     ).toBeVisible();
     if (outcome !== "closed") await expect(timer).toHaveText("1.2s");
     if (outcome !== "closed") {
-      if (outcome !== "error")
-        await page.locator(".shell-card summary").click();
+      // Collapsed cards mount their detail only after opening; error rows
+      // stay collapsed, so every outcome opens explicitly before reading.
+      await page.locator(".shell-card summary").click();
       await expect(page.locator(".shell-output")).toHaveText("command output");
     }
     const frozen = await timer.innerText();
@@ -11109,6 +11110,8 @@ test("todo tool renders a read-only checklist with completion count", async ({
   );
   await page.goto("/");
   await expect(page.locator(".todo-card")).toBeVisible();
+  // Collapsed cards keep their detail out of the DOM until opened.
+  await page.locator(".todo-card summary").click();
   await expect(page.locator(".todo-list li")).toHaveCount(2);
   await expect(page.locator(".todo-list li.done")).toHaveCount(1);
   await expect(page.locator(".todo-card summary")).toContainText("1/2");
@@ -13873,6 +13876,8 @@ test.describe("run timing regressions", () => {
         await expect(page.locator(".message.assistant")).toContainText(
           "Trailing visible assistant text",
         );
+        // Collapsed cards keep their detail out of the DOM until opened.
+        await page.locator(".tool-card summary").click();
         await expect(page.locator(".tool-card")).toContainText(
           "Terminal tool output",
         );
@@ -17427,7 +17432,9 @@ test.describe("todo progress regression", () => {
             0,
           );
           await expect(card.locator(".todo-list, .todo-scope")).toHaveCount(0);
-          if (!entry.isError) await card.locator(":scope > summary").click();
+          // Collapsed cards mount their detail only after opening; error
+          // cards never auto-open, so every case opens explicitly.
+          await card.locator(":scope > summary").click();
           await expect(card.locator(".tool-detail")).toContainText(
             entry.content as string,
           );
@@ -18308,10 +18315,10 @@ test.describe("ask tool card", () => {
       await page.goto("/");
       const cards = page.locator(".ask-card");
       await expect(cards).toHaveCount(cases.length);
-      for (let i = 0; i < cases.length; i++) {
-        if (!cases[i].isError)
-          await cards.nth(i).locator(":scope > summary").click();
-      }
+      // Collapsed cards mount their detail only after opening; error
+      // cards never auto-open, so every case opens explicitly.
+      for (let i = 0; i < cases.length; i++)
+        await cards.nth(i).locator(":scope > summary").click();
       await expect(
         cards.nth(0).locator(".ask-options li.selected"),
       ).toHaveCount(1);
