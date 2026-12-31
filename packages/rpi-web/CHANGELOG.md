@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.23-preview
 
 - Keep the last measured TTFT and generation speed (tokens/s) footer readouts per session in browser storage: each session keeps its own record (sessions never share or overwrite each other's values), switching to a session without one clears the readouts, and ending a run or steering does not erase them until a later streamed run replaces that session's value.
+- Mount collapsed tool cards' detail only when they are expanded: the summary row renders alone until the reader opens the card (or a group), so long tool-heavy sessions no longer keep every member's output, arguments and diff in the DOM.
+- Explain a send that a hydrating or unwritable session refuses with a transient notice instead of swallowing the click silently; a read-only composer keeps its own refusal notice.
+- Count grouped tool process members with their unit in both languages: "Tool process · N commands" / "工具过程 · N 个命令".
 
 ## 0.2.22
 
