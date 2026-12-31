@@ -115,7 +115,9 @@ import {
 import {
   formatFooterTokensPerSecond,
   formatFooterTtft,
+  readFooterTiming,
   reduceFooterTiming,
+  writeFooterTiming,
   EMPTY_FOOTER_TIMING_CLOCK,
   type FooterTimingClock,
 } from "./footerTiming";
@@ -1064,16 +1066,32 @@ export default function App() {
     readFooterMetricPreference,
   );
   // TTFT and tokens/s are measured from the native event stream's arrival on
-  // this page, so they only describe the session this page is attached to.
+  // this page. Each session keeps its own last measurement in browser storage,
+  // so sessions are isolated and switching to a session without one clears the
+  // readouts; only a later streamed run replaces that session's value.
   const [footerTiming, setFooterTiming] = useState<FooterTimingClock>(
     EMPTY_FOOTER_TIMING_CLOCK,
   );
   const footerTimingRef = useRef(footerTiming);
+  // Reload the target session's own measurement whenever the session changes,
+  // before paint, so a session without a stored value shows the empty dashes
+  // instead of carrying the previous session's readouts.
+  useLayoutEffect(() => {
+    const stored = readFooterTiming(sessionId);
+    const restored: FooterTimingClock = {
+      ...EMPTY_FOOTER_TIMING_CLOCK,
+      ...stored,
+    };
+    footerTimingRef.current = restored;
+    setFooterTiming(restored);
+  }, [sessionId]);
   const feedFooterTiming = useCallback(
     (event: Parameters<typeof reduceFooterTiming>[1]) => {
       const next = reduceFooterTiming(footerTimingRef.current, event);
       if (next === footerTimingRef.current) return;
       footerTimingRef.current = next;
+      if (next.ttftMs !== null)
+        writeFooterTiming(activeSessionRef.current, next);
       setFooterTiming(next);
     },
     [],
@@ -7015,9 +7033,6 @@ export default function App() {
     }
     setLoadingSession(Boolean(id));
     setPreviewRows(null);
-    // Timing is measured from live frames of the attached session only.
-    footerTimingRef.current = EMPTY_FOOTER_TIMING_CLOCK;
-    setFooterTiming(EMPTY_FOOTER_TIMING_CLOCK);
     // A preview restored from `?file=` belongs to the view that asked for it.
     setLinkedPreview(null);
     rowsSessionRef.current = id;

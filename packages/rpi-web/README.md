@@ -579,7 +579,12 @@ Expand **Settings → Footer readouts / 底部指标显示** to choose which met
 appear under the composer. Each option shows the same grayscale Lucide icon as
 the corresponding footer readout ahead of its name. Cache hit, context and
 session work are visible by default. Input, output, total and cached tokens,
-tool calls and agent runs are optional. Tool calls count the messages currently
+tool calls and agent runs are optional; TTFT and tokens/s are opt-in and keep
+their last measured value per session in browser storage. Switching to another
+session clears the readouts unless that session has its own stored value; each
+session keeps its own record, so values never leak across sessions, and ending
+a run or steering does not erase them until a later streamed run replaces them.
+Tool calls count the messages currently
 loaded in the chat. The browser remembers the selection per mount path and keeps the
 **details / 明细** button available. Each node behind a shared origin (for
 example a root workspace and a reverse-proxied subpath) keeps its own record,
