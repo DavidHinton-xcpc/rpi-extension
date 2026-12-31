@@ -940,6 +940,11 @@ historical-window pages) or an older image finishes loading, instead of
 jumping to the new page's top or re-aligning to the paging cursor. `total` remains the full branch projection count, while
 `truncated` is retained as a compatibility alias for `hasMore`.
 
+Collapsed thinking rows behave like tool cards: the summary line renders alone
+until the reader expands it, and the Markdown body mounts on expand and unmounts
+on collapse again. The transcript state keeps the text, so re-expanding restores
+it; long sessions no longer hold every reasoning body in the DOM.
+
 Tool calls use compact activity summaries: an action and file path, command or
 query, followed by change counts and timings when available. They start
 collapsed; click the summary or use Enter/Space to show code, output, images,
