@@ -940,6 +940,10 @@ historical-window pages) or an older image finishes loading, instead of
 jumping to the new page's top or re-aligning to the paging cursor. `total` remains the full branch projection count, while
 `truncated` is retained as a compatibility alias for `hasMore`.
 
+Transcript rows are memoized and receive stable row-level action callbacks
+(`fork`, edit, rewind, cold-image load) that dispatch through the latest
+closure, so typing in the composer does not re-render every loaded row.
+
 Tool calls use compact activity summaries: an action and file path, command or
 query, followed by change counts and timings when available. They start
 collapsed; click the summary or use Enter/Space to show code, output, images,

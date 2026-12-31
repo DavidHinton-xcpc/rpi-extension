@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keep the row-level action callbacks (fork, edit, rewind, cold-image load) at a stable identity, so memoized transcript rows no longer re-render on every composer keystroke.
+
 ## 0.2.23-preview
 
 - Keep the last measured TTFT and generation speed (tokens/s) footer readouts per session in browser storage: each session keeps its own record (sessions never share or overwrite each other's values), switching to a session without one clears the readouts, and ending a run or steering does not erase them until a later streamed run replaces that session's value.
