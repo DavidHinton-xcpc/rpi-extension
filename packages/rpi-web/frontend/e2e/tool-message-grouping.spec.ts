@@ -177,7 +177,7 @@ test("grouped tool messages collapse adjacent calls and keep every detail", asyn
   const card = cards.first();
   await expect(card).toHaveClass(/grouped-tool-card/);
   await expect(card.locator(":scope > summary .tool-action")).toHaveText(
-    "Tool process · 3",
+    "Tool process · 3 commands",
   );
   await expect(card.locator(":scope > summary .tool-target")).toHaveText(
     "Run command",
