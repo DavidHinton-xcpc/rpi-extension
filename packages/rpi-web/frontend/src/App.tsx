@@ -1388,6 +1388,10 @@ export default function App() {
     previousDraft: string;
   } | null>(null);
   const [draft, setDraft] = useState("");
+  // Only an explicit tap or keyboard action on the composer may focus it.
+  // Voice dictation, polish, queue restoration and draft updates write the
+  // value without showing a caret or opening the mobile soft keyboard.
+  const composerExplicitFocus = useRef(false);
   function updateDraft(
     value: string,
     targetSession = activeSessionRef.current,
@@ -1419,7 +1423,8 @@ export default function App() {
     saveDrafts(draftBySession.current);
     if (targetSession === activeSessionRef.current) {
       setDraft(merged);
-      composerInputRef.current?.focus();
+      // Reclaimed text must not raise the mobile soft keyboard by itself.
+      composerInputRef.current?.blur();
     }
   }
 
@@ -2693,6 +2698,9 @@ export default function App() {
   function requestText(request: TextRequest) {
     // Replacing the shared prompt must also release the previous caller.
     textRequestResolver.current?.(null);
+    // A confirmation dialog about to replace the draft is an explicit user
+    // edit flow; allow the composer to keep focus once confirmed.
+    if (request.kind === "confirm") composerExplicitFocus.current = true;
     return new Promise<string | null>((resolve) => {
       textRequestResolver.current = resolve;
       setTextRequest(request);
@@ -6570,7 +6578,9 @@ export default function App() {
     updateDraft(item.text);
     setQueueOpen(false);
     setPanel(false);
-    requestAnimationFrame(() => composerInputRef.current?.focus());
+    // Editing a queued message is an explicit action on the queue panel,
+    // not on the composer; let the user tap the composer to type.
+    composerInputRef.current?.blur();
     try {
       await api.cancelQueued(sessionId, item.entryId);
       if (navigation === navigationRevision.current)
@@ -6636,6 +6646,8 @@ export default function App() {
         return;
     }
     if (navigation !== navigationRevision.current) return;
+    // Prompt editing is explicitly confirmed by the user; allow its caret.
+    composerExplicitFocus.current = true;
     setPromptEdit({
       sessionId,
       entryId: row.entryId,
@@ -6647,9 +6659,10 @@ export default function App() {
     updateDraft(text);
     requestAnimationFrame(() => {
       if (navigation !== navigationRevision.current) return;
+      composerExplicitFocus.current = true;
       const composer = composerInputRef.current;
       // An edit or selection made before the next frame belongs to the user.
-      if (!composer || composer.value !== text || document.activeElement === composer) return;
+      if (!composer || composer.value !== text) return;
       composer.focus();
       composer.setSelectionRange(text.length, text.length);
     });
@@ -6658,8 +6671,10 @@ export default function App() {
   function cancelPromptEdit() {
     const previous = promptEdit?.previousDraft ?? "";
     setPromptEdit(null);
+    composerExplicitFocus.current = true;
     updateDraft(previous);
     requestAnimationFrame(() => {
+      composerExplicitFocus.current = true;
       const composer = composerInputRef.current;
       composer?.focus();
       composer?.setSelectionRange(previous.length, previous.length);
@@ -9047,6 +9062,32 @@ export default function App() {
                   rows={1}
                   value={draft}
                   readOnly={Boolean(visiblePreview)}
+                  onPointerDown={(event) => {
+                    // Only an explicit pointer tap on the composer asks for
+                    // keyboard focus; dock buttons and voice flows never do.
+                    composerExplicitFocus.current =
+                      event.pointerType === "mouse"
+                        ? event.button === 0
+                        : true;
+                  }}
+                  onFocus={(event) => {
+                    // Only an explicit tap / keyboard edit may focus the mobile
+                    // composer and show its caret / soft keyboard; implicit
+                    // WebView focus on draft writes is rejected.
+                    if (
+                      !composerExplicitFocus.current &&
+                      isMobileViewport() &&
+                      window.matchMedia("(max-width: 760px)").matches
+                    ) {
+                      event.currentTarget.blur();
+                      return;
+                    }
+                    // Keep subsequent keystrokes / caret movement allowed.
+                    composerExplicitFocus.current = true;
+                  }}
+                  onMouseDown={() => {
+                    composerExplicitFocus.current = true;
+                  }}
                   onPaste={(event) => {
                     if (visiblePreview || !sessionId || !projectId) return;
                     const clipboard = event.clipboardData;
@@ -9089,6 +9130,9 @@ export default function App() {
                     void uploadFiles(files);
                   }}
                   onChange={(event) => {
+                    // User typing / IME changes on the composer are explicit;
+                    // programmatic voice/polish writes do not fire onChange.
+                    composerExplicitFocus.current = true;
                     updateDraft(event.target.value, sessionId);
                   }}
                   onCompositionStart={() => {
@@ -9105,6 +9149,8 @@ export default function App() {
                     composerShiftEnter.current = event.shiftKey;
                   }}
                   onKeyDown={(event) => {
+                    // Keyboard focus / typing on the composer is explicit.
+                    composerExplicitFocus.current = true;
                     composerShiftEnter.current = event.shiftKey;
                     if (
                       event.key !== "Enter" ||

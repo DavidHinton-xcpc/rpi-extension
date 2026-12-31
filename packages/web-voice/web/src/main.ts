@@ -1264,6 +1264,10 @@ class VoiceInputPlugin {
           this.waveRaf = window.requestAnimationFrame(tick);
           return;
         }
+        if (this.waveCtx.state !== "running") {
+          this.waveRaf = window.requestAnimationFrame(tick);
+          return;
+        }
 
         analyserNow.getFloatTimeDomainData(samples);
         const sliceLen = Math.floor(samples.length / WAVE_BAR_COUNT);
@@ -1617,13 +1621,13 @@ class VoiceInputPlugin {
    * HTMLTextAreaElement value setter + input event so React's onChange picks it
    * up immediately (works even when the host bridge's sessionId is stale), and
    * only relies on host.setDraft when it actually updates the live value.
-   * Never calls focus(): on mobile, focusing the textarea would pop up the soft
-   * keyboard even when the user only tapped the voice or polish button.
+   * Never calls focus() or setSelectionRange(): on mobile WebViews even an
+   * unfocused caret can blink and raise the soft keyboard, so the textarea is
+   * left completely unfocused until the user explicitly taps the composer.
    */
   private insertAtCaret(
     text: string,
     explicitEl?: HTMLTextAreaElement,
-    moveCaret = true,
   ): boolean {
     const el =
       explicitEl && explicitEl.isConnected
@@ -1641,7 +1645,6 @@ class VoiceInputPlugin {
       text.trim().length > 0 && before.length > 0 && !/\s$/.test(before);
     const insertion = needsLeadingSpace ? ` ${text}` : text;
     const next = before + insertion + after;
-    const nextCaret = before.length + insertion.length;
 
     const nativeSetter = Object.getOwnPropertyDescriptor(
       HTMLTextAreaElement.prototype,
@@ -1656,18 +1659,8 @@ class VoiceInputPlugin {
       el.dispatchEvent(new Event("input", { bubbles: true }));
     }
 
-    if (moveCaret) {
-      requestAnimationFrame(() => {
-        const live = this.currentTextarea() ?? el;
-        try {
-          // setSelectionRange positions the caret without focusing, so the
-          // mobile soft keyboard stays closed until the user taps the composer.
-          live.setSelectionRange(nextCaret, nextCaret);
-        } catch {
-          /* ignore */
-        }
-      });
-    }
+    // No focus() and no setSelectionRange(): a blinking caret on an unfocused
+    // textarea can still pop up the mobile soft keyboard.
     return true;
   }
 
@@ -1841,9 +1834,8 @@ class VoiceInputPlugin {
         if (setter) setter.call(target, polished);
         else target.value = polished;
         target.dispatchEvent(new Event("input", { bubbles: true }));
-        // Position the caret without focus(): applying a polished prompt must
-        // not raise the mobile soft keyboard.
-        target.setSelectionRange(polished.length, polished.length);
+        // No focus() or setSelectionRange(): keep the composer caret-free so
+        // the mobile soft keyboard stays closed until an explicit tap.
       }
       this.resetToIdle();
       this.notify(tr("润色完成", "Prompt polished"), "ok", 2200);

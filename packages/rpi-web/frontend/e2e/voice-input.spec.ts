@@ -1378,10 +1378,14 @@ test.describe("mobile touch tap residue", () => {
     const mic = page.locator(".vi-mic");
     await mic.waitFor({ state: "visible" });
     await composer.evaluate((el: HTMLTextAreaElement) => {
-      el.value = "原始草稿";
-      el.setSelectionRange(el.value.length, el.value.length);
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!;
+      setter.call(el, "原始草稿");
       el.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    await expect(composer).toHaveValue("原始草稿");
     const composerFocused = () =>
       composer.evaluate((el) => document.activeElement === el);
     expect(await composerFocused()).toBe(false);
@@ -1407,21 +1411,108 @@ test.describe("mobile touch tap residue", () => {
     await tap(92, 0, "pointerup");
     // The host and browser can be slow under CI load; give the transcription
     // round-trip more than the five-second default before judging the value.
-    await expect(composer).toHaveValue("原始草稿 识别的文字", { timeout: 20_000 });
-    await page.waitForTimeout(120); // let requestAnimationFrame caret update settle
+    await expect(composer).toHaveValue("原始草稿 识别的文字", {
+      timeout: 20_000,
+    });
+    await page.waitForTimeout(120);
     expect(await composerFocused()).toBe(false);
     expect(
-      await composer.evaluate((el: HTMLTextAreaElement) => el.selectionStart),
-    ).toBe("原始草稿 识别的文字".length);
+      await composer.evaluate(
+        (el: HTMLTextAreaElement) =>
+          document.activeElement === el || el.matches(":focus"),
+      ),
+    ).toBe(false);
 
-    // Polish applies the result without focusing either.
+    // Polish applies the result without focusing or positioning a caret either.
     await page.locator(".vi-polish").tap();
     await expect(composer).toHaveValue("润色后的文字", { timeout: 20_000 });
     await page.waitForTimeout(120);
     expect(await composerFocused()).toBe(false);
+    expect(
+      await composer.evaluate(
+        (el: HTMLTextAreaElement) =>
+          document.activeElement === el || el.matches(":focus"),
+      ),
+    ).toBe(false);
 
     // The user can still open the soft keyboard by tapping the composer.
     await composer.tap();
     expect(await composerFocused()).toBe(true);
+  });
+
+  test("explicit composer tap is the only action that focuses and shows a caret", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "chromium-only");
+    await page.addInitScript(() =>
+      localStorage.setItem("rpi-web-language", "zh"),
+    );
+    await mockHost(page);
+    await page.goto(`/?session=${sessionId}`);
+    const composer = page.locator(".composer textarea").first();
+    await composer.waitFor({ state: "visible" });
+    const focused = () =>
+      composer.evaluate((el) => document.activeElement === el);
+    // Simulate a WebView that focuses the textarea when its value is set.
+    await composer.evaluate((el: HTMLTextAreaElement) => {
+      const proto = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!;
+      Object.defineProperty(el, "value", {
+        set(v: string) {
+          proto.set!.call(el, v);
+          if (!el.matches(":focus")) el.focus();
+        },
+        get() {
+          return proto.get!.call(el);
+        },
+        configurable: true,
+      });
+    });
+    expect(await focused()).toBe(false);
+
+    // A draft update (as used by transcription / polish / queue restore)
+    // must never leave focus or a caret on the composer, even when a WebView
+    // focuses the textarea while its value is being written.
+    await composer.evaluate((el: HTMLTextAreaElement) => {
+      const proto = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!;
+      Object.defineProperty(el, "value", {
+        set(v: string) {
+          proto.set!.call(el, v);
+          if (!el.matches(":focus")) el.focus();
+        },
+        get() {
+          return proto.get!.call(el);
+        },
+        configurable: true,
+      });
+    });
+    await composer.evaluate((el: HTMLTextAreaElement) => {
+      const proto = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!;
+      proto.set!.call(el, "程序填入的文字");
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await expect(composer).toHaveValue("程序填入的文字");
+    await page.waitForTimeout(120);
+    expect(await focused()).toBe(false);
+
+    // Clicking a dock button never focuses the composer.
+    await page.locator(".vi-polish").tap();
+    await page.waitForTimeout(120);
+    expect(await focused()).toBe(false);
+
+    // Only an explicit tap on the composer shows the caret / keyboard.
+    await composer.tap();
+    expect(await focused()).toBe(true);
   });
 });

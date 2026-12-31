@@ -17,7 +17,7 @@ Web 语音输入与提示词润色插件（rpi-web 专用）。
 ## 安装
 
 ```bash
-rpi install web-voice --github pi-rust/rpi-extension --version 0.1.0-voice.7
+rpi install web-voice --github pi-rust/rpi-extension --version 0.1.0-voice.8
 ```
 
 安装后重启 `rpi --webserver`（或 `rpi --web`）。插件会在 `~/.rpi/agent/extensions/web-assets/web_voice/` 提供静态 UI 与安装标记，rpi-web 会自动发现并加载；未安装时 rpi-web 行为完全不变。

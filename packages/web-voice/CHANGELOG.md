@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.0-voice.8] (voice-preview)(https://github.com/pi-rust/rpi-extension/compare/web-voice-v0.1.0-voice.7...web-voice-v0.1.0-voice.8) - 2026-12-31
+
+### Fixed
+
+- 移动端录音全流程（点按麦克风开始、再次点按结束、转录填入、润色）不再弹出软键盘：宿主输入框仅响应用户显式点按获得焦点与光标，转录/润色/队列恢复均不聚焦也不调用 `setSelectionRange`。
+- 录音声波持续按实时麦克风音量包络更新；仅在 AudioContext 确实不可用时才降级为静态波形。
+
+
 ## [0.1.0-voice.7] (voice-preview)(https://github.com/pi-rust/rpi-extension/compare/web-voice-v0.1.0-voice.6...web-voice-v0.1.0-voice.7) - 2026-12-30
 
 ### Fixed

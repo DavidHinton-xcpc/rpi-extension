@@ -1,6 +1,6 @@
 [package]
 name = "web-voice"
-version = "0.1.0-voice.7"
+version = "0.1.0-voice.8"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
