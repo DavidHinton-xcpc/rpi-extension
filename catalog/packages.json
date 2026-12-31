@@ -38,14 +38,14 @@
     "descriptionZh": "通过 stdio 或 Streamable HTTP 连接 MCP 服务，调用工具并读取或订阅资源。",
     "descriptionEn": "Connect to MCP servers over stdio or Streamable HTTP to call tools and read or subscribe to resources.",
     "description": "Connect to MCP servers over stdio or Streamable HTTP to call tools and read or subscribe to resources.",
-    "version": "0.2.19",
+    "version": "0.2.20",
     "type": "extension",
     "tool": "mcp_list + mcp_call + mcp_request",
     "inspiredBy": "pi-mcp-adapter",
     "sourceDownloadsPerMonth": 761442,
     "install": "rpi install rpi-mcp-adapter --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-mcp-adapter-v0.2.19/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-mcp-adapter-v0.2.20/rpi-extension.json"
   },
   {
     "name": "rpi-mcp-server",
@@ -70,14 +70,14 @@
     "descriptionZh": "将有界任务委派给宿主管理的子代理，接收进度和结构化执行报告。",
     "descriptionEn": "Delegate bounded tasks to host-managed subagents and receive progress updates and structured execution reports.",
     "description": "Delegate bounded tasks to host-managed subagents and receive progress updates and structured execution reports.",
-    "version": "0.1.21",
+    "version": "0.1.22",
     "type": "extension",
     "tool": "delegate_task",
     "inspiredBy": "pi-subagents",
     "sourceDownloadsPerMonth": 362483,
     "install": "rpi install rpi-subagents --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-subagents-v0.1.21/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-subagents-v0.1.22/rpi-extension.json"
   },
   {
     "name": "rpi-intercom",
@@ -86,14 +86,14 @@
     "descriptionZh": "管理常驻 Worker，在独立 Git 工作树中审查和验证改动，通过 Mess 跨会话协作。",
     "descriptionEn": "Run persistent workers, review changes in separate Git worktrees and exchange messages across rpi sessions through Mess.",
     "description": "Run persistent workers, review changes in separate Git worktrees and exchange messages across rpi sessions through Mess.",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "type": "extension",
     "tool": "/intercom + intercom_spawn + intercom_send + intercom_report",
     "inspiredBy": "pi-intercom",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-intercom --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-intercom-v0.2.0/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-intercom-v0.2.1/rpi-extension.json"
   },
   {
     "name": "rpi-codemode",
@@ -134,14 +134,14 @@
     "descriptionZh": "使用会话内的有界任务图规划和调度子代理进程，汇总任务执行结果。",
     "descriptionEn": "Plan and dispatch bounded subagent processes through a session-scoped task graph and collect their results.",
     "description": "Plan and dispatch bounded subagent processes through a session-scoped task graph and collect their results.",
-    "version": "0.1.21",
+    "version": "0.1.22",
     "type": "extension",
     "tool": "subagent + plan + dispatch",
     "inspiredBy": "DAG subagent orchestration",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-orchestrator --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-orchestrator-v0.1.21/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-orchestrator-v0.1.22/rpi-extension.json"
   },
   {
     "name": "rpi-btw",
@@ -246,14 +246,14 @@
     "descriptionZh": "持久记录会话，将历史整理为有界摘要，并通过 zoom 和 search 工具检索回忆。",
     "descriptionEn": "Keep persistent conversation memory with bounded summaries and zoom/search tools for recalling history.",
     "description": "Keep persistent conversation memory with bounded summaries and zoom/search tools for recalling history.",
-    "version": "0.1.5",
+    "version": "0.1.6",
     "type": "extension",
     "tool": "zoom + search",
     "inspiredBy": "jonaslsaa/pi-optchat persistent memory",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-optchat --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-optchat-v0.1.5/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-optchat-v0.1.6/rpi-extension.json"
   },
   {
     "name": "rpi-plan-mode",
@@ -278,14 +278,14 @@
     "descriptionZh": "通过本地 CodeGraph CLI 建立和同步索引，查询代码符号、调用关系与依赖影响。",
     "descriptionEn": "Index and sync a project through the local CodeGraph CLI to query symbols, call relationships and dependency impact.",
     "description": "Index and sync a project through the local CodeGraph CLI to query symbols, call relationships and dependency impact.",
-    "version": "0.1.13",
+    "version": "0.1.14",
     "type": "extension",
     "tool": "codegraph",
     "inspiredBy": "code graph extensions",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-codegraph --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-codegraph-v0.1.13/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-codegraph-v0.1.14/rpi-extension.json"
   },
   {
     "name": "rpi-ask-user",
@@ -294,14 +294,14 @@
     "descriptionZh": "通过交互式输入、选项或确认对话框向用户提问，获取明确的结构化答复。",
     "descriptionEn": "Ask interactive questions using text input, choices or confirmation dialogs and receive structured answers.",
     "description": "Ask interactive questions using text input, choices or confirmation dialogs and receive structured answers.",
-    "version": "0.1.14",
+    "version": "0.1.15",
     "type": "extension",
     "tool": "ask_user",
     "inspiredBy": "@juicesharp/rpiv-ask-user-question",
     "sourceDownloadsPerMonth": 151500,
     "install": "rpi install rpi-ask-user --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-ask-user-v0.1.14/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-ask-user-v0.1.15/rpi-extension.json"
   },
   {
     "name": "rpi-permissions",
@@ -358,14 +358,14 @@
     "descriptionZh": "通过飞书、Lark 或企业微信智能机器人长连接接收消息，并发送文本、Markdown 和卡片。",
     "descriptionEn": "Receive Feishu/Lark or WeCom bot messages over a persistent connection and send text, Markdown and cards.",
     "description": "Receive Feishu/Lark or WeCom bot messages over a persistent connection and send text, Markdown and cards.",
-    "version": "0.1.21",
+    "version": "0.2.0",
     "type": "extension",
     "tool": "--im-message-server + optional im_message_server",
     "inspiredBy": "Hermes Feishu/Lark and WeCom channels",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-im-message --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-im-message-v0.1.21/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-im-message-v0.2.0/rpi-extension.json"
   },
   {
     "name": "rpi-node",
@@ -422,14 +422,14 @@
     "descriptionZh": "通过 pi-for-office 任务窗格加载项读写已打开的 Excel、Word 和 PowerPoint 文档。",
     "descriptionEn": "Read and edit open Excel, Word and PowerPoint documents through the pi-for-office task-pane add-in.",
     "description": "Read and edit open Excel, Word and PowerPoint documents through the pi-for-office task-pane add-in.",
-    "version": "0.1.4",
+    "version": "0.1.5",
     "type": "extension",
     "tool": "office_excel_* + office_word_* + office_powerpoint_* + office_list_documents",
     "inspiredBy": "pi-for-office",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-office --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-office-v0.1.4/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-office-v0.1.5/rpi-extension.json"
   },
   {
     "name": "rpi-langfuse",
@@ -438,14 +438,14 @@
     "descriptionZh": "自动将代理运行追踪上报到 Langfuse。",
     "descriptionEn": "Automatically export agent traces to Langfuse.",
     "description": "Automatically export agent traces to Langfuse.",
-    "version": "0.4.12",
+    "version": "0.5.0",
     "type": "extension",
     "tool": "Automatic OTLP tracing",
     "inspiredBy": "Langfuse open-source LLM observability platform",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-langfuse --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-langfuse-v0.4.12/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-langfuse-v0.5.0/rpi-extension.json"
   },
   {
     "name": "rpi-voice",
@@ -486,14 +486,14 @@
     "descriptionZh": "通过 TCP、WebSocket 或 TLS WebSocket 管理原生 rpi RPC 会话并订阅实时事件。",
     "descriptionEn": "Manage native rpi RPC sessions and subscribe to live events over TCP, WebSocket, or TLS WebSocket.",
     "description": "Manage native rpi RPC sessions and subscribe to live events over TCP, WebSocket, or TLS WebSocket.",
-    "version": "0.3.15",
+    "version": "0.4.0",
     "type": "extension",
     "tool": "--server",
     "inspiredBy": null,
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-server --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-server-v0.3.15/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-server-v0.4.0/rpi-extension.json"
   },
   {
     "name": "rpi-tui",
@@ -502,12 +502,12 @@
     "descriptionZh": "为原生 rpi RPC 会话提供终端前端，支持会话恢复、自动补全和扩展界面。",
     "description": "Use a terminal frontend for native rpi RPC sessions with session restore, completion and extension UI.",
     "descriptionEn": "Use a terminal frontend for native rpi RPC sessions with session restore, completion and extension UI.",
-    "version": "0.24.4",
+    "version": "0.24.5",
     "type": "extension",
     "tool": "rpi --tui",
     "repository": "https://github.com/pi-rust/rpi-extension",
     "install": "rpi install rpi-tui --github pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-tui-v0.24.4/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-tui-v0.24.5/rpi-extension.json"
   },
   {
     "name": "rpi-acp",
@@ -516,14 +516,14 @@
     "descriptionZh": "通过 ACP 将 rpi 接入 Zed 等客户端，支持流式回复、工具交互和会话管理。",
     "descriptionEn": "Use rpi in Zed and other ACP clients, with streamed replies, tool interactions and session management.",
     "description": "Use rpi in Zed and other ACP clients, with streamed replies, tool interactions and session management.",
-    "version": "0.2.31",
+    "version": "0.2.32",
     "type": "extension",
     "tool": "--acp (Agent Client Protocol stdio server)",
     "inspiredBy": "Zed external agents / agent-client-protocol",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-acp --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-acp-v0.2.31/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-acp-v0.2.32/rpi-extension.json"
   },
   {
     "name": "rpi-permission-gate",

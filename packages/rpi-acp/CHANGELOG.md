@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.32](https://github.com/pi-rust/rpi-extension/compare/rpi-acp-v0.2.31...rpi-acp-v0.2.32) - 2026-12-31
+
+### Changed
+
+- Forward `--exclude-skills` to new and restored native sessions. This requires a host with named skill exclusion support.
+
 ## [0.2.31](https://github.com/pi-rust/rpi-extension/compare/rpi-acp-v0.2.30...rpi-acp-v0.2.31) - 2026-12-26
 
 ### Fixed

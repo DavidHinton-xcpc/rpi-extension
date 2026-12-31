@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/pi-rust/rpi-extension/compare/rpi-langfuse-v0.4.12...rpi-langfuse-v0.5.0) - 2026-12-31
+
+### Changed
+
+- **Breaking change.** Keep automatic OTLP tracing and remove the three manual model tools and Rust helpers for scoring, prompts and traces. Use the Langfuse console or SDK for manual operations.
+
 ## [0.4.11](https://github.com/pi-rust/rpi-extension/compare/rpi-langfuse-v0.4.10...rpi-langfuse-v0.4.11) - 2026-12-04
 
 ### Other

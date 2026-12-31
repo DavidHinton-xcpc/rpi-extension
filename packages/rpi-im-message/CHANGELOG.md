@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/pi-rust/rpi-extension/compare/rpi-im-message-v0.1.21...rpi-im-message-v0.2.0) - 2026-12-31
+
+### Changed
+
+- **Breaking change.** Set `RPI_IM_MESSAGE_TOOLS=1` before starting the host to expose `im_message_server` to the model. Headless messaging and configured automatic replies remain available.
+
 ## [0.1.21](https://github.com/pi-rust/rpi-extension/compare/rpi-im-message-v0.1.20...rpi-im-message-v0.1.21) - 2026-12-13
 
 ### Fixed

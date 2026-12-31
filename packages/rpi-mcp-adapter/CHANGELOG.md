@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.20](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-adapter-v0.2.19...rpi-mcp-adapter-v0.2.20) - 2026-12-31
+
+### Changed
+
+- Expand `$NAME` and `${NAME}` in trusted MCP configuration headers and stdio environment values when connecting. Reject missing variables locally. Limit each tool result to four images and 4 MiB of combined base64 data.
+
 ## [0.2.19](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-adapter-v0.2.18...rpi-mcp-adapter-v0.2.19) - 2026-12-26
 
 ### Added

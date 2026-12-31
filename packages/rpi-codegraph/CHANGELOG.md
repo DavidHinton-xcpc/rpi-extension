@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.14](https://github.com/pi-rust/rpi-extension/compare/rpi-codegraph-v0.1.13...rpi-codegraph-v0.1.14) - 2026-12-31
+
+### Changed
+
+- Register CodeGraph tools only when the CLI is executable on PATH. The startup check leaves the index untouched.
+
 ## [0.1.13](https://github.com/pi-rust/rpi-extension/compare/rpi-codegraph-v0.1.12...rpi-codegraph-v0.1.13) - 2026-12-04
 
 ### Other

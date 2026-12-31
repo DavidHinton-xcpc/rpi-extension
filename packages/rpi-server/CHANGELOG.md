@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/pi-rust/rpi-extension/compare/rpi-server-v0.3.15...rpi-server-v0.4.0) - 2026-12-31
+
+### Changed
+
+- **Breaking change.** Remove the `rpc_server` and `rpc_client` model tools. Start the service with `rpi --server` and manage sessions through an external JSON-RPC client.
+
 ## [0.3.15](https://github.com/pi-rust/rpi-extension/compare/rpi-server-v0.3.14...rpi-server-v0.3.15) - 2026-12-13
 
 ### Other

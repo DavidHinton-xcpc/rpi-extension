@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.22](https://github.com/pi-rust/rpi-extension/compare/rpi-orchestrator-v0.1.21...rpi-orchestrator-v0.1.22) - 2026-12-31
+
+### Changed
+
+- Show orchestration guidance when planning and dispatch are both available. Exclude parent-only management tools from temporary children.
+
 ## [0.1.21](https://github.com/pi-rust/rpi-extension/compare/rpi-orchestrator-v0.1.20...rpi-orchestrator-v0.1.21) - 2026-12-05
 
 ### Fixed

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.15](https://github.com/pi-rust/rpi-extension/compare/rpi-ask-user-v0.1.14...rpi-ask-user-v0.1.15) - 2026-12-31
+
+### Changed
+
+- Hide `ask_user` by default for explicit print and JSON launches. Keep RPC interaction, explicit tool choices and the slash command available.
+
 ## [0.1.14](https://github.com/pi-rust/rpi-extension/compare/rpi-ask-user-v0.1.13...rpi-ask-user-v0.1.14) - 2026-12-07
 
 ### Fixed
