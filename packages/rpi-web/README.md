@@ -682,6 +682,10 @@ Mock-backed browser coverage lives in `frontend/e2e/message-links.spec.ts` and
 intercepts all API requests (no model calls). Set `RPI_MESSAGE_LINKS_BASE_URL` to
 exercise the same tests against the public dev frontend; omit it for local Vite.
 
+The in-memory settlement and connection-error dedupe sets are bounded (they keep
+the newest entries), so a long-lived tab does not retain one string per event
+forever.
+
 ### Commands and keyboard shortcuts
 
 | Action | Command or shortcut |
