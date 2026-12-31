@@ -682,6 +682,9 @@ Mock-backed browser coverage lives in `frontend/e2e/message-links.spec.ts` and
 intercepts all API requests (no model calls). Set `RPI_MESSAGE_LINKS_BASE_URL` to
 exercise the same tests against the public dev frontend; omit it for local Vite.
 
+Closing message search returns focus to the toolbar button that opened it, so
+keyboard users are not dropped to the page body.
+
 ### Commands and keyboard shortcuts
 
 | Action | Command or shortcut |
