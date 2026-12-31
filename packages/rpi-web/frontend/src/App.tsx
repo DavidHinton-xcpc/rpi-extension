@@ -5785,7 +5785,14 @@ export default function App() {
         return;
       }
     }
-    if (!canWriteSession() || (!forceContinue && !sessionHydrated)) return;
+    // A ready-looking button can still meet a hydrating or unwritable
+    // session; name the reason instead of swallowing the click until a
+    // refresh makes it feel revived. A read-only composer already carries
+    // its own refusal notice, so it stays quiet.
+    if (!canWriteSession() || (!forceContinue && !sessionHydrated)) {
+      if (message && !visiblePreview) setError(t("composerNotReady"));
+      return;
+    }
     if (composerContinue && interrupted && supported.has("resume_pending")) {
       await resumePending();
       return;
