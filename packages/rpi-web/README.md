@@ -940,6 +940,16 @@ historical-window pages) or an older image finishes loading, instead of
 jumping to the new page's top or re-aligning to the paging cursor. `total` remains the full branch projection count, while
 `truncated` is retained as a compatibility alias for `hasMore`.
 
+Panels, popovers, dialogs, sheets, the mobile sidebar and menu popovers animate in
+with opacity/transform transitions, and every button gets a consistent press
+response. Press feedback uses the independent `scale` property, never
+`transform`, so controls that already carry a transform (the centred working
+indicator, transform-based chevrons) do not jump when pressed. All of it lives
+inside `@media (prefers-reduced-motion: no-preference)`, so the global
+`prefers-reduced-motion: reduce` rule still disables every transition and
+animation. Boxes that are measured while they appear (the slash palette and
+composer overlays) fade only and are never translated or scaled.
+
 Tool calls use compact activity summaries: an action and file path, command or
 query, followed by change counts and timings when available. They start
 collapsed; click the summary or use Enter/Space to show code, output, images,
