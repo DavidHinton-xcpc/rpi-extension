@@ -21786,6 +21786,91 @@ test("footer TTFT and tokens/s persist per session to a fresh page", async ({
   await context.close();
 });
 
+test("footer TTFT and tokens/s stay isolated between historical sessions", async ({
+  page,
+}) => {
+  // Two historical sessions each have their own stored measurement. Each one
+  // must show its own numbers and never overwrite the other's, and a newly
+  // created session starts empty.
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-footer-metrics:v2:%2F", '["ttft","tbt"]');
+    localStorage.setItem("rpi-web-language", "en");
+  });
+  await mockHost(page, { additionalSessions: 1 });
+  await page.goto("/?session=session-1");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  await page.evaluate(
+    ([first, second]) => {
+      localStorage.setItem(
+        first,
+        JSON.stringify({ ttftMs: 420, tokensPerSecond: 53.2 }),
+      );
+      localStorage.setItem(
+        second,
+        JSON.stringify({ ttftMs: 1_250, tokensPerSecond: 18.4 }),
+      );
+    },
+    [footerTimingStorageKey("session-1"), footerTimingStorageKey("session-2")],
+  );
+  await page.reload();
+  const metrics = page.locator(".slim-metrics .composer-metric");
+  await expect(metrics.nth(0)).toHaveAttribute(
+    "aria-label",
+    "Time to first token (TTFT): 420ms",
+  );
+  await expect(metrics.nth(1)).toHaveAttribute(
+    "aria-label",
+    "Generation speed (tokens/s): 53t/s",
+  );
+  // The other historical session shows its own record, not session-1's.
+  await page
+    .locator(".project-session-link")
+    .filter({ hasText: "Recent session 1" })
+    .click();
+  await expect(page.locator(".toolbar h1")).toHaveText("Recent session 1");
+  await expect(metrics.nth(0)).toHaveAttribute(
+    "aria-label",
+    "Time to first token (TTFT): 1.3s",
+  );
+  await expect(metrics.nth(1)).toHaveAttribute(
+    "aria-label",
+    "Generation speed (tokens/s): 18t/s",
+  );
+  // Returning to the first session restores its own record, proving the
+  // sessions never overwrote each other.
+  await page
+    .locator(".project-session-link")
+    .filter({ hasText: "Mock session" })
+    .click();
+  await expect(page.locator(".toolbar h1")).toHaveText("Mock session");
+  await expect(metrics.nth(0)).toHaveAttribute(
+    "aria-label",
+    "Time to first token (TTFT): 420ms",
+  );
+  await expect(metrics.nth(1)).toHaveAttribute(
+    "aria-label",
+    "Generation speed (tokens/s): 53t/s",
+  );
+  // A new session has no record: the previous session's numbers are cleared.
+  await page
+    .getByRole("button", { name: "New session", exact: false })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "New session", exact: true }),
+  ).toBeVisible();
+  await expect(metrics.nth(0)).toHaveAttribute(
+    "aria-label",
+    "Time to first token (TTFT): —",
+  );
+  await expect(metrics.nth(1)).toHaveAttribute(
+    "aria-label",
+    "Generation speed (tokens/s): —",
+  );
+});
+
 test("optional footer readouts use existing session data and fit on mobile", async ({
   page,
 }) => {
