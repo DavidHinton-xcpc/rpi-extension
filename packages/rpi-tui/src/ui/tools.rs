@@ -42,8 +42,7 @@ impl ToolRow {
     }
 
     pub(super) fn new(rows: &Container, name: &str, args: &str, expanded: bool) -> Self {
-        let row = Arc::new(super::tidy::Slot::new());
-        rows.add_child(row.clone());
+        let row = Arc::new(super::tidy::Slot::live(name));
         let output = Arc::new(Container::new());
         let card = if name == "bash" {
             let panel = Arc::new(BashExecutionComponent::new(""));
@@ -71,6 +70,7 @@ impl ToolRow {
         tool.set_args(args);
         tool.set_expanded(expanded);
         row.body.add_child(output);
+        rows.add_child(row);
         tool
     }
 

@@ -12,6 +12,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     Arc, Mutex,
 };
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Transcript {
@@ -19,6 +20,7 @@ pub(super) struct Transcript {
     enabled: Arc<AtomicBool>,
     expanded: AtomicBool,
     query: Mutex<String>,
+    previews: Mutex<Previews>,
 }
 
 /// Count top-level starts only. Keep the live total even if a tool reports
@@ -91,7 +93,58 @@ struct DiffPreview {
     layout: Option<(usize, u64)>,
 }
 
+// Short calls should not open a multi-line panel for a handful of frames.
+// Only ordinary, read-only previews and command tools use this transition.
+const PREVIEW_DELAY: Duration = Duration::from_millis(800);
+const MIN_PREVIEW: Duration = Duration::from_millis(600);
+
+// Keep only the automatic previews used in the last frame. A committed
+// history row can replace the live card before its minimum display time
+// ends. Retain handles to its components so output and width stay current.
+#[derive(Default)]
+struct Previews {
+    next: Option<Instant>,
+    open: BTreeMap<usize, (Instant, Container)>,
+}
+
+impl Previews {
+    fn schedule(&mut self, at: Instant) {
+        self.next = Some(self.next.map_or(at, |next| next.min(at)));
+    }
+
+    fn card(
+        &mut self,
+        previous: &mut Self,
+        slot: &Slot,
+        call: &Call,
+        now: Instant,
+    ) -> Option<Container> {
+        let preview = if let Some(start) = call.pending_since {
+            if now < start + PREVIEW_DELAY {
+                self.schedule(start + PREVIEW_DELAY);
+                return None;
+            }
+            previous.open.remove(&slot.id).unwrap_or_else(|| {
+                let body = Container::new();
+                body.replace_children(slot.body.get_children());
+                (now + MIN_PREVIEW, body)
+            })
+        } else {
+            let preview = previous.open.remove(&slot.id)?;
+            if now >= preview.0 {
+                return None;
+            }
+            self.schedule(preview.0);
+            preview
+        };
+        let body = preview.1.clone();
+        self.open.insert(slot.id, preview);
+        Some(body)
+    }
+}
+
 struct Call {
+    pending_since: Option<Instant>,
     name: String,
     label: String,
     search: Mutex<Option<SearchText>>,
@@ -162,6 +215,26 @@ impl Call {
 }
 
 impl Slot {
+    pub fn live(name: &str) -> Self {
+        Self::live_at(name, Instant::now())
+    }
+
+    fn live_at(name: &str, now: Instant) -> Self {
+        let slot = Self::new();
+        if matches!(
+            name,
+            "bash" | "powershell" | "read" | "grep" | "ls" | "find"
+        ) {
+            *slot.call.lock().unwrap() = Some(Arc::new(Call {
+                pending_since: Some(now),
+                name: name.to_owned(),
+                label: String::new(),
+                search: Mutex::default(),
+            }));
+        }
+        slot
+    }
+
     pub fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         Self {
@@ -239,6 +312,7 @@ impl Slot {
             label.push_str(&format!(" → exit {code}"));
         }
         *call = Some(Arc::new(Call {
+            pending_since: None,
             name,
             label,
             search: Mutex::default(),
@@ -299,7 +373,16 @@ impl Transcript {
         self.enabled.load(Relaxed)
     }
 
+    pub fn transition_due(&self) -> bool {
+        self.previews
+            .lock()
+            .unwrap()
+            .next
+            .is_some_and(|at| Instant::now() >= at)
+    }
+
     pub fn configure(&self, enabled: bool, expanded: bool) {
+        *self.previews.lock().unwrap() = Previews::default();
         self.enabled.store(enabled, Relaxed);
         self.expanded.store(expanded, Relaxed);
         self.query.lock().unwrap().clear();
@@ -373,19 +456,44 @@ fn flush(doc: &mut RenderedDocument, group: &mut Group<'_>, width: usize, expand
         || first.group_open.load(Relaxed)
         || group.iter().any(|(_, _, hit)| *hit != Hit::None);
     let arrow = if open { '▾' } else { '▸' };
-    let count = group.len();
-    let mut title = format!(
-        "  {arrow} {count} call{}",
-        if count == 1 { "" } else { "s" }
-    );
-    let mut kinds = Counts::default();
+    let mut done = Counts::default();
+    let mut running = 0;
+    let mut active_name = "";
     for (_, call, _) in group.iter() {
-        kinds.record(&call.name);
+        if call.pending_since.is_some() {
+            running += 1;
+            active_name = &call.name;
+        } else {
+            done.record(&call.name);
+        }
     }
-    title.push_str(&kinds.breakdown());
+    let mut title = String::new();
+    if done.total > 0 {
+        let count = done.total;
+        title.push_str(&format!(
+            "  {arrow} {count} call{}{}",
+            if count == 1 { "" } else { "s" },
+            done.breakdown()
+        ));
+    }
+    if running > 0 {
+        let status = match running {
+            1 if done.kinds.len() == 1 && done.kinds.contains_key(active_name) => "  ●".to_owned(),
+            1 => format!("  ● {active_name}"),
+            n => format!("  ● {n} running"),
+        };
+        // Reserve the activity marker before truncating long breakdowns.
+        let available = width.saturating_sub(rpi_tui::visible_width(&status));
+        title = truncate_to_width(&title, available, "…");
+        title.push_str(&status);
+    }
     doc.append(heading("group", first.id, &title, width));
     if open {
         for (slot, call, hit) in group.iter() {
+            if call.pending_since.is_some() {
+                doc.append(slot.render_document(width));
+                continue;
+            }
             let detail = expanded || slot.detail_open.load(Relaxed) || *hit != Hit::None;
             // During search expose missing metadata even with Ctrl+O. Skip
             // the extra heading when it would repeat a native card match.
@@ -406,6 +514,16 @@ fn flush(doc: &mut RenderedDocument, group: &mut Group<'_>, width: usize, expand
             }
         }
     }
+    // Match the trailing space on ordinary cards without doubling the
+    // spacer already emitted by an expanded card.
+    if doc
+        .len()
+        .checked_sub(1)
+        .and_then(|i| doc.line(i))
+        .is_some_and(|line| !line.is_empty())
+    {
+        doc.append(RenderedDocument::from_lines(vec![String::new()]));
+    }
     group.clear();
 }
 
@@ -414,11 +532,25 @@ impl Component for Transcript {
         self.render_document(width).lines(0, usize::MAX)
     }
     fn render_document(&self, width: usize) -> RenderedDocument {
+        self.render_at(width, Instant::now())
+    }
+    fn invalidate(&self) {
+        self.rows.invalidate();
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl Transcript {
+    fn render_at(&self, width: usize, now: Instant) -> RenderedDocument {
         if !self.enabled() {
             return self.rows.render_document(width);
         }
         let query = self.query.lock().unwrap().clone();
         let expanded = self.expanded.load(Relaxed);
+        let mut previous = std::mem::take(&mut *self.previews.lock().unwrap());
+        let mut previews = Previews::default();
         let rows = self.rows.get_children();
         let mut doc = RenderedDocument::default();
         let mut group = Vec::new();
@@ -427,9 +559,20 @@ impl Component for Transcript {
                 slot.diff_width(Some(width));
                 if !expanded || !query.is_empty() {
                     if let Some(call) = slot.call.lock().unwrap().clone() {
-                        let matched = call.matches(slot, &query, width);
-                        group.push((slot, call, matched));
-                        continue;
+                        if query.is_empty() {
+                            if let Some(card) = previews.card(&mut previous, slot, &call, now) {
+                                flush(&mut doc, &mut group, width, expanded);
+                                doc.append(card.render_document(width));
+                            } else {
+                                group.push((slot, call, Hit::None));
+                            }
+                            continue;
+                        }
+                        if call.pending_since.is_none() {
+                            let hit = call.matches(slot, &query, width);
+                            group.push((slot, call, hit));
+                            continue;
+                        }
                     }
                 }
             }
@@ -461,13 +604,8 @@ impl Component for Transcript {
             doc.append(body);
         }
         flush(&mut doc, &mut group, width, expanded);
+        *self.previews.lock().unwrap() = previews;
         doc
-    }
-    fn invalidate(&self) {
-        self.rows.invalidate();
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 
@@ -489,6 +627,88 @@ mod tests {
 
     fn plain(view: &Transcript) -> String {
         rpi_tui::strip_ansi(&view.render(80).join("\n"))
+    }
+
+    #[test]
+    fn quick_bash_keeps_one_summary_and_one_blank_row_before_the_next_notice() {
+        let view = Transcript::default();
+        view.configure(true, false);
+        call(&view, "bash", "first");
+        let slot = Arc::new(Slot::live("bash"));
+        slot.body
+            .add_child(Arc::new(Text::new("temporary output", 0, 0)));
+        view.rows.add_child(slot.clone());
+        view.rows
+            .add_child(Arc::new(Text::new("Update: rpi", 0, 0)));
+        let before = plain(&view);
+        let lines: Vec<_> = before.lines().map(str::trim).collect();
+        assert_eq!(lines, ["▸ 1 call · bash ×1  ●", "", "Update: rpi"]);
+        slot.finish("bash", "{}", None, &Value::Null, false);
+        let after = plain(&view);
+        let lines: Vec<_> = after.lines().map(str::trim).collect();
+        assert_eq!(lines, ["▸ 2 calls · bash ×2", "", "Update: rpi"]);
+    }
+
+    #[test]
+    fn automatic_preview_stays_readable_when_a_call_finishes_just_after_opening() {
+        let view = Transcript::default();
+        view.configure(true, false);
+        call(&view, "read", "first");
+        let start = Instant::now();
+        let slot = Arc::new(Slot::live_at("bash", start));
+        slot.body.add_child(Arc::new(Text::new("output", 0, 0)));
+        view.rows.add_child(slot.clone());
+        let render = |width, time| {
+            rpi_tui::strip_ansi(&view.render_at(width, time).lines(0, usize::MAX).join("\n"))
+        };
+        let brief = render(16, start);
+        assert!(brief.contains("● bash") && !brief.contains("output"));
+        assert_eq!(
+            view.previews.lock().unwrap().next,
+            Some(start + PREVIEW_DELAY)
+        );
+        let shown = start + PREVIEW_DELAY + Duration::from_millis(50);
+        assert!(render(80, shown).contains("output"));
+        slot.finish("bash", "{}", None, &Value::Null, false);
+        slot.body
+            .replace_children(vec![Arc::new(Text::new("history", 0, 0))]);
+        slot.finish("bash", "{}", None, &Value::Null, false);
+        let fold = shown + MIN_PREVIEW;
+        assert!(render(80, fold - Duration::from_millis(1)).contains("output"));
+        assert_eq!(view.previews.lock().unwrap().next, Some(fold));
+        assert!(render(80, fold).contains("▸ 2 calls"));
+        assert_eq!(view.previews.lock().unwrap().next, None);
+        assert!(view.previews.lock().unwrap().open.is_empty());
+        view.configure(true, true);
+        assert!(render(80, fold).contains("history"));
+    }
+
+    #[test]
+    fn slow_tools_errors_and_explicit_views_show_the_original_card() {
+        let view = Transcript::default();
+        let slot = Arc::new(Slot::live("read"));
+        slot.body.add_child(Arc::new(Text::new("detail", 0, 0)));
+        view.rows.add_child(slot.clone());
+        assert!(plain(&view).contains("detail"));
+        view.configure(true, true);
+        assert!(plain(&view).contains("detail"));
+        view.configure(true, false);
+        view.search("detail");
+        assert!(plain(&view).contains("detail"));
+        view.search("");
+        slot.finish("read", "{}", None, &Value::Null, true);
+        assert!(plain(&view).contains("detail"));
+        let long = Arc::new(Slot::live_at("bash", Instant::now() - PREVIEW_DELAY));
+        long.body
+            .add_child(Arc::new(Text::new("live output", 0, 0)));
+        view.rows.add_child(long);
+        assert!(plain(&view).contains("live output"));
+        for name in ["write", "edit", "ask_user", "custom"] {
+            let slot = Arc::new(Slot::live(name));
+            slot.body.add_child(Arc::new(Text::new(name, 0, 0)));
+            view.rows.add_child(slot);
+            assert!(plain(&view).lines().any(|line| line.trim() == name));
+        }
     }
 
     #[test]
@@ -648,7 +868,8 @@ mod tests {
         assert!(view.toggle(&format!("group-{}", slot.id)));
         for width in [8, 42, 116] {
             let rows = view.render(width);
-            assert_eq!(rows.len(), 2);
+            assert_eq!(rows.len(), 3);
+            assert!(rows[2].is_empty());
             assert_eq!(rpi_tui::collect_thinking_regions(&rows).len(), 2);
             assert!(rows
                 .iter()

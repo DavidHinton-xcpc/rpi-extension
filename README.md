@@ -72,8 +72,9 @@ rpi
 
 Use `/tidy on` or `/tidy off` to change [Tidy mode](packages/rpi-tui/README.md#tidy-mode),
 also available in `/settings`. It folds consecutive successful tool calls into
-one line. Errors, running tools and file edits stay visible. Press Ctrl+O to
-expand all tool output.
+one line. Short commands and reads show a ● on that line while running.
+Longer calls open automatically. Errors and file edits stay visible.
+Press Ctrl+O to expand all tool output.
 
 ## Packages
 

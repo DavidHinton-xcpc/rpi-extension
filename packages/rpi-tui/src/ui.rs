@@ -298,6 +298,7 @@ pub struct Screen {
     setup: Arc<Container>,
     updates: Arc<Container>,
     update_hint: Arc<Container>,
+    tidy_feedback: Arc<Container>,
     rows: Arc<Container>,
     transcript: Arc<tidy::Transcript>,
     mouse_press: Mutex<Option<MousePress>>,
@@ -721,6 +722,10 @@ impl Screen {
         let update_hint = Arc::new(Container::new());
         document.add_child(updates.clone());
         document.add_child(transcript.clone());
+        // Command feedback is separate from call groups. Retiring a notice
+        // must not join two groups that were painted on separate rows.
+        let tidy_feedback = Arc::new(Container::new());
+        document.add_child(tidy_feedback.clone());
         document.add_child(update_hint.clone());
         let durable_notice = Arc::new(Container::new());
         document.add_child(durable_notice.clone());
@@ -820,6 +825,7 @@ impl Screen {
             setup,
             updates,
             update_hint,
+            tidy_feedback,
             rows,
             transcript,
             mouse_press: Mutex::default(),
@@ -963,7 +969,11 @@ impl Screen {
             .unwrap()
             .reflow(&self.terminal, self.fullscreen);
         self.sync_side();
-        if retrying || self.editor.working().is_some() || self.side.lock().unwrap().animating() {
+        if retrying
+            || self.editor.working().is_some()
+            || self.side.lock().unwrap().animating()
+            || self.transcript.transition_due()
+        {
             self.terminal.request_render(false);
         }
     }
@@ -1219,6 +1229,7 @@ impl Screen {
     }
 
     pub(crate) fn remember_prompt(&self, text: &str) {
+        self.tidy_feedback.clear();
         self.clear_mouse_selection();
         self.prompt_recall
             .lock()
@@ -1415,8 +1426,18 @@ impl Screen {
         self.transcript.enabled()
     }
 
+    pub(crate) fn show_tidy_mode(&self) {
+        let mode = if self.tidy_mode() { "on" } else { "off" };
+        self.tidy_feedback.replace_children(vec![
+            Self::note_text(&format!("Tidy mode is {mode}.")),
+            Arc::new(rpi_tui::Spacer::new(1)),
+        ]);
+        self.terminal.request_render(false);
+    }
+
     pub(crate) fn set_tidy_mode(&self, enabled: bool) {
         if self.transcript.enabled() != enabled {
+            self.tidy_feedback.clear();
             self.clear_mouse_selection();
             self.transcript
                 .configure(enabled, self.tool_outputs_expanded);
@@ -1500,6 +1521,7 @@ impl Screen {
     }
 
     pub(crate) fn reset_header(&self) {
+        self.tidy_feedback.clear();
         self.clear_mouse_selection();
         self.durable_notice.clear();
         self.header.clear();

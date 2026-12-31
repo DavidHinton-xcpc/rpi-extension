@@ -107,6 +107,17 @@ class Model(BaseHTTPRequestHandler):
         elif "tree fixture independent side turn" in content:
             deltas = [{"content": "Independent side reply from loopback model"}]
             reason = "stop"
+        elif content == "tidy spacing fixture":
+            count = sum(m["role"] == "tool" for m in messages)
+            if count and not self.server.tidy_continue[count - 1].wait(20):
+                return
+            if count < 2:
+                deltas = [{"tool_calls": [{"index": 0, "id": f"spacing-{count}", "type": "function",
+                          "function": {"name": "bash", "arguments": json.dumps({"command": "printf quick"})}}]}]
+                reason = "tool_calls"
+            else:
+                deltas = [{"content": "Spacing fixture finished."}]
+                reason = "stop"
         elif content.startswith("tree fixture "):
             if content.startswith("tree fixture scoped workspace"):
                 self.server.private_key_seen = self.headers.get("Authorization") == "Bearer loopback-credential-fixture"
@@ -302,10 +313,10 @@ def configure(root, port, version):
     }
 
 
-def verify_startup_updates(host, tui, extension, root, port, version):
+def verify_startup_updates(host, tui, extension, root, server, version):
     """Query the real host with a fresh cache and an unreachable loopback proxy."""
     from tui_screen import screen
-    env = configure(root, port, version)
+    env = configure(root, server.server_port, version)
     env.pop("RPI_DISABLE_UPDATE_CHECK")
     env.update(dict.fromkeys(("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"), "http://127.0.0.1:1"))
     agent = root / "agent"
@@ -332,6 +343,36 @@ def verify_startup_updates(host, tui, extension, root, port, version):
             assert rows.count(" Update Available") == rows.count(" Package Update Available") == 1, rows
             assert rows.index(" fixture-addon 1.0.0 -> 2.0.0") < rows.index(" tree fixture updates"), rows
             assert any(row.startswith("Update: ") for row in rows) == regular, rows
+            if regular:
+                # Compare actual cells between provider requests, including
+                # a /tidy notice arriving in the middle of consecutive calls.
+                hint = "Update: rpi 99.0.1 available | rpi update"
+                terminal.send(b"/tidy on\r")
+                terminal.wait_screen("Tidy mode is on.")
+                server.tidy_continue = [threading.Event(), threading.Event()]
+                try:
+                    terminal.send(b"tidy spacing fixture\r")
+                    terminal.wait_screen("▸ 1 call · bash ×1")
+                    rows, _ = screen(terminal.output, *terminal.size)
+                    group = rows.index("  ▸ 1 call · bash ×1")
+                    terminal.wait_screen(hint, after="▸ 1 call")
+                    rows, _ = screen(terminal.output, *terminal.size)
+                    assert rows[group+1:group+3] == ["", hint], rows
+                    terminal.send(b"/tidy\r")
+                    terminal.wait_screen(hint, after="Tidy mode is on.")
+                    server.tidy_continue[0].set()
+                    terminal.wait_screen("▸ 2 calls · bash ×2")
+                    rows, _ = screen(terminal.output, *terminal.size)
+                    assert rows[group:group+5] == ["  ▸ 2 calls · bash ×2", "",
+                                                   "   ℹ Tidy mode is on.", "", hint], rows
+                    server.tidy_continue[1].set()
+                    terminal.wait_screen("2 tool calls · bash ×2")
+                    rows, _ = screen(terminal.output, *terminal.size)
+                    assert rows[group] == "  ▸ 2 calls · bash ×2", rows
+                    assert rows.count("   ℹ Tidy mode is on.") == 1, rows
+                finally:
+                    for gate in server.tidy_continue:
+                        gate.set()
             terminal.send(b"/new\r")
             terminal.wait_screen("Started a new ephemeral session")
             rows, _ = screen(terminal.output, *terminal.size)
@@ -2071,7 +2112,7 @@ def main():
                                              args.installer_tests.resolve(), args.cwd_extension)
                     return
                 server.finish_response.set()
-                verify_startup_updates(host, tui, extension, root / "updates", server.server_port, version)
+                verify_startup_updates(host, tui, extension, root / "updates", server, version)
                 server.finish_response.clear()
                 server.prompts.clear()
                 server.tree_requests.clear()

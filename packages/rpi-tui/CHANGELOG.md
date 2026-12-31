@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.24.7](https://github.com/pi-rust/rpi-extension/compare/rpi-tui-v0.24.6...rpi-tui-v0.24.7) - 2026-12-31
+
+### Fixed
+
+- Keep short commands and reads on the Tidy summary line. Longer calls open automatically and stay visible long enough to read before folding.
+- Separate tool groups from notices, keep `/tidy` feedback from splitting a group, and dim the update hint in regular mode.
+
 ## [0.24.6](https://github.com/pi-rust/rpi-extension/compare/rpi-tui-v0.24.5...rpi-tui-v0.24.6) - 2026-12-31
 
 ### Added

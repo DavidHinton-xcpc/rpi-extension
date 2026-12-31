@@ -111,11 +111,9 @@ impl rpi_tui::Component for UpdateHint {
             width.saturating_sub(visible_width(&action) + 3),
             "…",
         );
-        vec![truncate_to_width(
-            &format!("{status} | {action}"),
-            width,
-            "…",
-        )]
+        let colors = theme().colors;
+        let line = truncate_to_width(&format!("{status} | {action}"), width, "…");
+        vec![colors.muted.fg(&line)]
     }
 
     fn invalidate(&self) {}
@@ -259,10 +257,10 @@ mod tests {
             command: "rpi extension update rpi-tui".into(),
         });
         assert_eq!(
-            hint.render(100),
-            ["Update: rpi-tui 1.0.0 available | rpi extension update rpi-tui"]
+            rpi_tui::strip_ansi(&hint.render(100)[0]),
+            "Update: rpi-tui 1.0.0 available | rpi extension update rpi-tui"
         );
-        assert!(hint.render(48)[0].ends_with("rpi extension update rpi-tui"));
+        assert!(rpi_tui::strip_ansi(&hint.render(48)[0]).ends_with("rpi extension update rpi-tui"));
         assert!(hint.render(0).is_empty());
         for width in 1..80 {
             let lines = hint.render(width);

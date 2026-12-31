@@ -279,8 +279,8 @@ local HTTP idle timeout setting applies to future native sessions.
 
 On local startup the TUI runs `rpi updates refresh --json` once in the
 background. Available host and extension updates appear above the transcript
-with their upgrade commands. Regular mode also shows a one-line hint near
-the editor. The check never installs updates. Switching sessions clears
+with their upgrade commands. Regular mode also shows a muted one-line hint
+near the editor. The check never installs updates. Switching sessions clears
 startup notices. `quietStartup` only hides the welcome listing.
 
 Use `--offline`, `RPI_OFFLINE=1` or `RPI_DISABLE_UPDATE_CHECK=1` to skip
@@ -369,13 +369,22 @@ the same preference. No additional package is required.
 
 ```text
   ▸ 3 calls · read ×2 · bash ×1
+
   ✓ edit src/app.rs → +12/-4 ▸
   ✗ bash cargo test ✗ test failed ▸
 ```
 
-Consecutive successful calls fold together as they finish. User messages,
-visible assistant content and other transcript rows separate groups. Running
-calls, errors, interactive questions, file edits and writes stay visible.
+Consecutive successful calls fold into a single row followed by a blank line.
+A ● marks a running `bash`, `powershell`, `read`, `grep`, `ls` or `find` call.
+Only completed calls count toward the group total. After 800 ms the full card
+opens automatically and stays visible for at least 600 ms before folding.
+Ctrl+O and search can reveal the card immediately.
+
+User messages and visible assistant content separate groups. The `/tidy`
+status appears below the transcript and clears on the next prompt. Checking
+the setting during a run keeps consecutive calls together.
+
+Errors, interactive questions, file edits and writes stay visible.
 When an edit or write returns a diff, the preview appears as soon as the
 call finishes, even while other tools are running. The live run summary
 counts top-level calls by tool. Restored pages group the calls on that page

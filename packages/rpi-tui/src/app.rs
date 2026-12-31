@@ -2982,8 +2982,7 @@ impl ViewState {
                     "" => (),
                     _ => return Err("Usage: /tidy on|off".into()),
                 }
-                let mode = if screen.tidy_mode() { "on" } else { "off" };
-                screen.notice(&format!("Tidy mode is {mode}."));
+                screen.show_tidy_mode();
             }
             "/find" => screen.open_search(args),
             "/older" | "/history" => match args {
