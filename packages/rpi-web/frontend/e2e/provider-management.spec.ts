@@ -785,6 +785,54 @@ test("adding a provider collects protocol and model and submits the full configu
   await noSecretEcho(page, "fixture-provider-key");
 });
 
+test("provider validation errors name the field instead of the generic save failure", async ({
+  page,
+  host,
+}) => {
+  await start(page);
+  await openManager(page);
+  await manager(page)
+    .getByRole("button", { name: "Add connection", exact: true })
+    .click();
+  const modal = dialog(page);
+  await modal.getByLabel("Provider ID", { exact: true }).fill("gateway");
+  await modal
+    .getByLabel("Base URL", { exact: true })
+    .fill("https://api.example.test/v1");
+  await modal.getByLabel("Model ID", { exact: true }).fill("model-a");
+  await modal
+    .getByLabel("API Key", { exact: true })
+    .fill("fixture-provider-key");
+
+  // A zero context window is rejected before any request is made, and the
+  // message must name the field rather than the generic provider save error.
+  await modal
+    .getByLabel("Context window (tokens, optional)", { exact: true })
+    .fill("0");
+  await modal
+    .getByRole("button", { name: "Save provider", exact: true })
+    .click();
+  await expect(modal.getByRole("alert")).toHaveText(
+    "Context window must be a positive whole number.",
+  );
+  expect(host.writes).toEqual([]);
+
+  // The same for max output tokens.
+  await modal
+    .getByLabel("Context window (tokens, optional)", { exact: true })
+    .fill("128000");
+  await modal
+    .getByLabel("Max output tokens (optional)", { exact: true })
+    .fill("0");
+  await modal
+    .getByRole("button", { name: "Save provider", exact: true })
+    .click();
+  await expect(modal.getByRole("alert")).toHaveText(
+    "Max output tokens must be a positive whole number.",
+  );
+  expect(host.writes).toEqual([]);
+});
+
 test("a configured provider can be edited without echoing its key and deleted", async ({
   page,
   host,

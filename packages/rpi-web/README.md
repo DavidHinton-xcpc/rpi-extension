@@ -682,6 +682,10 @@ Mock-backed browser coverage lives in `frontend/e2e/message-links.spec.ts` and
 intercepts all API requests (no model calls). Set `RPI_MESSAGE_LINKS_BASE_URL` to
 exercise the same tests against the public dev frontend; omit it for local Vite.
 
+Provider validation errors name the offending field (for example a context
+window or max output tokens that is not a positive whole number) instead of
+being replaced by the generic save failure.
+
 ### Commands and keyboard shortcuts
 
 | Action | Command or shortcut |
