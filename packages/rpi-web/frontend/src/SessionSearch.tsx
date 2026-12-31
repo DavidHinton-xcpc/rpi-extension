@@ -165,6 +165,10 @@ export function SessionSearch({
           placeholder={translate(language, "chatSearchPlaceholder")}
           aria-label={translate(language, "searchChats")}
           onKeyDown={(event) => {
+            // IME candidate windows own Enter/arrow keys while composing;
+            // committing a session from a half-typed Chinese word is a bug.
+            if (event.nativeEvent.isComposing || event.keyCode === 229)
+              return;
             if (event.key === "Escape") {
               event.preventDefault();
               // The open menu owns the first Escape; the window closes on the

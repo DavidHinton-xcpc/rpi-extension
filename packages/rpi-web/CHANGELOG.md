@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Ignore Enter and arrow keys in message search and session search while an IME composition is active, matching the composer.
+
 ## 0.2.23-preview
 
 - Keep the last measured TTFT and generation speed (tokens/s) footer readouts per session in browser storage: each session keeps its own record (sessions never share or overwrite each other's values), switching to a session without one clears the readouts, and ending a run or steering does not erase them until a later streamed run replaces that session's value.
