@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Coalesce streamed `message_update` frames to one application per animation frame (the newest frame per assistant message wins; any other event flushes the queue first to keep the native event order), so long sessions stay responsive while a reply streams.
+
 ## 0.2.23-preview
 
 - Keep the last measured TTFT and generation speed (tokens/s) footer readouts per session in browser storage: each session keeps its own record (sessions never share or overwrite each other's values), switching to a session without one clears the readouts, and ending a run or steering does not erase them until a later streamed run replaces that session's value.
