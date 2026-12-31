@@ -1335,7 +1335,7 @@ export function ProviderManager({
             )}
             {saveError && (
               <p className="provider-manager-error" role="alert">
-                {t[configIsNew || configIsEditable ? "providerSaveError" : saveError]}
+                {t[saveError]}
               </p>
             )}
             {saveNotice && <p role="status">{t[saveNotice]}</p>}

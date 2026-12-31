@@ -41,6 +41,7 @@ export function MenuSelect({
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(-1);
   const anchor = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const selectedIndex = options.findIndex((option) => option.value === value);
   const selected = options[selectedIndex];
@@ -57,14 +58,20 @@ export function MenuSelect({
       if (!target.closest("[data-menu-select]") && !target.closest(".dropdown-popover"))
         setOpen(false);
     };
+    // Escape closes only this popover: capture the event and stop it before
+    // the surrounding Modal's document listener also treats it as a request to
+    // close the whole dialog. Without this a nested select dismisses both.
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
     };
     document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", escape);
+    document.addEventListener("keydown", escape, true);
     return () => {
       document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", escape);
+      document.removeEventListener("keydown", escape, true);
     };
   }, [open]);
 
@@ -86,6 +93,26 @@ export function MenuSelect({
     onChange(option.value);
     setOpen(false);
   }
+
+  // Closing the popover returns focus to its trigger so keyboard users stay on
+  // the control they opened instead of dropping to the document body.
+  useEffect(() => {
+    if (!open) return;
+    const focused = document.activeElement;
+    const wasInside = focused instanceof Node ? anchor.current?.contains(focused) : false;
+    return () => {
+      if (wasInside && anchor.current && !anchor.current.contains(document.activeElement))
+        trigger.current?.focus({ preventScroll: true });
+    };
+  }, [open]);
+
+  // Move focus into the listbox once it is mounted: the menu is portalled to
+  // the body, so the trigger keeps receiving key events otherwise and the
+  // arrow/Enter handler on the menu could never run.
+  useEffect(() => {
+    if (!open) return;
+    menu.current?.focus({ preventScroll: true });
+  }, [open]);
 
   function onTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
@@ -127,6 +154,7 @@ export function MenuSelect({
   return (
     <div className={`select-menu ${className}`} data-menu-select ref={anchor}>
       <button
+        ref={trigger}
         type="button"
         id={id}
         className="select-menu-trigger"
