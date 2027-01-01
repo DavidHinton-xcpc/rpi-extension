@@ -1,0 +1,153 @@
+/* Motion and press feedback for every panel and button. Only
+   opacity/transform/color/shadow/scale transitions are used; layout is never
+   animated. Imported after the other stylesheets so these rules win over the
+   per-control transitions they refine, and the global reduced-motion block in
+   styles.css still disables all of it (its `!important` wins on order too). */
+@media (prefers-reduced-motion: no-preference) {
+  /* A subtle, consistent press response so taps feel acknowledged even where
+     no hover state exists (touch) or hover is suppressed (coarse pointers). */
+  /* Use the independent `scale` property, never `transform`: many controls
+     (the centred working indicator, transform-based chevrons) already carry
+     a transform, and overriding it would jump them out of position on press. */
+  .workspace button:not(:disabled):active,
+  .workspace summary:active,
+  .workspace a:active {
+    transition-duration: 60ms;
+    scale: 0.985;
+  }
+  .workspace button.primary:not(:disabled):active,
+  .workspace .send-button:not(:disabled):active,
+  .workspace .composer-controls button:not(:disabled):active {
+    scale: 0.94;
+  }
+  .workspace .icon-button:not(:disabled):active,
+  .workspace .toolbar button:not(:disabled):active {
+    scale: 0.9;
+  }
+  /* Buttons and rows respond with a soft fade/scale on press release. */
+  .workspace button,
+  .workspace summary,
+  .workspace .dropdown-item {
+    transition:
+      background-color var(--ui-transition, 160ms ease),
+      border-color var(--ui-transition, 160ms ease),
+      color var(--ui-transition, 160ms ease),
+      opacity var(--ui-transition, 160ms ease),
+      scale var(--ui-transition, 160ms ease),
+      box-shadow var(--ui-transition, 160ms ease);
+  }
+
+  /* Panels, popovers, dialogs and sheets animate in instead of popping. */
+  .workspace-dialog {
+    transition: opacity 160ms ease;
+    animation: dialog-backdrop-in 160ms ease;
+  }
+  .workspace-dialog-surface {
+    animation: dialog-surface-in 180ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+  .dropdown-popover,
+  .session-context-menu {
+    transform-origin: top center;
+    animation: popover-in 140ms cubic-bezier(0.2, 0.7, 0.25, 1);
+    transition:
+      box-shadow var(--ui-transition, 160ms ease),
+      border-color var(--ui-transition, 160ms ease),
+      opacity 120ms ease;
+  }
+  .inspector {
+    animation: sheet-in 180ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+  .workbench {
+    animation: sheet-in 180ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+  .mobile-session-sheet {
+    animation: sheet-up-in 200ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+  .mobile-session-backdrop {
+    animation: dialog-backdrop-in 160ms ease;
+  }
+  .sidebar {
+    transition:
+      transform 220ms cubic-bezier(0.2, 0.7, 0.25, 1),
+      background-color var(--ui-transition, 160ms ease);
+  }
+  .sidebar-backdrop {
+    transition: opacity 160ms ease;
+    animation: dialog-backdrop-in 160ms ease;
+  }
+  /* Fade only: these boxes are measured while they appear (slash palette and
+     composer geometry specs), so they must never be translated or scaled. */
+  .slash-menu,
+  .composer-queue-panel,
+  .composer-attachments,
+  .composer-drop-hint {
+    animation: detail-in 120ms ease-out;
+  }
+  .tool-detail,
+  .edit-content-body,
+  .shell-window,
+  .todo-detail {
+    animation: detail-in 160ms ease-out;
+  }
+  .history-window-status,
+  .file-preview,
+  .image-viewer {
+    animation: dialog-surface-in 180ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+}
+@keyframes dialog-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes dialog-surface-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes sheet-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes detail-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
