@@ -942,6 +942,23 @@ jumping to the new page's top or re-aligning to the paging cursor. `total` remai
 
 Message search scans the loaded rows only while its panel is open, so a
 streamed transcript is not re-searched on every token while search is closed.
+A select menu popover is portalled to the document body, so opening it from the
+keyboard moves focus into its listbox: Arrow keys, Enter and Space navigate and
+choose without a mouse. Escape closes only the popover (it is captured and
+stopped, so an enclosing Settings dialog stays open), and closing returns focus
+to the trigger.
+Panels, popovers, dialogs, sheets, the mobile sidebar and menu popovers animate in
+with opacity/transform transitions, and every button gets a consistent press
+response. Press feedback uses the independent `scale` property, never
+`transform`, so controls that already carry a transform (the centred working
+indicator, transform-based chevrons) do not jump when pressed. All of it lives
+inside `@media (prefers-reduced-motion: no-preference)`, so the global
+`prefers-reduced-motion: reduce` rule still disables every transition and
+animation. Boxes that are measured while they appear (the slash palette and
+composer overlays) fade only and are never translated or scaled.
+Transcript rows are memoized and receive stable row-level action callbacks
+(`fork`, edit, rewind, cold-image load) that dispatch through the latest
+closure, so typing in the composer does not re-render every loaded row.
 Collapsed thinking rows behave like tool cards: the summary line renders alone
 until the reader expands it, and the Markdown body mounts on expand and unmounts
 on collapse again. The transcript state keeps the text, so re-expanding restores
