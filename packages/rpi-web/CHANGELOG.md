@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Ignore Enter and arrow keys in message search and session search while an IME composition is active, matching the composer.
+- Panels, popovers, dialogs, sheets and the sidebar animate in, and buttons get a consistent press response that uses the independent `scale` property so transformed controls never jump; `prefers-reduced-motion` still disables all of it.
+- Keep the row-level action callbacks (fork, edit, rewind, cold-image load) at a stable identity, so memoized transcript rows no longer re-render on every composer keystroke.
 - Mount a collapsed thinking row's Markdown body only while it is expanded (like tool cards), so long sessions keep less reasoning content in the DOM.
 - Coalesce streamed `message_update` frames to one application per animation frame (the newest frame per assistant message wins; any other event flushes the queue first to keep the native event order), so long sessions stay responsive while a reply streams.
 
