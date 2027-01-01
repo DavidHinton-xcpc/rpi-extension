@@ -684,6 +684,8 @@ exercise the same tests against the public dev frontend; omit it for local Vite.
 
 Closing message search returns focus to the toolbar button that opened it, so
 keyboard users are not dropped to the page body.
+Message search scans the loaded rows only while its panel is open, so a
+streamed transcript is not re-searched on every token while search is closed.
 The in-memory settlement and connection-error dedupe sets are bounded (they keep
 the newest entries), so a long-lived tab does not retain one string per event
 forever.
