@@ -3635,8 +3635,14 @@ export default function App() {
         at: Date.now(),
         command: event.command,
         role:
-          event.type === "message_start" || event.type === "message_end"
+          event.type === "message_start" ||
+          event.type === "message_update" ||
+          event.type === "message_end"
             ? roleOf(event.message)
+            : undefined,
+        message:
+          event.type === "message_start" || event.type === "message_update"
+            ? event.message
             : undefined,
         outputTokens:
           event.type === "message_end"

@@ -5,17 +5,21 @@ import {
   footerTimingStorageKey,
   formatFooterTokensPerSecond,
   formatFooterTtft,
+  hasAssistantOutput,
   readFooterTiming,
   reduceFooterTiming,
   writeFooterTiming,
 } from "../src/footerTiming";
 
-// Pure reducer behind the footer TTFT and TBT readouts. The clock measures
-// from the native event stream's arrival on the page: agent_start → first
-// assistant message_start is TTFT, and usage output / (message_end −
-// message_start) is the generation rate.
+const assistant = (content: unknown) => ({ role: "assistant", content });
+const text = (value: string) => ({ type: "text", text: value });
 
-test("TTFT runs from agent_start to the first assistant chunk", () => {
+// Pure reducer behind the footer TTFT and tokens/s readouts. The clock measures
+// from native event frames arriving on the page: agent_start → the first
+// assistant frame with non-empty output is TTFT, and the median of recent
+// request rates is the generation speed.
+
+test("TTFT waits for the first assistant frame with non-empty output", () => {
   let clock = reduceFooterTiming(EMPTY_FOOTER_TIMING_CLOCK, {
     type: "agent_start",
     at: 1_000,
@@ -26,26 +30,63 @@ test("TTFT runs from agent_start to the first assistant chunk", () => {
   clock = reduceFooterTiming(clock, {
     type: "message_start",
     at: 1_050,
-    role: "user",
+    message: { role: "user", content: "hello" },
+  });
+  expect(clock.ttftMs).toBeNull();
+  // Providers can emit an empty start event before any output chunk exists.
+  clock = reduceFooterTiming(clock, {
+    type: "message_start",
+    at: 1_100,
+    message: assistant([]),
   });
   expect(clock.ttftMs).toBeNull();
   clock = reduceFooterTiming(clock, {
-    type: "message_start",
+    type: "message_update",
     at: 1_420,
-    role: "assistant",
+    message: assistant([text("Hi")]),
   });
   expect(clock.ttftMs).toBe(420);
   expect(clock.tokensPerSecond).toBeNull();
-  // Only the first chunk of the run latches TTFT.
+  // Only the first output of the run latches TTFT.
   clock = reduceFooterTiming(clock, {
-    type: "message_start",
+    type: "message_update",
     at: 9_999,
-    role: "assistant",
+    message: assistant([text("Hi there")]),
   });
   expect(clock.ttftMs).toBe(420);
 });
 
-test("TBT is output tokens over the streamed time, excluding TTFT", () => {
+test("hasAssistantOutput recognizes text, thinking and tool-call deltas", () => {
+  expect(hasAssistantOutput(null)).toBe(false);
+  expect(hasAssistantOutput({ role: "user", content: "hi" })).toBe(false);
+  expect(hasAssistantOutput(assistant([]))).toBe(false);
+  expect(hasAssistantOutput(assistant([text("   ")]))).toBe(false);
+  expect(hasAssistantOutput(assistant("hello"))).toBe(true);
+  expect(hasAssistantOutput(assistant([text("hi")]))).toBe(true);
+  expect(
+    hasAssistantOutput(assistant([{ type: "thinking", thinking: "plan" }])),
+  ).toBe(true);
+  expect(
+    hasAssistantOutput(
+      assistant([{ type: "toolCall", name: "read", arguments: "{}" }]),
+    ),
+  ).toBe(true);
+  expect(
+    hasAssistantOutput(
+      assistant([{ type: "toolCall", name: "", arguments: "" }]),
+    ),
+  ).toBe(false);
+  expect(
+    hasAssistantOutput(
+      assistant([{ type: "toolCall", name: "", arguments: { path: "a" } }]),
+    ),
+  ).toBe(true);
+  expect(
+    hasAssistantOutput(assistant([{ type: "thinking", thinking: "" }])),
+  ).toBe(false);
+});
+
+test("generation rate is output tokens over observed output chunks, excluding TTFT", () => {
   let clock = reduceFooterTiming(EMPTY_FOOTER_TIMING_CLOCK, {
     type: "operation_accepted",
     at: 0,
@@ -53,7 +94,33 @@ test("TBT is output tokens over the streamed time, excluding TTFT", () => {
   clock = reduceFooterTiming(clock, {
     type: "message_start",
     at: 3_000,
-    role: "assistant",
+    message: assistant([]),
+  });
+  // 250 tokens streamed across 5 s of output chunks, not the 8 s run.
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 3_000,
+    message: assistant([text("x".repeat(50))]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 5_000,
+    message: assistant([text("x".repeat(100))]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 6_000,
+    message: assistant([text("x".repeat(150))]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 7_000,
+    message: assistant([text("x".repeat(200))]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 8_000,
+    message: assistant([text("x".repeat(250))]),
   });
   clock = reduceFooterTiming(clock, {
     type: "message_end",
@@ -61,23 +128,130 @@ test("TBT is output tokens over the streamed time, excluding TTFT", () => {
     role: "assistant",
     outputTokens: 250,
   });
-  // 250 tokens in 5 s of streaming, not in the 8 s since the run started.
   expect(clock.tokensPerSecond).toBe(50);
   expect(clock.ttftMs).toBe(3_000);
   // The request is closed so the next one measures its own rate.
-  expect(clock.firstChunkAt).toBeNull();
+  expect(clock.firstOutputAt).toBeNull();
+  expect(clock.recentChunkAt).toEqual([]);
 });
 
-test("tool rounds keep the run open and re-anchor the rate per request", () => {
+test("legacy streams without output chunks still get a plausible rate", () => {
+  let clock = reduceFooterTiming(EMPTY_FOOTER_TIMING_CLOCK, {
+    type: "agent_start",
+    at: 0,
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_start",
+    at: 3_000,
+    message: assistant([text("reply")]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_end",
+    at: 8_000,
+    role: "assistant",
+    outputTokens: 250,
+  });
+  expect(clock.tokensPerSecond).toBe(50);
+  expect(clock.ttftMs).toBe(3_000);
+});
+
+test("a backlogged burst of late frames cannot fake a huge speed", () => {
+  let clock = reduceFooterTiming(EMPTY_FOOTER_TIMING_CLOCK, {
+    type: "agent_start",
+    at: 0,
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_start",
+    at: 3_000,
+    message: assistant([]),
+  });
+  // 200 tokens dumped inside one second: the client cannot know they were
+  // generated at 200 t/s, so it keeps the last trustworthy rate.
+  for (let i = 1; i <= 10; i += 1) {
+    clock = reduceFooterTiming(clock, {
+      type: "message_update",
+      at: 3_000 + i * 100,
+      message: assistant([text("x".repeat(i * 20))]),
+    });
+  }
+  clock = reduceFooterTiming(clock, {
+    type: "message_end",
+    at: 4_000,
+    role: "assistant",
+    outputTokens: 200,
+  });
+  expect(clock.ttftMs).toBe(3_100);
+  // A 900 ms delivery burst is too short to trust; keep the last rate or —.
+  expect(clock.tokensPerSecond).toBeNull();
+});
+
+test("a burst cannot overwrite a previously trusted rate", () => {
+  let clock = reduceFooterTiming(EMPTY_FOOTER_TIMING_CLOCK, {
+    type: "agent_start",
+    at: 0,
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_start",
+    at: 500,
+    message: assistant([text("start")]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 1_500,
+    message: assistant([text("start, steady")]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_end",
+    at: 1_500,
+    role: "assistant",
+    outputTokens: 50,
+  });
+  expect(clock.tokensPerSecond).toBe(50);
+
+  clock = reduceFooterTiming(clock, { type: "agent_settled", at: 1_600 });
+  clock = reduceFooterTiming(clock, { type: "agent_start", at: 5_000 });
+  clock = reduceFooterTiming(clock, {
+    type: "message_start",
+    at: 8_000,
+    message: assistant([]),
+  });
+  for (let i = 1; i <= 10; i += 1) {
+    clock = reduceFooterTiming(clock, {
+      type: "message_update",
+      at: 8_000 + i * 100,
+      message: assistant([text("x".repeat(i * 20))]),
+    });
+  }
+  clock = reduceFooterTiming(clock, {
+    type: "message_end",
+    at: 9_000,
+    role: "assistant",
+    outputTokens: 200,
+  });
+  // Median keeps the trusted 50 t/s instead of jumping to 200+ t/s.
+  expect(clock.tokensPerSecond).toBe(50);
+});
+
+test("tool rounds keep the run open and smooth rates with a median", () => {
   let clock = reduceFooterTiming(EMPTY_FOOTER_TIMING_CLOCK, {
     type: "agent_start",
     at: 10_000,
   });
-  // Round 1: tool call, tiny output, 2 s of streaming.
+  // Round 1: 40 tokens over 2 s = 20 t/s.
   clock = reduceFooterTiming(clock, {
     type: "message_start",
     at: 10_500,
-    role: "assistant",
+    message: assistant([text("first")]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 11_500,
+    message: assistant([text("first chunk")]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 12_500,
+    message: assistant([text("first chunk, second chunk")]),
   });
   clock = reduceFooterTiming(clock, {
     type: "message_end",
@@ -87,11 +261,12 @@ test("tool rounds keep the run open and re-anchor the rate per request", () => {
   });
   expect(clock.ttftMs).toBe(500);
   expect(clock.tokensPerSecond).toBe(20);
-  // Round 2 after the tool ran: a fresh first chunk re-anchors the rate.
+
+  // Round 2 after the tool ran: a fresh first output re-anchors the rate.
   clock = reduceFooterTiming(clock, {
     type: "message_start",
     at: 15_000,
-    role: "assistant",
+    message: assistant([]),
   });
   // TTFT stays the run's first-token wait. A later request has no visible
   // dispatch frame (the web stream has no before_provider_request), so its
@@ -99,35 +274,62 @@ test("tool rounds keep the run open and re-anchor the rate per request", () => {
   expect(clock.ttftMs).toBe(500);
   expect(clock.tokensPerSecond).toBe(20);
   clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 15_000,
+    message: assistant([text("part one")]),
+  });
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 16_000,
+    message: assistant([text("part one, part two")]),
+  });
+  clock = reduceFooterTiming(clock, {
     type: "message_end",
     at: 16_000,
     role: "assistant",
     outputTokens: 120,
   });
-  expect(clock.tokensPerSecond).toBe(120);
+  // 120 t/s is one outlier against the earlier 20 t/s; median resists it.
+  expect(clock.tokensPerSecond).toBe(70);
+
   // The run settles: the last readouts are kept until a later run streams.
   clock = reduceFooterTiming(clock, { type: "agent_settled", at: 16_100 });
   expect(clock.runStartedAt).toBeNull();
   expect(clock.ttftMs).toBe(500);
-  expect(clock.tokensPerSecond).toBe(120);
+  expect(clock.tokensPerSecond).toBe(70);
   clock = reduceFooterTiming(clock, { type: "agent_start", at: 20_000 });
-  // Starting a new run keeps the last readouts until its own first chunk arrives.
+  // Starting a new run keeps the last readouts until its own first output arrives.
   expect(clock.ttftMs).toBe(500);
-  expect(clock.tokensPerSecond).toBe(120);
+  expect(clock.tokensPerSecond).toBe(70);
   clock = reduceFooterTiming(clock, {
     type: "message_start",
     at: 20_400,
-    role: "assistant",
+    message: assistant([]),
+  });
+  // TTFT only latches on the first output of the new run.
+  expect(clock.ttftMs).toBe(500);
+  expect(clock.tokensPerSecond).toBe(70);
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 20_400,
+    message: assistant([text("new run")]),
   });
   expect(clock.ttftMs).toBe(400);
-  expect(clock.tokensPerSecond).toBe(120);
+  expect(clock.tokensPerSecond).toBe(70);
+  clock = reduceFooterTiming(clock, {
+    type: "message_update",
+    at: 21_000,
+    message: assistant([text("new run, more")]),
+  });
   clock = reduceFooterTiming(clock, {
     type: "message_end",
     at: 21_000,
     role: "assistant",
     outputTokens: 180,
   });
-  expect(clock.tokensPerSecond).toBe(300);
+  // Update after only 600 ms of output: 180 tokens / 0.6 s = 300 t/s is a
+  // burst sample, not a trustworthy generation rate. Median stays at 70.
+  expect(clock.tokensPerSecond).toBe(70);
 });
 
 const memoryStorage = () => {
@@ -168,7 +370,12 @@ test("each session keeps its own measurement and a new session starts empty", ()
     clock = reduceFooterTiming(clock, {
       type: "message_start",
       at: 1_420,
-      role: "assistant",
+      message: assistant([text("Hi")]),
+    });
+    clock = reduceFooterTiming(clock, {
+      type: "message_update",
+      at: 1_920,
+      message: assistant([text("Hi, there")]),
     });
     clock = reduceFooterTiming(clock, {
       type: "message_end",
@@ -216,7 +423,12 @@ test("each session keeps its own measurement and a new session starts empty", ()
     next = reduceFooterTiming(next, {
       type: "message_start",
       at: 4_300,
-      role: "assistant",
+      message: assistant([text("Second")]),
+    });
+    next = reduceFooterTiming(next, {
+      type: "message_update",
+      at: 4_800,
+      message: assistant([text("Second reply")]),
     });
     next = reduceFooterTiming(next, {
       type: "message_end",
@@ -254,7 +466,7 @@ test("stored timing rejects malformed values and stores no run anchors", () => {
         ttftMs: 420,
         tokensPerSecond: 100,
         runStartedAt: 1_000,
-        firstChunkAt: 1_420,
+        firstOutputAt: 1_420,
       }),
     );
     expect(readFooterTiming("session-a")).toEqual({
@@ -295,7 +507,7 @@ test("a single token result keeps TTFT and stores no rate", () => {
     clock = reduceFooterTiming(clock, {
       type: "message_start",
       at: 700,
-      role: "assistant",
+      message: assistant([text("X")]),
     });
     clock = reduceFooterTiming(clock, {
       type: "message_end",
@@ -315,7 +527,7 @@ test("frames without timing, or before a run, cannot invent a measurement", () =
   const untouched = reduceFooterTiming(EMPTY_FOOTER_TIMING_CLOCK, {
     type: "message_start",
     at: 5_000,
-    role: "assistant",
+    message: assistant([text("Hi")]),
   });
   expect(untouched).toBe(EMPTY_FOOTER_TIMING_CLOCK);
   let clock = reduceFooterTiming(EMPTY_FOOTER_TIMING_CLOCK, {
@@ -338,7 +550,7 @@ test("frames without timing, or before a run, cannot invent a measurement", () =
   ).toBe(clock);
   // A second agent_start during the run does not restart the clock.
   expect(reduceFooterTiming(clock, { type: "agent_start", at: 3 })).toBe(clock);
-  // message_end without a latched first chunk (missed start) is dropped.
+  // message_end without a latched first output (missed start) is dropped.
   expect(
     reduceFooterTiming(clock, {
       type: "message_end",
@@ -365,7 +577,7 @@ test("zero or missing usage yields no rate instead of infinity", () => {
   clock = reduceFooterTiming(clock, {
     type: "message_start",
     at: 100,
-    role: "assistant",
+    message: assistant([text("Hi")]),
   });
   clock = reduceFooterTiming(clock, {
     type: "message_end",
@@ -377,7 +589,7 @@ test("zero or missing usage yields no rate instead of infinity", () => {
   clock = reduceFooterTiming(clock, {
     type: "message_start",
     at: 2_000,
-    role: "assistant",
+    message: assistant([text("Second")]),
   });
   clock = reduceFooterTiming(clock, {
     type: "message_end",
@@ -390,7 +602,7 @@ test("zero or missing usage yields no rate instead of infinity", () => {
   clock = reduceFooterTiming(clock, {
     type: "message_start",
     at: 5_000,
-    role: "assistant",
+    message: assistant([text("Third")]),
   });
   clock = reduceFooterTiming(clock, {
     type: "message_end",
@@ -407,7 +619,7 @@ test("zero or missing usage yields no rate instead of infinity", () => {
   clock = reduceFooterTiming(clock, {
     type: "message_start",
     at: 8_000,
-    role: "assistant",
+    message: assistant([text("Fourth")]),
   });
   expect(clock.ttftMs).toBe(0);
 });

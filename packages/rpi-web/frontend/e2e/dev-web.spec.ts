@@ -21504,12 +21504,12 @@ test("footer readout settings are switches only, with TTFT and tokens/s opt-in",
   await expect(metrics.nth(0)).toHaveAttribute("aria-label", /^Session work/);
 });
 
-test("footer TTFT and tokens/s measure the live stream from agent_start to the last chunk", async ({
+test("footer TTFT and tokens/s measure the live stream from agent_start to the last output chunk", async ({
   page,
 }) => {
   // The timing readouts are measured on the page from when native frames
-  // arrive: TTFT is agent_start → first assistant message_start, and the
-  // rate is usage output / (message_end − message_start). The frames below
+  // arrive: TTFT is agent_start → the first assistant frame carrying output,
+  // and the rate is the median of recent output-token rates. The frames below
   // are spaced in real time so the arithmetic is observable end to end.
   await page.addInitScript(() => {
     localStorage.setItem("rpi-web-footer-metrics:v2:%2F", '["ttft","tbt"]');
@@ -21536,7 +21536,53 @@ test("footer TTFT and tokens/s measure the live stream from agent_start to the l
                 },
                 "6",
               ),
+            200,
+          );
+          // Empty start frames do not latch TTFT; the first output does.
+          setTimeout(
+            () =>
+              emit(
+                "message_update",
+                {
+                  type: "message_update",
+                  message: {
+                    role: "assistant",
+                    content: [{ type: "text", text: "timed " }],
+                  },
+                },
+                "7",
+              ),
             400,
+          );
+          setTimeout(
+            () =>
+              emit(
+                "message_update",
+                {
+                  type: "message_update",
+                  message: {
+                    role: "assistant",
+                    content: [{ type: "text", text: "timed reply" }],
+                  },
+                },
+                "8",
+              ),
+            900,
+          );
+          setTimeout(
+            () =>
+              emit(
+                "message_update",
+                {
+                  type: "message_update",
+                  message: {
+                    role: "assistant",
+                    content: [{ type: "text", text: "timed reply again" }],
+                  },
+                },
+                "9",
+              ),
+            1400,
           );
           setTimeout(
             () =>
@@ -21546,13 +21592,13 @@ test("footer TTFT and tokens/s measure the live stream from agent_start to the l
                   type: "message_end",
                   message: {
                     role: "assistant",
-                    content: [{ type: "text", text: "timed reply" }],
+                    content: [{ type: "text", text: "timed reply again" }],
                     usage: { input: 20, output: 200, totalTokens: 220 },
                   },
                 },
-                "7",
+                "10",
               ),
-            1000,
+            1400,
           );
         });
       }
@@ -21574,15 +21620,15 @@ test("footer TTFT and tokens/s measure the live stream from agent_start to the l
   await page.evaluate(() =>
     document.dispatchEvent(new Event("test-footer-frames")),
   );
-  // First chunk after ~400 ms: TTFT shows sub-second precision.
+  // First output after ~400 ms: TTFT shows sub-second precision.
   await expect(metrics.nth(0)).toHaveAttribute(
     "aria-label",
     /^Time to first token \(TTFT\): [3-6]\d\dms$/,
   );
-  // 200 tokens over the ~600 ms between first and last chunk ≈ 300-360 t/s.
+  // 200 tokens over the ~1 s between first and last output ≈ 190-220 t/s.
   await expect(metrics.nth(1)).toHaveAttribute(
     "aria-label",
-    /^Generation speed \(tokens\/s\): (2[5-9]\d|3\d\d|4[0-2]\d)t\/s$/,
+    /^Generation speed \(tokens\/s\): (1[8-9]\d|2[0-2]\d)t\/s$/,
   );
   await expect(metrics.nth(0).locator("strong")).toHaveText(/^\d+ms$/);
   await expect(metrics.nth(1).locator("strong")).toHaveText(/^\d+t\/s$/);
@@ -21625,7 +21671,52 @@ test("footer TTFT and tokens/s stay per session and clear for a session without 
                 },
                 "6",
               ),
+            200,
+          );
+          setTimeout(
+            () =>
+              emit(
+                "message_update",
+                {
+                  type: "message_update",
+                  message: {
+                    role: "assistant",
+                    content: [{ type: "text", text: "timed " }],
+                  },
+                },
+                "7",
+              ),
             300,
+          );
+          setTimeout(
+            () =>
+              emit(
+                "message_update",
+                {
+                  type: "message_update",
+                  message: {
+                    role: "assistant",
+                    content: [{ type: "text", text: "timed reply" }],
+                  },
+                },
+                "8",
+              ),
+            900,
+          );
+          setTimeout(
+            () =>
+              emit(
+                "message_update",
+                {
+                  type: "message_update",
+                  message: {
+                    role: "assistant",
+                    content: [{ type: "text", text: "timed reply now" }],
+                  },
+                },
+                "9",
+              ),
+            1500,
           );
           setTimeout(
             () =>
@@ -21635,13 +21726,13 @@ test("footer TTFT and tokens/s stay per session and clear for a session without 
                   type: "message_end",
                   message: {
                     role: "assistant",
-                    content: [{ type: "text", text: "timed reply" }],
+                    content: [{ type: "text", text: "timed reply now" }],
                     usage: { input: 20, output: 120, totalTokens: 140 },
                   },
                 },
-                "7",
+                "10",
               ),
-            900,
+            1500,
           );
         });
         document.addEventListener("test-timing-steer", () => {
@@ -21672,7 +21763,7 @@ test("footer TTFT and tokens/s stay per session and clear for a session without 
   );
   await expect(metrics.nth(1)).toHaveAttribute(
     "aria-label",
-    /^Generation speed \(tokens\/s\): (1[5-9]\d|2\d\d)t\/s$/,
+    /^Generation speed \(tokens\/s\): (9\d|1[0-1]\d)t\/s$/,
   );
   const ttft = await metrics.nth(0).getAttribute("aria-label");
   const tbt = await metrics.nth(1).getAttribute("aria-label");
