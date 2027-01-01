@@ -1787,6 +1787,7 @@ export default function App() {
     return calls.size;
   }, [displayedRows, loadingSession, showToolCallCount]);
   const [messageSearchOpen, setMessageSearchOpen] = useState(false);
+  const messageSearchTrigger = useRef<HTMLButtonElement>(null);
   const [messageSearchQuery, setMessageSearchQuery] = useState("");
   const [messageSearchHistory, setMessageSearchHistory] = useState<
     MessageSearchResult[]
@@ -1906,6 +1907,14 @@ export default function App() {
     setMessageSearchQuery("");
     setMessageSearchHistory([]);
   }, [sessionId]);
+  // Closing the search panel returns focus to the toolbar control that opened
+  // it, so keyboard users are not dropped to the page body.
+  const messageSearchWasOpen = useRef(false);
+  useEffect(() => {
+    if (messageSearchWasOpen.current && !messageSearchOpen)
+      messageSearchTrigger.current?.focus({ preventScroll: true });
+    messageSearchWasOpen.current = messageSearchOpen;
+  }, [messageSearchOpen]);
   const [flashRowId, setFlashRowId] = useState<string>("");
   useEffect(() => {
     if (!flashRowId) return;
@@ -8208,6 +8217,7 @@ export default function App() {
               </span>
             )}
             <button
+              ref={messageSearchTrigger}
               type="button"
               className={`icon-button ${messageSearchOpen ? "selected" : ""}`}
               disabled={!sessionId}
