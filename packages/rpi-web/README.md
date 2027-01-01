@@ -684,6 +684,9 @@ exercise the same tests against the public dev frontend; omit it for local Vite.
 
 Closing message search returns focus to the toolbar button that opened it, so
 keyboard users are not dropped to the page body.
+The in-memory settlement and connection-error dedupe sets are bounded (they keep
+the newest entries), so a long-lived tab does not retain one string per event
+forever.
 Message search and session search ignore Enter and arrow keys while an IME
 composition is active, matching the composer: committing a candidate never
 navigates results, closes the panel or opens a chat mid-word.
