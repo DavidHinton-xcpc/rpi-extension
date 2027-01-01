@@ -5443,8 +5443,11 @@ export default function App() {
                 }
               : state,
           );
+          // The message-stats fallback belongs to the attached session too:
+          // clearing it off-navigation would attach this session's fallback
+          // to whichever session is now active.
+          if (clearStaleStats) setMessageStats({ sessionId, stats: null });
         }
-        if (clearStaleStats) setMessageStats({ sessionId, stats: null });
       })
       .catch(() => {});
     return () => controller.abort();
