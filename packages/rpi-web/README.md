@@ -682,6 +682,12 @@ Mock-backed browser coverage lives in `frontend/e2e/message-links.spec.ts` and
 intercepts all API requests (no model calls). Set `RPI_MESSAGE_LINKS_BASE_URL` to
 exercise the same tests against the public dev frontend; omit it for local Vite.
 
+A select menu popover is portalled to the document body, so opening it from the
+keyboard moves focus into its listbox: Arrow keys, Enter and Space navigate and
+choose without a mouse. Escape closes only the popover (it is captured and
+stopped, so an enclosing Settings dialog stays open), and closing returns focus
+to the trigger.
+
 ### Commands and keyboard shortcuts
 
 | Action | Command or shortcut |
