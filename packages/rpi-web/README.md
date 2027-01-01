@@ -682,6 +682,9 @@ Mock-backed browser coverage lives in `frontend/e2e/message-links.spec.ts` and
 intercepts all API requests (no model calls). Set `RPI_MESSAGE_LINKS_BASE_URL` to
 exercise the same tests against the public dev frontend; omit it for local Vite.
 
+The in-memory settlement and connection-error dedupe sets are bounded (they keep
+the newest entries), so a long-lived tab does not retain one string per event
+forever.
 Message search and session search ignore Enter and arrow keys while an IME
 composition is active, matching the composer: committing a candidate never
 navigates results, closes the panel or opens a chat mid-word.
