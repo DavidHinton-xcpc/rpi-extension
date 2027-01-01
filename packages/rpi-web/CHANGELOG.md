@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Show the actual provider validation error (context window / max output tokens) instead of the generic save failure in the add/edit provider dialog.
+- Coalesce streamed `message_update` frames to one application per animation frame (the newest frame per assistant message wins; any other event flushes the queue first to keep the native event order), so long sessions stay responsive while a reply streams.
 
 ## 0.2.23-preview
 
