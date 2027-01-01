@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep the post-compaction message-stats clear inside the attached-session guard, so a late `get_state` cannot clear the newly selected session's per-message stats fallback.
+- Bound the in-memory settlement and connection-error dedupe sets, so a long-lived tab no longer retains one string per event forever.
 - Ignore Enter and arrow keys in message search and session search while an IME composition is active, matching the composer.
 - Make select menus keyboard-operable: opening moves focus into the listbox (Arrow/Enter/Space navigate and choose), Escape closes only the popover instead of also closing an enclosing Settings dialog, and closing returns focus to the trigger.
 - Panels, popovers, dialogs, sheets and the sidebar animate in, and buttons get a consistent press response that uses the independent `scale` property so transformed controls never jump; `prefers-reduced-motion` still disables all of it.
