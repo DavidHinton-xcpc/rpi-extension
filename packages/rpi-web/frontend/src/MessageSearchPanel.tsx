@@ -40,6 +40,11 @@ export function MessageSearch({
             aria-label={t("messageSearchPlaceholder")}
             onChange={(event) => onQuery(event.target.value)}
             onKeyDown={(event) => {
+              // IME composition owns Enter/arrow keys while a candidate
+              // window is open; treating them as navigation would jump the
+              // result selection or close the panel mid-word.
+              if (event.nativeEvent.isComposing || event.keyCode === 229)
+                return;
               if (event.key === "Escape") onClose();
               if (event.key === "ArrowDown" && results.length > 0) {
                 event.preventDefault();
