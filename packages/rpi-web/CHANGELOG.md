@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Scan loaded rows for message search only while its panel is open; a streaming transcript is no longer re-searched on every token while search is closed.
+- Ignore Enter and arrow keys in message search and session search while an IME composition is active, matching the composer.
 - Make select menus keyboard-operable: opening moves focus into the listbox (Arrow/Enter/Space navigate and choose), Escape closes only the popover instead of also closing an enclosing Settings dialog, and closing returns focus to the trigger.
 - Panels, popovers, dialogs, sheets and the sidebar animate in, and buttons get a consistent press response that uses the independent `scale` property so transformed controls never jump; `prefers-reduced-motion` still disables all of it.
 - Keep the row-level action callbacks (fork, edit, rewind, cold-image load) at a stable identity, so memoized transcript rows no longer re-render on every composer keystroke.

@@ -942,6 +942,9 @@ jumping to the new page's top or re-aligning to the paging cursor. `total` remai
 
 Message search scans the loaded rows only while its panel is open, so a
 streamed transcript is not re-searched on every token while search is closed.
+Message search and session search ignore Enter and arrow keys while an IME
+composition is active, matching the composer: committing a candidate never
+navigates results, closes the panel or opens a chat mid-word.
 A select menu popover is portalled to the document body, so opening it from the
 keyboard moves focus into its listbox: Arrow keys, Enter and Space navigate and
 choose without a mouse. Escape closes only the popover (it is captured and
