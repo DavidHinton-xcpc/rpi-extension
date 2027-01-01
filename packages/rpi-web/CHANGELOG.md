@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.24-preview
 
 - Keep the post-compaction message-stats clear inside the attached-session guard, so a late `get_state` cannot clear the newly selected session's per-message stats fallback.
 - Return focus to the message-search toolbar button when the panel closes.
