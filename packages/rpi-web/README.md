@@ -686,6 +686,8 @@ A compaction settlement clears the pre-compaction message stats only when the
 late `get_state` response still belongs to the attached session, so a response
 that lands after a session switch cannot clear the newly selected session's
 per-message fallback.
+Message search scans the loaded rows only while its panel is open, so a
+streamed transcript is not re-searched on every token while search is closed.
 The in-memory settlement and connection-error dedupe sets are bounded (they keep
 the newest entries), so a long-lived tab does not retain one string per event
 forever.
