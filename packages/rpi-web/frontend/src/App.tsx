@@ -149,6 +149,10 @@ import { useTheme } from "./useTheme";
 import { useComposerRuntimeLabels } from "./useComposerRuntimeLabels";
 import { useHistoricalMessages } from "./useHistoricalMessages";
 import {
+  createUpdateScheduler,
+  type UpdateScheduler,
+} from "./streamUpdates";
+import {
   segmentBlocks,
   stripReleasedImages,
 } from "./historyBlocks";
@@ -1564,10 +1568,6 @@ export default function App() {
     setWorkbenchOpen(snapshot.workbenchOpen);
   }
   immersiveActionsRef.current = { exit: exitImmersive };
-  // Event counter, still advanced by the SSE handler and snapshot replays. It
-  // was shown as "events observed" in the details sheet and has no reader now;
-  // the writes stay so the count keeps its meaning.
-  const [, setSeen] = useState(0);
   const [settleTick, setSettleTick] = useState(0);
   // Compaction settlements carry a legacy `stats` snapshot describing the
   // pre-compaction context. Mark them so the post-settlement get_state can
@@ -3169,6 +3169,32 @@ export default function App() {
   // fresher one. Events between `message_end` and the response landing (tool
   // calls, child activity) are exactly that stream.
   const contextReadSeq = useRef(0);
+  // Live assistant updates arrive per token. Applying each one re-projects
+  // the whole transcript and re-renders every row; the scheduler coalesces
+  // them to one apply per animation frame and drops frames recorded for a
+  // session that is no longer active.
+  const applyEventRef = useRef<(event: SeqEvent, seq: number) => void>(
+    () => {},
+  );
+  const assistantUpdates = useRef<UpdateScheduler<SeqEvent> | null>(null);
+  if (!assistantUpdates.current)
+    assistantUpdates.current = createUpdateScheduler<SeqEvent>({
+      activeSessionId: () => activeSessionRef.current,
+      apply: (event, seq) => applyEventRef.current(event, seq),
+    });
+  const flushAssistantUpdates = useCallback(
+    () => assistantUpdates.current?.flush(),
+    [],
+  );
+  const queueAssistantUpdate = useCallback(
+    (key: string, event: SeqEvent, seq: number) =>
+      assistantUpdates.current?.queue(key, event, seq),
+    [],
+  );
+  const discardAssistantUpdates = useCallback(
+    () => assistantUpdates.current?.discard(),
+    [],
+  );
 
   /**
    * The context meter lives outside the event stream: native `get_state` is the
@@ -3553,6 +3579,8 @@ export default function App() {
     ],
   );
 
+  applyEventRef.current = applyEvent;
+
   const handleEvent = useCallback(
     (raw: MessageEvent) => {
       let event: SeqEvent;
@@ -3565,8 +3593,20 @@ export default function App() {
       // Replay and live fan-out overlap on purpose; sequence numbers dedupe them.
       if (seq && seq <= lastSeq.current) return;
       if (seq) lastSeq.current = seq;
-      setSeen((count) => count + 1);
-      applyEvent(event, seq);
+      if (
+        event.type === "message_update" &&
+        roleOf(event.message) === "assistant"
+      ) {
+        // Streamed tokens carry the whole accumulated message, so only the
+        // newest frame per assistant prefix needs to be applied. Coalesce to
+        // one application per animation frame; any other event flushes first
+        // to preserve native ordering.
+        const prefix = currentAssistant.current ?? `restored-${seq}`;
+        queueAssistantUpdate(prefix, event, seq);
+      } else {
+        flushAssistantUpdates();
+        applyEvent(event, seq);
+      }
       // Timing readouts measure when live frames reach this page. Replayed
       // snapshot frames never pass through here, so they cannot fake a TTFT.
       feedFooterTiming({
@@ -3583,10 +3623,16 @@ export default function App() {
             : null,
       });
     },
-    [applyEvent, feedFooterTiming],
+    [
+      applyEvent,
+      feedFooterTiming,
+      flushAssistantUpdates,
+      queueAssistantUpdate,
+    ],
   );
 
   const clearAccess = useCallback(() => {
+    discardAssistantUpdates();
     diagnosticsRevision.current++;
     navigationRevision.current++;
     sessionListRevision.current++;
@@ -3631,7 +3677,7 @@ export default function App() {
     clearDrafts();
     // Signing out drops every other composer field; the ring must not survive.
     setComposerActionPending(null);
-  }, [clearDrafts, patchCompacting]);
+  }, [clearDrafts, discardAssistantUpdates, patchCompacting]);
 
   const refreshSessions = useCallback(
     (
@@ -4395,7 +4441,6 @@ export default function App() {
       trackQueuedSend(null);
     setSendNowSent(null);
     setLevels([]);
-    setSeen(0);
     setError(initialSelectionError.current);
     initialSelectionError.current = "";
     setFailedConnection(false);
@@ -4966,7 +5011,6 @@ export default function App() {
           restoreSnapshotStatus(snapshot);
           replaySnapshot(snapshot);
           eventEpoch = snapshot.eventEpoch;
-          setSeen(snapshot.events.length);
         }
       } catch (cause) {
         failConnection(cause);
@@ -10171,14 +10215,7 @@ const RowView = memo(function RowView({
     // text and keeps long output scrollable in place.
     if (thinkingStreaming)
       return <StreamingThinkingRow text={row.text} language={language} t={t} />;
-    return (
-      <details className="thinking-row">
-        <summary>
-          <Sparkles size={13} /> {t("thinking")}
-        </summary>
-        <MarkdownBody text={row.text} language={language} />
-      </details>
-    );
+    return <ThinkingRow text={row.text} language={language} t={t} />;
   }
 
   if (row.kind === "tool")
@@ -10208,6 +10245,30 @@ const RowView = memo(function RowView({
     />
   );
 });
+
+function ThinkingRow({
+  text,
+  language,
+  t,
+}: {
+  text: string;
+  language: Language;
+  t: (key: MessageKey) => string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="thinking-row"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <Sparkles size={13} /> {t("thinking")}
+      </summary>
+      {open ? <MarkdownBody text={text} language={language} /> : null}
+    </details>
+  );
+}
 
 function StreamingThinkingRow({
   text,
