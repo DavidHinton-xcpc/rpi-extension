@@ -944,6 +944,12 @@ Collapsed thinking rows behave like tool cards: the summary line renders alone
 until the reader expands it, and the Markdown body mounts on expand and unmounts
 on collapse again. The transcript state keeps the text, so re-expanding restores
 it; long sessions no longer hold every reasoning body in the DOM.
+Live assistant updates are coalesced: a streamed `message_update` burst is
+applied once per animation frame, keeping only the newest frame for each
+assistant message (each frame carries the whole accumulated message), and any
+other event flushes the queue first so the native event order is unchanged. A
+frame recorded before session navigation is dropped instead of painting into
+the newly selected session.
 
 Tool calls use compact activity summaries: an action and file path, command or
 query, followed by change counts and timings when available. They start

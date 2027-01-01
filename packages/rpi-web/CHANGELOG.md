@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Mount a collapsed thinking row's Markdown body only while it is expanded (like tool cards), so long sessions keep less reasoning content in the DOM.
+- Coalesce streamed `message_update` frames to one application per animation frame (the newest frame per assistant message wins; any other event flushes the queue first to keep the native event order), so long sessions stay responsive while a reply streams.
 
 ## 0.2.23-preview
 
