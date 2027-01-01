@@ -10185,14 +10185,7 @@ const RowView = memo(function RowView({
     // text and keeps long output scrollable in place.
     if (thinkingStreaming)
       return <StreamingThinkingRow text={row.text} language={language} t={t} />;
-    return (
-      <details className="thinking-row">
-        <summary>
-          <Sparkles size={13} /> {t("thinking")}
-        </summary>
-        <MarkdownBody text={row.text} language={language} />
-      </details>
-    );
+    return <ThinkingRow text={row.text} language={language} t={t} />;
   }
 
   if (row.kind === "tool")
@@ -10222,6 +10215,30 @@ const RowView = memo(function RowView({
     />
   );
 });
+
+function ThinkingRow({
+  text,
+  language,
+  t,
+}: {
+  text: string;
+  language: Language;
+  t: (key: MessageKey) => string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="thinking-row"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <Sparkles size={13} /> {t("thinking")}
+      </summary>
+      {open ? <MarkdownBody text={text} language={language} /> : null}
+    </details>
+  );
+}
 
 function StreamingThinkingRow({
   text,
