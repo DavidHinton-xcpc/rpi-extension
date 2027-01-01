@@ -686,6 +686,11 @@ A compaction settlement clears the pre-compaction message stats only when the
 late `get_state` response still belongs to the attached session, so a response
 that lands after a session switch cannot clear the newly selected session's
 per-message fallback.
+A select menu popover is portalled to the document body, so opening it from the
+keyboard moves focus into its listbox: Arrow keys, Enter and Space navigate and
+choose without a mouse. Escape closes only the popover (it is captured and
+stopped, so an enclosing Settings dialog stays open), and closing returns focus
+to the trigger.
 
 ### Commands and keyboard shortcuts
 

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep the post-compaction message-stats clear inside the attached-session guard, so a late `get_state` cannot clear the newly selected session's per-message stats fallback.
+- Make select menus keyboard-operable: opening moves focus into the listbox (Arrow/Enter/Space navigate and choose), Escape closes only the popover instead of also closing an enclosing Settings dialog, and closing returns focus to the trigger.
 - Panels, popovers, dialogs, sheets and the sidebar animate in, and buttons get a consistent press response that uses the independent `scale` property so transformed controls never jump; `prefers-reduced-motion` still disables all of it.
 - Keep the row-level action callbacks (fork, edit, rewind, cold-image load) at a stable identity, so memoized transcript rows no longer re-render on every composer keystroke.
 - Mount a collapsed thinking row's Markdown body only while it is expanded (like tool cards), so long sessions keep less reasoning content in the DOM.
