@@ -949,6 +949,9 @@ inside `@media (prefers-reduced-motion: no-preference)`, so the global
 `prefers-reduced-motion: reduce` rule still disables every transition and
 animation. Boxes that are measured while they appear (the slash palette and
 composer overlays) fade only and are never translated or scaled.
+Transcript rows are memoized and receive stable row-level action callbacks
+(`fork`, edit, rewind, cold-image load) that dispatch through the latest
+closure, so typing in the composer does not re-render every loaded row.
 Collapsed thinking rows behave like tool cards: the summary line renders alone
 until the reader expands it, and the Markdown body mounts on expand and unmounts
 on collapse again. The transcript state keeps the text, so re-expanding restores
