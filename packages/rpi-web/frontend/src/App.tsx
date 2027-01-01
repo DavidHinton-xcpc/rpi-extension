@@ -175,9 +175,11 @@ import {
   api,
   ApiError,
   commandData,
+  extensionCommands,
   hostIsRetired,
   roleOf,
   type AbortResult,
+  type HostSlashCommand,
   type StopRunResult,
   type Capabilities,
   type ModelDescriptor,
@@ -965,6 +967,12 @@ export default function App() {
   // live host has not reported yet, so callers fall back to the static list.
   const [supportsStreamingPrompt, setSupportsStreamingPrompt] = useState(false);
   const [hostCommands, setHostCommands] = useState<Set<string> | null>(null);
+  // Extension-registered slash commands from the native `get_commands`
+  // catalog. Browser-side routes always win name conflicts; `null` keeps the
+  // palette on the built-in list (older host or the read failed).
+  const [extensionSlashCommands, setExtensionSlashCommands] = useState<
+    HostSlashCommand[] | null
+  >(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
@@ -3062,7 +3070,7 @@ export default function App() {
     "awaiting_input",
   ].includes(activeSession?.status ?? "");
   const slashCommands = useMemo<SlashCommand[]>(() => {
-    return [
+    const builtin: SlashCommand[] = [
       {
         name: "/model",
         usage: "/model <provider/model or name>",
@@ -3112,7 +3120,21 @@ export default function App() {
         enabled: true,
       },
     ];
-  }, [supported, t]);
+    // Extension-registered commands ride behind the browser-owned routes and
+    // run on the native host via `execute_command` (the terminal path). A
+    // name the web palette already owns stays browser-routed, matching how
+    // the terminal's built-in dispatch wins over an extension's `/q`.
+    const browserOwned = new Set(builtin.map((command) => command.name));
+    const extensions = (extensionSlashCommands ?? [])
+      .filter((command) => !browserOwned.has(command.name))
+      .map((command) => ({
+        ...command,
+        // Hydration gating is the palette's own liveReady check, so the
+        // extension route has no per-session capability to gate on here.
+        enabled: true,
+      }));
+    return [...builtin, ...extensions];
+  }, [supported, canStopRun, t, extensionSlashCommands]);
 
   const slashMatches = useMemo(() => {
     const query = draft.trim().toLowerCase();
@@ -4454,6 +4476,7 @@ export default function App() {
     setNativeMessageQueries(false);
     setSupportsStreamingPrompt(false);
     setHostCommands(null);
+    setExtensionSlashCommands(null);
     setInterrupted(false);
     setFailedRun(false);
     // The progress ring belongs to the session that started the action. A
@@ -5081,6 +5104,15 @@ export default function App() {
           if (isCurrent()) setLevels(data.levels ?? []);
         });
       }
+      // The palette only gains extension rows when the live host answers the
+      // catalog; an old host ("unsupported command") or a failed read keeps
+      // the browser-side list, like the terminal's frontend fallback.
+      if (capabilities.supportedCommands.includes("get_commands")) {
+        warmups.push(async () => {
+          const rows = await extensionCommands(sessionId, requests.signal);
+          if (isCurrent()) setExtensionSlashCommands(rows);
+        });
+      }
       for (const warm of warmups) {
         if (!isCurrent()) return;
         try {
@@ -5500,6 +5532,11 @@ export default function App() {
    * route only known commands here (`submit` checks the first word against
    * `slashCommands` first) so an unknown slash-prefixed message falls through
    * to the normal prompt path instead of an "Unknown command" error.
+   *
+   * Extension-registered names (from the native `get_commands` catalog) are
+   * not browser routes: their text goes to the host's `execute_command`, the
+   * same server-side execution the terminal uses, and the reply text is
+   * rendered as a local note.
    */
   async function runSlash(raw: string) {
     if (!sessionId) return;
@@ -5510,7 +5547,16 @@ export default function App() {
     const priorActive = runActive;
     const [name = "", ...rest] = raw.trim().split(/\s+/);
     const arg = rest.join(" ").trim();
-    if (!slashCommands.some((command) => command.name === name)) return;
+    // The merged `slashCommands` list carries extension rows too, so the
+    // extension catalog decides the route first; a browser-owned name can
+    // never collide with it (the merge filters those out).
+    const extensionCommand = (extensionSlashCommands ?? []).some(
+      (command) => command.name === name,
+    );
+    const browserCommand =
+      !extensionCommand &&
+      slashCommands.some((command) => command.name === name);
+    if (!browserCommand && !extensionCommand) return;
     if (!canWriteSession() && !LOCAL_SLASH_COMMANDS.has(name)) return;
     updateDraft("");
     setError("");
@@ -5629,6 +5675,25 @@ export default function App() {
         if (navigation !== navigationRevision.current) return;
         setRuntime(state);
         note(`Thinking level → ${level}`);
+        return;
+      }
+      if (extensionCommand && !browserCommand) {
+        // Server-side execution is the contract for extension commands; a
+        // prompt fallback would leak the command line into the transcript as
+        // a user message and let the model paraphrase it.
+        const data = await commandData<Record<string, unknown>>(
+          targetSession,
+          "execute_command",
+          { command: name, args: arg },
+        );
+        if (navigation !== navigationRevision.current) return;
+        const text =
+          typeof data.text === "string" && data.text.trim()
+            ? data.text
+            : data && Object.keys(data).length
+              ? JSON.stringify(data, null, 2)
+              : "";
+        if (text) note(text);
         return;
       }
       note(`Unknown command ${name}. Try /help.`);
@@ -5849,8 +5914,15 @@ export default function App() {
       // Route only known commands to the browser-side slash handler; an
       // unknown first word (for example a "/path/to/file" question) is not a
       // command and is sent as a normal prompt, like the terminal UI does.
+      // Extension-registered names count as known: they are routed to the
+      // host's `execute_command` inside `runSlash` instead of a prompt.
       const firstToken = message.split(/\s+/, 1)[0] ?? "";
-      if (slashCommands.some((command) => command.name === firstToken)) {
+      if (
+        slashCommands.some((command) => command.name === firstToken) ||
+        (extensionSlashCommands ?? []).some(
+          (command) => command.name === firstToken,
+        )
+      ) {
         void runSlash(message);
         return;
       }

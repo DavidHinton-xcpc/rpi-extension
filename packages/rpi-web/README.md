@@ -691,6 +691,7 @@ exercise the same tests against the public dev frontend; omit it for local Vite.
 | Create a session / stop a run | `/new`, `/abort` |
 | Compact context | `/compact` or `/compact important details to preserve` |
 | Resume an interrupted run | `/continue` or the interrupted-run banner action |
+| Run an extension-registered command | `/goal status`, or any name the native host advertises via `get_commands` |
 | Create a session | Ctrl / Cmd + N |
 | Search chats (sessions) | Ctrl / Cmd + K |
 | Search messages in the open chat | Ctrl / Cmd + F |
@@ -873,6 +874,11 @@ It deliberately leaves history deletion and full parity unfinished.
   boundary in the transcript, before and after a reload
 - run browser-side slash commands (`/model`, `/thinking`, `/tools`, `/continue`,
   `/abort`, `/new`, `/help`) that call the same RPC commands as the Runtime panel
+- run extension-registered slash commands: the palette discovers them through
+  the native `get_commands` catalog on capable hosts, and submitting one routes
+  its text to the host's `execute_command` (the same server-side execution the
+  terminal uses) instead of sending it to the model as a prompt; unknown slash
+  words still fall through to the prompt path
 - watch context usage against the compaction threshold, from the same projection
   the next provider call will send
 - pick a model, thinking level, and active tool set via `get_state`,

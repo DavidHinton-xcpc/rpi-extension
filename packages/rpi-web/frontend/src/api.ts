@@ -745,6 +745,63 @@ export function canReplayAfterReopen(type: string): boolean {
   return REPLAY_SAFE_COMMANDS.has(type);
 }
 
+/** One row of the native `get_commands` catalog. */
+type HostCommandRow = {
+  name?: unknown;
+  description?: unknown;
+};
+
+/** Shape of the native `get_commands` reply. */
+type HostCommandCatalog = {
+  commands?: HostCommandRow[];
+  builtins?: HostCommandRow[];
+};
+
+/** The normalized palette row the extension catalog is mapped onto. */
+export type HostSlashCommand = {
+  name: string;
+  usage: string;
+  hint: string;
+};
+
+/**
+ * Extension-registered slash commands a native host serves, normalized to the
+ * palette row shape. Mirrors the terminal's discovery (`get_commands` minus
+ * template/skill colon-prefixed entries, which the web composer cannot route
+ * through the argument completion they need). Returns `null` when the host
+ * predates the catalog or the read failed, so callers keep their own list.
+ */
+export async function extensionCommands(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<HostSlashCommand[] | null> {
+  let catalog: HostCommandCatalog;
+  try {
+    catalog = await commandData<HostCommandCatalog>(
+      sessionId,
+      "get_commands",
+      {},
+      signal,
+    );
+  } catch (cause) {
+    if (signal?.aborted || (cause instanceof ApiError && cause.status === 401))
+      throw cause;
+    return null;
+  }
+  const rows: HostSlashCommand[] = [];
+  const seen = new Set<string>();
+  for (const row of catalog.commands ?? []) {
+    if (typeof row.name !== "string") continue;
+    const raw = row.name.trim().replace(/^\/+/, "");
+    if (!raw || raw.length > 96 || raw.includes(":") || seen.has(raw)) continue;
+    const description =
+      typeof row.description === "string" ? row.description.trim() : "";
+    rows.push({ name: `/${raw}`, usage: `/${raw}`, hint: description });
+    seen.add(raw);
+  }
+  return rows;
+}
+
 /**
  * Whether the registry entry currently has no live native host.
  *

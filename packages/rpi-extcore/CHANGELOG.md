@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Forward `get_commands` and `execute_command` to the native host so web clients can discover extension-registered slash commands and execute them server-side (the terminal already uses both).
+
 ## [0.2.29](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.28...rpi-extcore-v0.2.29) - 2026-12-26
 
 ### Fixed

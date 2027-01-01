@@ -37,6 +37,11 @@ pub const SUPPORTED_COMMANDS: &[&str] = &[
     "set_active_tools",
     "get_compaction_settings",
     "set_compaction_settings",
+    // Extension slash commands: the catalog feed and the execute route the
+    // native host already serves (pi-rust rpc protocol). The web palette
+    // discovers extension-registered commands and runs them server-side.
+    "get_commands",
+    "execute_command",
     "ui_dialog_response",
     "ping",
     "stop",
@@ -114,6 +119,16 @@ mod tests {
             .unwrap()
             .iter()
             .any(|item| item == "prompt"));
+    }
+
+    #[test]
+    fn extension_slash_commands_are_forwarded() {
+        // The web palette discovers extension-registered commands and routes
+        // their execution to the native host; the HTTP bridge must not reject
+        // either request as unsupported (the native protocol advertises both).
+        for name in ["get_commands", "execute_command"] {
+            assert!(SUPPORTED_COMMANDS.contains(&name));
+        }
     }
 
     #[test]
