@@ -685,6 +685,41 @@ exercise the same tests against the public dev frontend; omit it for local Vite.
 Provider validation errors name the offending field (for example a context
 window or max output tokens that is not a positive whole number) instead of
 being replaced by the generic save failure.
+A compaction settlement clears the pre-compaction message stats only when the
+late `get_state` response still belongs to the attached session, so a response
+that lands after a session switch cannot clear the newly selected session's
+per-message fallback.
+Closing message search returns focus to the toolbar button that opened it, so
+keyboard users are not dropped to the page body.
+Message search scans the loaded rows only while its panel is open, so a
+streamed transcript is not re-searched on every token while search is closed.
+The in-memory settlement and connection-error dedupe sets are bounded (they keep
+the newest entries), so a long-lived tab does not retain one string per event
+forever.
+Message search and session search ignore Enter and arrow keys while an IME
+composition is active, matching the composer: committing a candidate never
+navigates results, closes the panel or opens a chat mid-word.
+A select menu popover is portalled to the document body, so opening it from the
+keyboard moves focus into its listbox: Arrow keys, Enter and Space navigate and
+choose without a mouse. Escape closes only the popover (it is captured and
+stopped, so an enclosing Settings dialog stays open), and closing returns focus
+to the trigger.
+Panels, popovers, dialogs, sheets, the mobile sidebar and menu popovers animate in
+with opacity/transform transitions, and every button gets a consistent press
+response. Press feedback uses the independent `scale` property, never
+`transform`, so controls that already carry a transform (the centred working
+indicator, transform-based chevrons) do not jump when pressed. All of it lives
+inside `@media (prefers-reduced-motion: no-preference)`, so the global
+`prefers-reduced-motion: reduce` rule still disables every transition and
+animation. Boxes that are measured while they appear (the slash palette and
+composer overlays) fade only and are never translated or scaled.
+Transcript rows are memoized and receive stable row-level action callbacks
+(`fork`, edit, rewind, cold-image load) that dispatch through the latest
+closure, so typing in the composer does not re-render every loaded row.
+Collapsed thinking rows behave like tool cards: the summary line renders alone
+until the reader expands it, and the Markdown body mounts on expand and unmounts
+on collapse again. The transcript state keeps the text, so re-expanding restores
+it; long sessions no longer hold every reasoning body in the DOM.
 
 ### Commands and keyboard shortcuts
 

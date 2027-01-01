@@ -68,6 +68,21 @@ export function loadedSearchResults(
   });
 }
 
+/**
+ * Search results the panel may show right now. Scanning is gated on the panel
+ * being open: the loaded rows change on every streamed token, and searching
+ * them stringifies tool payloads, so doing it while the panel is closed is
+ * pure waste. Opening the panel re-runs the scan, so nothing is missed.
+ */
+export function visibleSearchResults(
+  open: boolean,
+  rows: Row[],
+  query: string,
+  leafId: string,
+): MessageSearchResult[] {
+  return open ? loadedSearchResults(rows, query, leafId) : [];
+}
+
 export function summaryMatches(
   messages: Array<{ entryId: string; preview: string }>,
   query: string,

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Keep the post-compaction message-stats clear inside the attached-session guard, so a late `get_state` cannot clear the newly selected session's per-message stats fallback.
+- Return focus to the message-search toolbar button when the panel closes.
+- Scan loaded rows for message search only while its panel is open; a streaming transcript is no longer re-searched on every token while search is closed.
+- Bound the in-memory settlement and connection-error dedupe sets, so a long-lived tab no longer retains one string per event forever.
+- Ignore Enter and arrow keys in message search and session search while an IME composition is active, matching the composer.
+- Make select menus keyboard-operable: opening moves focus into the listbox (Arrow/Enter/Space navigate and choose), Escape closes only the popover instead of also closing an enclosing Settings dialog, and closing returns focus to the trigger.
+- Panels, popovers, dialogs, sheets and the sidebar animate in, and buttons get a consistent press response that uses the independent `scale` property so transformed controls never jump; `prefers-reduced-motion` still disables all of it.
+- Keep the row-level action callbacks (fork, edit, rewind, cold-image load) at a stable identity, so memoized transcript rows no longer re-render on every composer keystroke.
+- Mount a collapsed thinking row's Markdown body only while it is expanded (like tool cards), so long sessions keep less reasoning content in the DOM.
 - Coalesce streamed `message_update` frames to one application per animation frame (the newest frame per assistant message wins; any other event flushes the queue first to keep the native event order), so long sessions stay responsive while a reply streams.
 
 ## 0.2.23-preview

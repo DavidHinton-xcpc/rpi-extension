@@ -103,6 +103,7 @@ import {
   type SessionRuntimeChoice,
 } from "./sessionRuntimePreference";
 import { rememberConnectionError } from "./connectionErrors";
+import { BoundedSet } from "./boundedSet";
 import {
   FOOTER_METRICS,
   FOOTER_METRIC_LABELS,
@@ -257,7 +258,7 @@ import {
   TagsDialog,
 } from "./ProjectSidebar";
 import {
-  loadedSearchResults,
+  visibleSearchResults,
   summaryMatches,
   type MessageSearchResult,
 } from "./messageSearch";
@@ -1164,7 +1165,9 @@ export default function App() {
   const lastEmptySessionId = useRef(new Map<string, string>());
   const sessionListInitialized = useRef(false);
   const sessionTitles = useRef(new Map<string, string>());
-  const notifiedSettlements = useRef(new Set<string>());
+  // Announce each settlement once. Bounded so a long-lived tab does not keep
+  // one key per settlement forever.
+  const notifiedSettlements = useRef(new BoundedSet<string>(512));
   const pendingNotificationContinue = useRef<string | null>(null);
   const [sessionNotifications, setSessionNotifications] = useState<
     SessionCompletionNotification[]
@@ -1498,7 +1501,8 @@ export default function App() {
     setConnectionNoticeDismissed(false);
     setConnectionRevision((value) => value + 1);
   }
-  const reportedConnectionErrors = useRef(new Set<string>());
+  // Dedupe repeated connection errors in this tab; bounded for the same reason.
+  const reportedConnectionErrors = useRef(new BoundedSet<string>(200));
   const [sidebar, setSidebar] = useState(() => window.innerWidth >= 768);
   // The right-hand slot owns two mutually exclusive sheets: runtime settings
   // and the session details sheet.
@@ -1650,10 +1654,16 @@ export default function App() {
       return next;
     });
   }, []);
+  const coldImageLoadingRef = useRef("");
+  coldImageLoadingRef.current = coldImageLoading;
+  // Stable identity: RowView is memoized, and a per-render callback would
+  // defeat that for every image row whenever the cold-image spinner starts.
   const loadColdImage = useCallback(
     async (row: Extract<Row, { kind: "image" }>) => {
       const entryId = row.id.replace(/:(image|b)\d+$/, "");
-      if (!entryId || coldImageLoading === row.id || !sessionId) return;
+      if (!entryId || coldImageLoadingRef.current === row.id || !sessionId)
+        return;
+      coldImageLoadingRef.current = row.id;
       setColdImageLoading(row.id);
       try {
         const page = await api.messageWindow(sessionId, {
@@ -1672,10 +1682,12 @@ export default function App() {
           );
         }
       } finally {
+        if (coldImageLoadingRef.current === row.id)
+          coldImageLoadingRef.current = "";
         setColdImageLoading("");
       }
     },
-    [sessionId, coldImageLoading],
+    [sessionId],
   );
   const scanBlocks = useCallback(() => {
     const idle = performance.now() - blockActivity.current >= 25_000;
@@ -1775,6 +1787,7 @@ export default function App() {
     return calls.size;
   }, [displayedRows, loadingSession, showToolCallCount]);
   const [messageSearchOpen, setMessageSearchOpen] = useState(false);
+  const messageSearchTrigger = useRef<HTMLButtonElement>(null);
   const [messageSearchQuery, setMessageSearchQuery] = useState("");
   const [messageSearchHistory, setMessageSearchHistory] = useState<
     MessageSearchResult[]
@@ -1782,9 +1795,17 @@ export default function App() {
   const [messageSearchLoading, setMessageSearchLoading] = useState(false);
   const [messageSearchIndex, setMessageSearchIndex] = useState(0);
   const messageSearchAbort = useRef<AbortController | null>(null);
+  // Only scan rows while the search panel is open: `displayedRows` changes on
+  // every streamed token, and `searchableText` stringifies tool payloads.
   const messageSearchLoaded = useMemo(
-    () => loadedSearchResults(displayedRows, messageSearchQuery, leafId),
-    [displayedRows, messageSearchQuery, leafId],
+    () =>
+      visibleSearchResults(
+        messageSearchOpen,
+        displayedRows,
+        messageSearchQuery,
+        leafId,
+      ),
+    [displayedRows, messageSearchOpen, messageSearchQuery, leafId],
   );
   const messageSearchResults = useMemo(() => {
     const seen = new Set(messageSearchLoaded.map((result) => result.entryId));
@@ -1886,6 +1907,14 @@ export default function App() {
     setMessageSearchQuery("");
     setMessageSearchHistory([]);
   }, [sessionId]);
+  // Closing the search panel returns focus to the toolbar control that opened
+  // it, so keyboard users are not dropped to the page body.
+  const messageSearchWasOpen = useRef(false);
+  useEffect(() => {
+    if (messageSearchWasOpen.current && !messageSearchOpen)
+      messageSearchTrigger.current?.focus({ preventScroll: true });
+    messageSearchWasOpen.current = messageSearchOpen;
+  }, [messageSearchOpen]);
   const [flashRowId, setFlashRowId] = useState<string>("");
   useEffect(() => {
     if (!flashRowId) return;
@@ -5414,8 +5443,11 @@ export default function App() {
                 }
               : state,
           );
+          // The message-stats fallback belongs to the attached session too:
+          // clearing it off-navigation would attach this session's fallback
+          // to whichever session is now active.
+          if (clearStaleStats) setMessageStats({ sessionId, stats: null });
         }
-        if (clearStaleStats) setMessageStats({ sessionId, stats: null });
       })
       .catch(() => {});
     return () => controller.abort();
@@ -6787,6 +6819,28 @@ export default function App() {
     if (!sessionId) return;
     await forkSession({ sessionId, title: current?.title ?? null }, entryId);
   }
+  // RowView is memoized. Passing a fresh arrow function per render defeats
+  // that for every row on each composer keystroke, so the row-level
+  // callbacks keep one identity and dispatch through the latest closure.
+  const forkCurrentRef = useRef(forkCurrent);
+  forkCurrentRef.current = forkCurrent;
+  const rewindToRef = useRef(rewindTo);
+  rewindToRef.current = rewindTo;
+  const editUserPromptRef = useRef(editUserPrompt);
+  editUserPromptRef.current = editUserPrompt;
+  const onForkRow = useCallback(
+    (entryId: string) => void forkCurrentRef.current(entryId),
+    [],
+  );
+  const onRewindRow = useCallback(
+    (entryId: string) => void rewindToRef.current(entryId),
+    [],
+  );
+  const onEditRow = useCallback(
+    (row: Extract<Row, { kind: "text" }>) =>
+      void editUserPromptRef.current(row),
+    [],
+  );
 
   async function cloneSession(
     source: Pick<SessionSummary, "sessionId" | "title">,
@@ -8163,6 +8217,7 @@ export default function App() {
               </span>
             )}
             <button
+              ref={messageSearchTrigger}
               type="button"
               className={`icon-button ${messageSearchOpen ? "selected" : ""}`}
               disabled={!sessionId}
@@ -8789,7 +8844,7 @@ export default function App() {
                                 onFork={
                                   !actions.has("fork") || visiblePreview
                                     ? undefined
-                                    : (entryId) => void forkCurrent(entryId)
+                                    : onForkRow
                                 }
                                 forkPending={forkPending}
                                 onEdit={
@@ -8798,7 +8853,7 @@ export default function App() {
                                   hostSupports("navigate") &&
                                   row.entryId !== undefined &&
                                   row.entryId === editablePromptEntryId
-                                    ? (edited) => void editUserPrompt(edited)
+                                    ? onEditRow
                                     : undefined
                                 }
                                 editPending={busy || mutationPending}
@@ -8806,7 +8861,7 @@ export default function App() {
                                   visiblePreview ||
                                   !actions.has("history_mutation")
                                     ? undefined
-                                    : (entryId) => void rewindTo(entryId)
+                                    : onRewindRow
                                 }
                                 rewindPending={mutationPending}
                                 assistantStreamRevision={
@@ -10185,14 +10240,7 @@ const RowView = memo(function RowView({
     // text and keeps long output scrollable in place.
     if (thinkingStreaming)
       return <StreamingThinkingRow text={row.text} language={language} t={t} />;
-    return (
-      <details className="thinking-row">
-        <summary>
-          <Sparkles size={13} /> {t("thinking")}
-        </summary>
-        <MarkdownBody text={row.text} language={language} />
-      </details>
-    );
+    return <ThinkingRow text={row.text} language={language} t={t} />;
   }
 
   if (row.kind === "tool")
@@ -10222,6 +10270,30 @@ const RowView = memo(function RowView({
     />
   );
 });
+
+function ThinkingRow({
+  text,
+  language,
+  t,
+}: {
+  text: string;
+  language: Language;
+  t: (key: MessageKey) => string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="thinking-row"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <Sparkles size={13} /> {t("thinking")}
+      </summary>
+      {open ? <MarkdownBody text={text} language={language} /> : null}
+    </details>
+  );
+}
 
 function StreamingThinkingRow({
   text,
