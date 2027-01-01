@@ -940,6 +940,13 @@ historical-window pages) or an older image finishes loading, instead of
 jumping to the new page's top or re-aligning to the paging cursor. `total` remains the full branch projection count, while
 `truncated` is retained as a compatibility alias for `hasMore`.
 
+Live assistant updates are coalesced: a streamed `message_update` burst is
+applied once per animation frame, keeping only the newest frame for each
+assistant message (each frame carries the whole accumulated message), and any
+other event flushes the queue first so the native event order is unchanged. A
+frame recorded before session navigation is dropped instead of painting into
+the newly selected session.
+
 Tool calls use compact activity summaries: an action and file path, command or
 query, followed by change counts and timings when available. They start
 collapsed; click the summary or use Enter/Space to show code, output, images,
