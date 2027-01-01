@@ -1335,7 +1335,19 @@ export function ProviderManager({
             )}
             {saveError && (
               <p className="provider-manager-error" role="alert">
-                {t[saveError]}
+                {/* The key-form failure is a generic submission error, but the
+                    provider dialog also reaches this state with specific
+                    validation messages (`contextWindowError`,
+                    `maxOutputTokensError`), which must not be replaced by the
+                    generic save-failure copy. */}
+                {
+                  t[
+                    saveError === "saveError" &&
+                    (configIsNew || configIsEditable)
+                      ? "providerSaveError"
+                      : saveError
+                  ]
+                }
               </p>
             )}
             {saveNotice && <p role="status">{t[saveNotice]}</p>}
