@@ -1650,10 +1650,16 @@ export default function App() {
       return next;
     });
   }, []);
+  const coldImageLoadingRef = useRef("");
+  coldImageLoadingRef.current = coldImageLoading;
+  // Stable identity: RowView is memoized, and a per-render callback would
+  // defeat that for every image row whenever the cold-image spinner starts.
   const loadColdImage = useCallback(
     async (row: Extract<Row, { kind: "image" }>) => {
       const entryId = row.id.replace(/:(image|b)\d+$/, "");
-      if (!entryId || coldImageLoading === row.id || !sessionId) return;
+      if (!entryId || coldImageLoadingRef.current === row.id || !sessionId)
+        return;
+      coldImageLoadingRef.current = row.id;
       setColdImageLoading(row.id);
       try {
         const page = await api.messageWindow(sessionId, {
@@ -1672,10 +1678,12 @@ export default function App() {
           );
         }
       } finally {
+        if (coldImageLoadingRef.current === row.id)
+          coldImageLoadingRef.current = "";
         setColdImageLoading("");
       }
     },
-    [sessionId, coldImageLoading],
+    [sessionId],
   );
   const scanBlocks = useCallback(() => {
     const idle = performance.now() - blockActivity.current >= 25_000;
@@ -6790,6 +6798,28 @@ export default function App() {
     if (!sessionId) return;
     await forkSession({ sessionId, title: current?.title ?? null }, entryId);
   }
+  // RowView is memoized. Passing a fresh arrow function per render defeats
+  // that for every row on each composer keystroke, so the row-level
+  // callbacks keep one identity and dispatch through the latest closure.
+  const forkCurrentRef = useRef(forkCurrent);
+  forkCurrentRef.current = forkCurrent;
+  const rewindToRef = useRef(rewindTo);
+  rewindToRef.current = rewindTo;
+  const editUserPromptRef = useRef(editUserPrompt);
+  editUserPromptRef.current = editUserPrompt;
+  const onForkRow = useCallback(
+    (entryId: string) => void forkCurrentRef.current(entryId),
+    [],
+  );
+  const onRewindRow = useCallback(
+    (entryId: string) => void rewindToRef.current(entryId),
+    [],
+  );
+  const onEditRow = useCallback(
+    (row: Extract<Row, { kind: "text" }>) =>
+      void editUserPromptRef.current(row),
+    [],
+  );
 
   async function cloneSession(
     source: Pick<SessionSummary, "sessionId" | "title">,
@@ -8792,7 +8822,7 @@ export default function App() {
                                 onFork={
                                   !actions.has("fork") || visiblePreview
                                     ? undefined
-                                    : (entryId) => void forkCurrent(entryId)
+                                    : onForkRow
                                 }
                                 forkPending={forkPending}
                                 onEdit={
@@ -8801,7 +8831,7 @@ export default function App() {
                                   hostSupports("navigate") &&
                                   row.entryId !== undefined &&
                                   row.entryId === editablePromptEntryId
-                                    ? (edited) => void editUserPrompt(edited)
+                                    ? onEditRow
                                     : undefined
                                 }
                                 editPending={busy || mutationPending}
@@ -8809,7 +8839,7 @@ export default function App() {
                                   visiblePreview ||
                                   !actions.has("history_mutation")
                                     ? undefined
-                                    : (entryId) => void rewindTo(entryId)
+                                    : onRewindRow
                                 }
                                 rewindPending={mutationPending}
                                 assistantStreamRevision={
