@@ -686,6 +686,9 @@ A compaction settlement clears the pre-compaction message stats only when the
 late `get_state` response still belongs to the attached session, so a response
 that lands after a session switch cannot clear the newly selected session's
 per-message fallback.
+Message search and session search ignore Enter and arrow keys while an IME
+composition is active, matching the composer: committing a candidate never
+navigates results, closes the panel or opens a chat mid-word.
 A select menu popover is portalled to the document body, so opening it from the
 keyboard moves focus into its listbox: Arrow keys, Enter and Space navigate and
 choose without a mouse. Escape closes only the popover (it is captured and
