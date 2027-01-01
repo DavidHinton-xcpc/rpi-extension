@@ -942,6 +942,9 @@ jumping to the new page's top or re-aligning to the paging cursor. `total` remai
 
 Message search scans the loaded rows only while its panel is open, so a
 streamed transcript is not re-searched on every token while search is closed.
+The in-memory settlement and connection-error dedupe sets are bounded (they keep
+the newest entries), so a long-lived tab does not retain one string per event
+forever.
 Message search and session search ignore Enter and arrow keys while an IME
 composition is active, matching the composer: committing a candidate never
 navigates results, closes the panel or opens a chat mid-word.

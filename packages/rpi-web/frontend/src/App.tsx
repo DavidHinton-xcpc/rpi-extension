@@ -103,6 +103,7 @@ import {
   type SessionRuntimeChoice,
 } from "./sessionRuntimePreference";
 import { rememberConnectionError } from "./connectionErrors";
+import { BoundedSet } from "./boundedSet";
 import {
   FOOTER_METRICS,
   FOOTER_METRIC_LABELS,
@@ -1164,7 +1165,9 @@ export default function App() {
   const lastEmptySessionId = useRef(new Map<string, string>());
   const sessionListInitialized = useRef(false);
   const sessionTitles = useRef(new Map<string, string>());
-  const notifiedSettlements = useRef(new Set<string>());
+  // Announce each settlement once. Bounded so a long-lived tab does not keep
+  // one key per settlement forever.
+  const notifiedSettlements = useRef(new BoundedSet<string>(512));
   const pendingNotificationContinue = useRef<string | null>(null);
   const [sessionNotifications, setSessionNotifications] = useState<
     SessionCompletionNotification[]
@@ -1498,7 +1501,8 @@ export default function App() {
     setConnectionNoticeDismissed(false);
     setConnectionRevision((value) => value + 1);
   }
-  const reportedConnectionErrors = useRef(new Set<string>());
+  // Dedupe repeated connection errors in this tab; bounded for the same reason.
+  const reportedConnectionErrors = useRef(new BoundedSet<string>(200));
   const [sidebar, setSidebar] = useState(() => window.innerWidth >= 768);
   // The right-hand slot owns two mutually exclusive sheets: runtime settings
   // and the session details sheet.
